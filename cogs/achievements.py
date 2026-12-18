@@ -6,6 +6,7 @@ import asyncio
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Literal
 
 import discord
 from discord import app_commands
@@ -252,20 +253,50 @@ class AchievementCog(commands.Cog):
             response_kwargs["view"] = view
         await interaction.response.send_message(**response_kwargs)
 
+    @app_commands.command(
+        name="achievementmeldungen",
+        description="Schaltet Errungenschaftsmeldungen für diesen Server an oder aus.",
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.describe(modus="Wähle an oder aus. Ohne Auswahl siehst du die aktuelle Einstellung.")
+    async def achievement_notifications(
+        self, interaction: discord.Interaction, modus: Literal["an", "aus"] | None = None
+    ) -> None:
+        guild_id = interaction.guild_id
+        if guild_id is None:
+            return
+        if not interaction.permissions.manage_guild:
+            await interaction.response.send_message(
+                "Dafür brauchst du die Berechtigung **Server verwalten**.", ephemeral=True
+            )
+            return
+
+        if modus is not None:
+            self.db.set_achievement_notifications(guild_id, modus == "an")
+        enabled = self.db.achievement_notifications_enabled(guild_id)
+        await interaction.response.send_message(
+            f"Errungenschaftsmeldungen sind auf diesem Server **{'an' if enabled else 'aus'}**.",
+            ephemeral=True,
+        )
+
+    def _sync_live_achievement(self, guild_id: int, user_id: int) -> Achievement | None:
+        enabled = self.db.achievement_notifications_enabled(guild_id)
+        new = sync_user_achievements(self.db, guild_id, user_id, notify_limit=1 if enabled else None)
+        return new[0] if enabled and new else None
+
     @commands.Cog.listener()
     async def on_app_command_completion(
         self, interaction: discord.Interaction, _command: app_commands.Command
     ) -> None:
         if interaction.guild_id is None or interaction.user.bot:
             return
-        new = sync_user_achievements(
-            self.db, interaction.guild_id, interaction.user.id, notify_limit=1
-        )
-        if not new:
+        achievement = self._sync_live_achievement(interaction.guild_id, interaction.user.id)
+        if achievement is None:
             return
         try:
             await interaction.followup.send(
-                embed=_unlock_embed(new[0], interaction.user), ephemeral=True
+                embed=_unlock_embed(achievement, interaction.user), ephemeral=True
             )
         except discord.HTTPException:
             pass
@@ -276,14 +307,12 @@ class AchievementCog(commands.Cog):
             return
         # Leveling- und andere Listener dürfen ihre DB-Änderung zuerst abschließen.
         await asyncio.sleep(0.35)
-        new = sync_user_achievements(
-            self.db, message.guild.id, message.author.id, notify_limit=1
-        )
-        if not new:
+        achievement = self._sync_live_achievement(message.guild.id, message.author.id)
+        if achievement is None:
             return
         try:
             await message.reply(
-                embed=_unlock_embed(new[0], message.author),
+                embed=_unlock_embed(achievement, message.author),
                 mention_author=False,
                 allowed_mentions=discord.AllowedMentions.none(),
             )

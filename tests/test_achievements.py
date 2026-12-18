@@ -1,8 +1,16 @@
 from __future__ import annotations
 
+from functools import partial
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import discord
+import pytest
+
 from db import Database
 from cogs.achievements import (
     ACHIEVEMENTS,
+    AchievementCog,
     achievement_payload,
     can_view_achievements,
     friend_achievement_payload,
@@ -83,6 +91,80 @@ def test_first_sync_backfills_silently_then_live_sync_reports_new_unlock(tmp_pat
 
         assert [item.key for item in newly_unlocked] == ["rising_star"]
         assert "rising_star" in db.get_unlocked_achievements(10)
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_achievement_notifications_command_changes_only_current_server(tmp_path):
+    path = str(tmp_path / "bot.db")
+    db = Database(path)
+    try:
+        cog = AchievementCog(SimpleNamespace(db=db))
+        command = cog.achievement_notifications
+        send = AsyncMock()
+        interaction = SimpleNamespace(
+            guild_id=1,
+            permissions=discord.Permissions.none(),
+            response=SimpleNamespace(send_message=send),
+        )
+        await command.callback(cog, interaction, "aus")
+        assert db.achievement_notifications_enabled(1)
+        assert "Server verwalten" in send.await_args.args[0]
+
+        interaction.permissions = discord.Permissions(manage_guild=True)
+        await command.callback(cog, interaction, "aus")
+        assert db.achievement_notifications_enabled(2)
+        assert "**aus**" in send.await_args.args[0]
+        assert send.await_args.kwargs["ephemeral"]
+    finally:
+        db.close()
+
+    db = Database(path)
+    try:
+        cog = AchievementCog(SimpleNamespace(db=db))
+        send.reset_mock()
+        await cog.achievement_notifications.callback(cog, interaction)
+        assert "**aus**" in send.await_args.args[0]
+
+        await cog.achievement_notifications.callback(cog, interaction, "an")
+        assert db.achievement_notifications_enabled(1)
+        assert "**an**" in send.await_args.args[0]
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", ["message", "command"])
+async def test_muted_achievements_unlock_without_later_notifications(event):
+    db = Database(":memory:")
+    try:
+        cog = AchievementCog(SimpleNamespace(db=db))
+        member = SimpleNamespace(id=10, bot=False, display_name="Yami")
+        send = AsyncMock()
+        if event == "message":
+            message = SimpleNamespace(guild=SimpleNamespace(id=1), author=member, reply=send)
+            dispatch = partial(cog.on_message, message)
+        else:
+            interaction = SimpleNamespace(guild_id=1, user=member, followup=SimpleNamespace(send=send))
+            dispatch = partial(cog.on_app_command_completion, interaction, cog.achievements)
+
+        db.get_user(1, 10)
+        db.mark_achievements_initialized(10)
+        db.set_achievement_notifications(1, False)
+        db.update_user(1, 10, xp=0, level=5, coins=0)
+        await dispatch()
+        send.assert_not_awaited()
+        assert set(db.get_unlocked_achievements(10)) == {"first_steps", "rising_star"}
+
+        db.set_achievement_notifications(1, True)
+        await dispatch()
+        send.assert_not_awaited()
+
+        db.update_user(1, 10, xp=0, level=10, coins=0)
+        await dispatch()
+        send.assert_awaited_once()
+        assert "Zweistellig" in send.await_args.kwargs["embed"].description
     finally:
         db.close()
 

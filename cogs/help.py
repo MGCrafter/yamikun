@@ -135,6 +135,7 @@ CATEGORIES: dict[str, dict] = {
             ("/level setchannel #channel", "Channel für Level-Up-Meldungen."),
             ("/level message [text]", "Eigener Level-Up-Text (Platzhalter; leer = Standard) — auch im Webpanel."),
             ("/level ping <an/aus>", "Ob der User beim Aufstieg gepingt wird — auch im Webpanel."),
+            ("/achievementmeldungen [an/aus]", "Schaltet Errungenschaftsmeldungen für diesen Server an oder aus."),
             ("/level coins @user <coins>", "Coins vergeben/entziehen."),
             ("Bot-Serverprofil", "Nickname & Avatar des Bots pro Server — im Webpanel."),
             ("Nachricht senden", "Bot-Nachricht (Text/Embed) in einen Channel schicken — im Webpanel."),

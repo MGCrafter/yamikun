@@ -427,6 +427,7 @@ class Database:
             # Level-Up: eigener Text (leer = Standard-Embed) + Ping an/aus.
             ("levelup_message", "TEXT"),
             ("levelup_ping", "INTEGER NOT NULL DEFAULT 1"),
+            ("achievement_notifications_enabled", "INTEGER NOT NULL DEFAULT 1"),
             # Bot-Serverprofil: Nickname + (server-spezifischer) Avatar-URL.
             ("bot_nick", "TEXT"),
             ("bot_avatar", "TEXT"),
@@ -929,6 +930,22 @@ class Database:
     def _ensure_settings(self, guild_id: int) -> None:
         self.conn.execute(
             "INSERT OR IGNORE INTO guild_settings (guild_id) VALUES (?)", (guild_id,)
+        )
+        self.conn.commit()
+
+    def achievement_notifications_enabled(self, guild_id: int) -> bool:
+        row = self.conn.execute(
+            "SELECT achievement_notifications_enabled FROM guild_settings WHERE guild_id = ?",
+            (guild_id,),
+        ).fetchone()
+        return row is None or bool(row["achievement_notifications_enabled"])
+
+    def set_achievement_notifications(self, guild_id: int, enabled: bool) -> None:
+        self.conn.execute(
+            "INSERT INTO guild_settings (guild_id, achievement_notifications_enabled) VALUES (?, ?) "
+            "ON CONFLICT(guild_id) DO UPDATE SET "
+            "achievement_notifications_enabled = excluded.achievement_notifications_enabled",
+            (guild_id, int(enabled)),
         )
         self.conn.commit()
 
