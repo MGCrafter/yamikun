@@ -2,17 +2,47 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import re
 import secrets
 import time
-from urllib.parse import urlencode
+import wave
+from urllib.parse import unquote, urlencode
 
+import aiohttp
 from aiohttp import web
 
-from twitch_chat.overlays import ALERTS, OVERLAY_SCOPES, TEST_NAMES, WIDGETS, event_types, validate
+from twitch_chat.overlays import (
+    CLIP_ID, OVERLAY_SCOPES, REWARD_ID, REWARD_SCOPE, TEST_NAMES, WIDGETS, alert_clip_ids, event_types, validate,
+)
 from twitch_chat.service import TwitchError
 
 PRIVATE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+MAX_SOUND_BYTES = 2 * 1024 * 1024
+
+
+def sound_mime(content):
+    if content[:4] == b"RIFF" and content[8:12] == b"WAVE":
+        try:
+            with wave.open(io.BytesIO(content)) as audio:
+                if audio.getnchannels() in {1, 2} and audio.getnframes() > 0 and audio.readframes(1):
+                    return "audio/wav"
+        except (wave.Error, EOFError):
+            return None
+    if content.startswith(b"OggS\x00") and (b"\x01vorbis" in content[:512] or b"OpusHead" in content[:512]):
+        return "audio/ogg"
+    start = 0
+    if content.startswith(b"ID3") and len(content) >= 10:
+        size = content[6:10]
+        if any(byte >= 128 for byte in size):
+            return None
+        start = 10 + sum(byte << shift for byte, shift in zip(size, (21, 14, 7, 0))) + (10 if content[5] & 0x10 else 0)
+    frame = content[start:start + 4]
+    if (len(frame) == 4 and len(content) - start >= 32 and frame[0] == 255 and frame[1] & 0xE0 == 0xE0
+            and frame[1] & 0x18 != 0x08 and frame[1] & 0x06 == 0x02
+            and 0 < (frame[2] >> 4) < 15 and frame[2] & 0x0C != 0x0C):
+        return "audio/mpeg"
+    return None
 
 
 def response(data, status=200):
@@ -29,10 +59,13 @@ class OverlayPanel:
     def register(self, app):
         app.add_routes([
             web.get("/api/twitch/overlays", self.dashboard, allow_head=False),
+            web.get("/api/twitch/overlays/rewards", self.rewards, allow_head=False),
             web.get("/api/overlay/feed", self.feed, allow_head=False),
             web.post("/api/twitch/overlays/{widget}", self.save),
             web.post("/api/twitch/overlays/{widget}/rotate", self.rotate),
             web.post("/api/twitch/overlays/alerts/test", self.test_alert),
+            web.post("/api/twitch/overlays/alerts/sounds", self.upload_sound),
+            web.get("/api/overlay/sounds/{clip_id}", self.sound, allow_head=False),
         ])
 
     def widget(self, request):
@@ -62,27 +95,56 @@ class OverlayPanel:
                         for event in sorted(event_types(widget, settings))}
             widgets[widget] = {"settings": settings, "url": url, "issued": row is not None, "events": statuses}
         account = self.twitch.store.account(cid)
+        scopes = self.service.overlay_scopes(cid)
         return {
             "csrf": session["csrf"], "login": account["login"], "widgets": widgets,
             "configured": not self.service.missing,
-            "needs_permission": not OVERLAY_SCOPES.issubset(self.service.overlay_scopes(cid)),
+            "needs_permission": not (OVERLAY_SCOPES - {REWARD_SCOPE}).issubset(scopes),
+            "reward_permission": REWARD_SCOPE in scopes,
+            "sounds": self.store.sound_names(cid),
             "bot_ready": bool(self.twitch.store.account(self.service.bot_id, "bot")),
         }
 
     async def dashboard(self, request):
         return response(self.dashboard_data(self.twitch.session(request)))
 
+    async def rewards(self, request):
+        cid = self.twitch.session(request)["user_id"]
+        if REWARD_SCOPE not in self.service.overlay_scopes(cid):
+            return response({"error": "reward_permission"}, 403)
+        try:
+            result = await self.service.api("GET", "channel_points/custom_rewards", account=(cid, "channel"),
+                                            params={"broadcaster_id": cid, "only_manageable_rewards": "false"})
+        except TwitchError as exc:
+            if exc.status == 401:
+                return response({"error": "reward_permission"}, 403)
+            if exc.status == 403:
+                return response({"error": "rewards_unavailable"}, 403)
+            return response({"error": "twitch_unavailable"}, 502)
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return response({"error": "twitch_unavailable"}, 502)
+        rewards = []
+        for item in result.get("data", []):
+            rid, label, cost = item.get("id"), item.get("title"), item.get("cost")
+            if (isinstance(rid, str) and REWARD_ID.fullmatch(rid) and isinstance(label, str)
+                    and type(cost) is int and 1 <= cost <= 1_000_000_000):
+                rewards.append({"id": rid, "label": label, "cost": cost, "enabled": item.get("is_enabled") is True})
+        return response({"rewards": rewards})
+
     async def save(self, request):
         session = self.twitch.session(request, mutate=True)
         cid, widget = session["user_id"], self.widget(request)
         try:
-            config = validate(widget, await request.clone(client_max_size=16_384).json())
+            settings = await request.clone(client_max_size=160_000).json()
+            row = self.store.widget(cid, widget)
+            previous = self.store.settings(widget, row)
+            config = validate(widget, settings, previous)
         except (ValueError, TypeError):
             return response({"error": "invalid_overlay"}, 400)
         if self.service.missing:
             return response({"error": "not_configured"}, 503)
-        row = self.store.widget(cid, widget)
-        previous = self.store.settings(widget, row)
+        if widget == "alerts" and alert_clip_ids(config) - self.store.sound_names(cid).keys():
+            return response({"error": "sound_missing"}, 400)
         token_hash, token = (row["token_hash"], row["token"]) if row else self.issue()
         self.store.save(cid, widget, config, token_hash, token)
         if event_types(widget, previous) != event_types(widget, config):
@@ -105,28 +167,67 @@ class OverlayPanel:
         try:
             data = await request.clone(client_max_size=512).json()
             kind = data["kind"]
-            name, amount = TEST_NAMES[kind]
+            if kind != "reward":
+                name, amount = TEST_NAMES[kind]
         except (KeyError, ValueError, TypeError):
             return response({"error": "invalid_overlay"}, 400)
         row = self.store.widget(cid, "alerts")
         if not row or not row["enabled"]:
             return response({"error": "source_disabled"}, 409)
+        if kind == "reward":
+            reward_id = data.get("reward_id")
+            reward = self.store.settings("alerts", row)["rewards"].get(reward_id) if isinstance(reward_id, str) else None
+            if not reward:
+                return response({"error": "reward_alert_missing"}, 409)
+            payload = {"kind": kind, "name": "Mondfuchs", "amount": reward["cost"], "reward": reward["label"], "reward_id": reward_id}
+        else:
+            payload = {"kind": kind, "name": name, "amount": amount}
         now = time.time()
         previous = self.store.conn.execute("""
             SELECT 1 FROM twitch_overlay_events WHERE channel_id=? AND stream='test' AND created>=? LIMIT 1
             """, (cid, now - 2)).fetchone()
         if previous:
             return response({"error": "test_cooldown"}, 429)
-        self.store.append(cid, "test", kind, secrets.token_urlsafe(12), "", now,
-                          {"kind": kind, "name": name, "amount": amount, "test": True}, ("alerts",))
+        self.store.append(cid, "test", kind, secrets.token_urlsafe(12), "", now, {**payload, "test": True}, ("alerts",))
         return response({"ok": True})
+
+    async def upload_sound(self, request):
+        session = self.twitch.session(request, mutate=True)
+        try:
+            content = await request.clone(client_max_size=MAX_SOUND_BYTES + 1).read()
+        except web.HTTPRequestEntityTooLarge:
+            return response({"error": "sound_size"}, 413)
+        mime = sound_mime(content)
+        if not mime:
+            return response({"error": "sound_format"}, 415)
+        name = unquote(request.headers.get("X-Sound-Name", ""))
+        name = "".join(char for char in name if char.isprintable() and char not in "/\\").strip()[:100] or "Alert-Sound"
+        clip = secrets.token_urlsafe(18)
+        if not self.store.save_sound(session["user_id"], clip, name, mime, content):
+            return response({"error": "sound_storage"}, 409)
+        return response({"id": clip, "name": name}, 201)
+
+    async def sound(self, request):
+        clip = request.match_info["clip_id"]
+        if not CLIP_ID.fullmatch(clip):
+            return response({"error": "sound_missing"}, 404)
+        authorization = request.headers.get("Authorization")
+        if authorization is None:
+            cid = self.twitch.session(request)["user_id"]
+        else:
+            row = self.source_for_authorization(authorization)
+            if not row or row["widget"] != "alerts" or not row["enabled"] or clip not in alert_clip_ids(self.store.settings("alerts", row)):
+                return response({"error": "sound_missing"}, 404)
+            cid = row["channel_id"]
+        track = self.store.sound(cid, clip)
+        if not track:
+            return response({"error": "sound_missing"}, 404)
+        return web.Response(body=track["content"], content_type=track["mime"],
+                            headers={**PRIVATE, "X-Content-Type-Options": "nosniff"})
 
     async def feed(self, request):
         authorization = request.headers.get("Authorization", "")
-        if not re.fullmatch(r"Bearer [a-zA-Z0-9_-]{43}", authorization):
-            return response({"error": "source_missing"}, 404)
-        digest = self.twitch.store.digest(authorization[7:])
-        row = self.authorized_source(digest)
+        row = self.source_for_authorization(authorization)
         if not row:
             return response({"error": "source_missing"}, 404)
         try:
@@ -152,14 +253,17 @@ class OverlayPanel:
                 waiters.remove(changed)
                 if not waiters:
                     self.store.waiters.pop(channel_widget)
-            row = self.authorized_source(digest)
+            row = self.source_for_authorization(authorization)
             if not row:
                 return response({"error": "source_missing"}, 404)
             if row["revision"] == revision:
                 return web.Response(status=204, headers=PRIVATE)
         return response({"source": row["widget"], **self.store.snapshot(row, cursor, time.time())})
 
-    def authorized_source(self, digest):
+    def source_for_authorization(self, authorization):
+        if not re.fullmatch(r"Bearer [a-zA-Z0-9_-]{43}", authorization):
+            return None
+        digest = self.twitch.store.digest(authorization[7:])
         row = self.store.conn.execute("SELECT * FROM twitch_overlay_widgets WHERE token_hash=?", (digest,)).fetchone()
         return row if row and self.twitch.store.account(row["channel_id"]) else None
 

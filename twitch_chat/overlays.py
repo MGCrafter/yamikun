@@ -10,6 +10,10 @@ from urllib.parse import urlsplit
 
 WIDGETS = ("alerts", "chat", "activity")
 CHAT_MESSAGE = "channel.chat.message"
+REWARD_EVENT = "channel.channel_points_custom_reward_redemption.add"
+REWARD_SCOPE = "channel:read:redemptions"
+REWARD_ID = re.compile(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
+CLIP_ID = re.compile(r"[a-zA-Z0-9_-]{24}")
 CHAT_EVENTS = {
     CHAT_MESSAGE: "message",
     "channel.chat.message_delete": "delete",
@@ -24,6 +28,7 @@ ALERTS = {
     "gift": ("channel.subscription.gift", "1", "channel:read:subscriptions", "total"),
     "cheer": ("channel.cheer", "1", "bits:read", "bits"),
     "raid": ("channel.raid", "1", None, "viewers"),
+    "reward": (REWARD_EVENT, "1", REWARD_SCOPE, None),
 }
 ALERT_TYPES = {meta[0]: kind for kind, meta in ALERTS.items()}
 OVERLAY_SCOPES = {scope for _, _, scope, _ in ALERTS.values() if scope}
@@ -43,7 +48,8 @@ COMMON = {
 DEFAULTS = {
     "alerts": {
         **COMMON, "duration": 5, "sound": "off", "volume": 45,
-        "events": {kind: {"enabled": True, "title": title, "image": ""} for kind, title in DEFAULT_TITLES.items()},
+        "events": {kind: {"enabled": True, "title": title, "image": "", "clip": ""} for kind, title in DEFAULT_TITLES.items()},
+        "rewards": {},
     },
     "chat": {
         **COMMON, "position": "bottom-left", "font_size": 18, "width": 440, "height": 550,
@@ -51,7 +57,7 @@ DEFAULTS = {
     },
     "activity": {
         **COMMON, "position": "top-left", "font_size": 16, "width": 460, "height": 260,
-        "limit": 3, "types": list(ALERTS),
+        "limit": 3, "types": list(DEFAULT_TITLES),
     },
 }
 COLORS = ("accent", "text_color", "background")
@@ -84,13 +90,44 @@ def subscription_channel(sub, bot_id):
     if not isinstance(cid, str) or not re.fullmatch(r"[0-9]{1,32}", cid) or sub.get("version", "1") != version:
         return None
     expected = event_condition(event_type, cid, bot_id)
+    if event_type == REWARD_EVENT and condition.get("reward_id") is None:
+        condition = {key: value for key, value in condition.items() if key != "reward_id"}
     if {key: value for key, value in condition.items() if value != ""} != expected:
         return None
     return cid
 
 
-def validate(widget, settings):
+def validate_design(design):
+    if not isinstance(design, dict) or set(design) != {"enabled", "title", "image", "clip"} or type(design["enabled"]) is not bool:
+        raise ValueError("event")
+    title, image, clip = design["title"], design["image"], design["clip"]
+    if not isinstance(title, str) or not 1 <= len(title.strip()) <= 140 or any(ord(char) < 32 for char in title):
+        raise ValueError("title")
+    if not isinstance(image, str) or len(image) > 1024 or any(char.isspace() or ord(char) < 32 for char in image):
+        raise ValueError("image")
+    if image:
+        url = urlsplit(image)
+        if url.scheme != "https" or not url.hostname or url.username is not None or url.password is not None:
+            raise ValueError("image")
+    if not isinstance(clip, str) or (clip and not CLIP_ID.fullmatch(clip)):
+        raise ValueError("clip")
+
+
+def alert_clip_ids(settings):
+    return {design["clip"] for design in (*settings["events"].values(), *settings["rewards"].values()) if design.get("clip")}
+
+
+def validate(widget, settings, previous=None):
     default = DEFAULTS[widget]
+    if widget == "alerts" and isinstance(settings, dict):
+        previous = previous or default
+        # An editor tab opened before the upgrade may omit these settings.
+        settings = {"rewards": previous["rewards"], **settings}
+        if isinstance(settings.get("events"), dict):
+            settings["events"] = {
+                kind: {"clip": previous["events"].get(kind, {}).get("clip", ""), **design}
+                if isinstance(design, dict) else design for kind, design in settings["events"].items()
+            }
     if not isinstance(settings, dict) or set(settings) != set(default):
         raise ValueError("fields")
     if any(type(value) is not type(default[key]) for key, value in settings.items()):
@@ -114,25 +151,27 @@ def validate(widget, settings):
         raise ValueError("range")
     if widget == "activity":
         kinds = settings["types"]
-        if not kinds or any(not isinstance(kind, str) or kind not in ALERTS for kind in kinds) or len(set(kinds)) != len(kinds):
+        if not kinds or any(not isinstance(kind, str) or kind not in DEFAULT_TITLES for kind in kinds) or len(set(kinds)) != len(kinds):
             raise ValueError("activity_types")
     if widget == "alerts":
         events = settings["events"]
-        if set(events) != set(ALERTS):
+        if set(events) != set(DEFAULT_TITLES):
             raise ValueError("events")
         for event in events.values():
-            if not isinstance(event, dict) or set(event) != {"enabled", "title", "image"} or type(event["enabled"]) is not bool:
-                raise ValueError("event")
-            title, image = event["title"], event["image"]
-            if not isinstance(title, str) or not 1 <= len(title.strip()) <= 140 or any(ord(char) < 32 for char in title):
-                raise ValueError("title")
-            if not isinstance(image, str) or len(image) > 1024 or any(char.isspace() or ord(char) < 32 for char in image):
-                raise ValueError("image")
-            if image:
-                url = urlsplit(image)
-                if url.scheme != "https" or not url.hostname or url.username is not None or url.password is not None:
-                    raise ValueError("image")
-        if settings["enabled"] and not any(event["enabled"] for event in events.values()):
+            validate_design(event)
+        rewards = settings["rewards"]
+        if len(rewards) > 50:
+            raise ValueError("rewards")
+        for rid, reward in rewards.items():
+            if not REWARD_ID.fullmatch(rid) or not isinstance(reward, dict):
+                raise ValueError("reward")
+            label, cost = reward.get("label"), reward.get("cost")
+            if not isinstance(label, str) or not 1 <= len(label.strip()) <= 45 or any(ord(char) < 32 for char in label):
+                raise ValueError("reward_label")
+            if type(cost) is not int or not 1 <= cost <= 1_000_000_000:
+                raise ValueError("reward_cost")
+            validate_design({key: value for key, value in reward.items() if key not in {"label", "cost"}})
+        if settings["enabled"] and not any(item["enabled"] for item in (*events.values(), *rewards.values())):
             raise ValueError("events")
     return settings
 
@@ -142,7 +181,12 @@ def event_types(widget, settings):
         return set()
     if widget == "chat":
         return set(CHAT_EVENTS)
-    kinds = settings["types"] if widget == "activity" else [kind for kind, event in settings["events"].items() if event["enabled"]]
+    if widget == "activity":
+        kinds = settings["types"]
+    else:
+        kinds = [kind for kind, event in settings["events"].items() if event["enabled"]]
+        if any(reward["enabled"] for reward in settings["rewards"].values()):
+            kinds.append("reward")
     return {ALERTS[kind][0] for kind in kinds}
 
 
@@ -159,6 +203,19 @@ def alert_payload(kind, event):
     if type(amount) is not int or not 1 <= amount <= 2_147_483_647:
         return None
     return {"kind": kind, "name": name[:64], "amount": amount}
+
+
+def reward_payload(event):
+    rid, reward = event.get("id"), event.get("reward")
+    if not isinstance(rid, str) or not REWARD_ID.fullmatch(rid) or not isinstance(reward, dict):
+        return None
+    reward_id, title, cost = reward.get("id"), reward.get("title"), reward.get("cost")
+    name = event.get("user_name")
+    if (event.get("status") == "canceled" or not isinstance(reward_id, str) or not REWARD_ID.fullmatch(reward_id)
+            or not isinstance(title, str) or not title.strip() or not isinstance(name, str) or not name.strip()
+            or type(cost) is not int or not 1 <= cost <= 1_000_000_000):
+        return None
+    return {"kind": "reward", "reward_id": reward_id, "reward": title[:45], "name": name[:64], "amount": cost}
 
 
 def chat_payload(event, bot_id, prefix):
@@ -213,6 +270,11 @@ class OverlayStore:
                 PRIMARY KEY (channel_id,stream,reference)
             );
             CREATE INDEX IF NOT EXISTS twitch_overlay_receipt_expiry ON twitch_overlay_receipts(expires);
+            CREATE TABLE IF NOT EXISTS twitch_overlay_sounds (
+                channel_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL,
+                content BLOB NOT NULL, created REAL NOT NULL, PRIMARY KEY (channel_id,id)
+            );
+            CREATE INDEX IF NOT EXISTS twitch_overlay_sound_expiry ON twitch_overlay_sounds(created);
         """)
 
     def widget(self, cid, widget):
@@ -225,7 +287,28 @@ class OverlayStore:
         config = deepcopy(DEFAULTS[widget])
         if row:
             config.update(json.loads(row["settings"]))
+            if widget == "alerts":
+                for design in config["events"].values():
+                    design.setdefault("clip", "")
         return config
+
+    def sound_names(self, cid):
+        return dict(self.conn.execute("SELECT id,name FROM twitch_overlay_sounds WHERE channel_id=?", (cid,)).fetchall())
+
+    def save_sound(self, cid, clip_id, name, mime, content):
+        with self.conn:
+            count, total = self.conn.execute("""
+                SELECT COUNT(*), COALESCE(SUM(length(content)),0) FROM twitch_overlay_sounds WHERE channel_id=?
+                """, (cid,)).fetchone()
+            if count >= 64 or total + len(content) > 16 * 1024 * 1024:
+                return False
+            self.conn.execute("INSERT INTO twitch_overlay_sounds VALUES (?,?,?,?,?,?)",
+                              (cid, clip_id, name, mime, content, time.time()))
+        return True
+
+    def sound(self, cid, clip_id):
+        return self.conn.execute("SELECT mime,content FROM twitch_overlay_sounds WHERE channel_id=? AND id=?",
+                                 (cid, clip_id)).fetchone()
 
     def enabled_widgets(self, cid=None):
         if cid is None:
@@ -234,6 +317,7 @@ class OverlayStore:
 
     def save(self, cid, widget, config, token_hash, token):
         with self.conn:
+            previous = self.settings(widget, self.widget(cid, widget)) if widget == "alerts" else None
             self.conn.execute("""
                 INSERT INTO twitch_overlay_widgets (channel_id,widget,enabled,settings,token_hash,token,enabled_since)
                 VALUES (?,?,?,?,?,?,?) ON CONFLICT(channel_id,widget) DO UPDATE SET
@@ -242,6 +326,9 @@ class OverlayStore:
                 """, (cid, widget, config["enabled"], json.dumps(config), token_hash, token, time.time()))
             if widget == "chat" and not config["enabled"]:
                 self.conn.execute("DELETE FROM twitch_overlay_events WHERE channel_id=? AND stream='chat'", (cid,))
+            if previous:
+                self.conn.executemany("DELETE FROM twitch_overlay_sounds WHERE channel_id=? AND id=?",
+                                      [(cid, clip) for clip in alert_clip_ids(previous) - alert_clip_ids(config)])
         self.notify(cid, widget)
 
     def rotate(self, cid, widget, token_hash, token):
@@ -257,7 +344,7 @@ class OverlayStore:
 
     def append(self, cid, stream, kind, reference, actor, created, payload, widgets):
         # Keep each stream bounded individually, so a busy chat cannot evict alerts.
-        cap = {"chat": 250, "activity": 120, "test": 15}[stream]
+        cap = {"chat": 250, "activity": 120, "reward": 120, "test": 15}[stream]
         with self.conn:
             if stream != "test" and not self.conn.execute("""
                 INSERT OR IGNORE INTO twitch_overlay_receipts VALUES (?,?,?,?)
@@ -291,6 +378,14 @@ class OverlayStore:
         return True
 
     def ingest(self, cid, event_type, event, message_id, created, bot_id, prefix):
+        if event_type == REWARD_EVENT:
+            row = self.widget(cid, "alerts")
+            if not row or not row["enabled"] or created < row["enabled_since"]:
+                return
+            payload = reward_payload(event)
+            if payload and self.settings("alerts", row)["rewards"].get(payload["reward_id"], {}).get("enabled"):
+                self.append(cid, "reward", "reward", event["id"], "", created, payload, ("alerts",))
+            return
         widgets = {
             row["widget"] for row in self.enabled_widgets(cid)
             if event_type in event_types(row["widget"], self.settings(row["widget"], row))
@@ -364,21 +459,45 @@ class OverlayStore:
             result["events"] = [self.event(item) for item in rows if item["kind"] in cfg["types"]][:cfg["limit"]]
             return result
         rows = self.conn.execute("""
-            SELECT * FROM twitch_overlay_events WHERE channel_id=? AND stream IN ('activity','test') AND created>=?
+            SELECT * FROM twitch_overlay_events WHERE channel_id=? AND stream IN ('activity','reward','test') AND created>=?
             ORDER BY seq DESC
             """, (cid, max(now - ALERT_TTL, row["enabled_since"]))).fetchall()
         result["cursor"] = rows[0]["seq"] if rows else 0
         if after is not None:
             result["cursor"] = max(result["cursor"], after)
-            eligible = [item for item in rows if item["seq"] > after and (
-                item["stream"] == "test" or cfg["events"][item["kind"]]["enabled"])]
-            result["events"] = [self.event(item) for item in reversed(eligible[:10])]
+            items = []
+            for item in rows:
+                if item["seq"] <= after:
+                    break
+                event = self.event(item)
+                if item["kind"] == "reward":
+                    design = cfg["rewards"].get(event["reward_id"], {})
+                else:
+                    design = cfg["events"][item["kind"]]
+                if design.get("enabled") or (item["stream"] == "test" and design):
+                    items.append(event)
+                    if len(items) == 10:
+                        break
+            result["events"] = list(reversed(items))
         return result
 
     def cleanup(self):
         now = time.time()
         with self.conn:
             self.conn.executemany("DELETE FROM twitch_overlay_events WHERE stream=? AND created<?", [
-                ("chat", now - CHAT_TTL), ("activity", now - ACTIVITY_TTL), ("test", now - ALERT_TTL),
+                ("chat", now - CHAT_TTL), ("activity", now - ACTIVITY_TTL), ("test", now - ALERT_TTL), ("reward", now - ALERT_TTL),
             ])
             self.conn.execute("DELETE FROM twitch_overlay_receipts WHERE expires<?", (now,))
+            self.conn.execute("""
+                DELETE FROM twitch_overlay_sounds AS sound WHERE sound.created < ? AND NOT EXISTS (
+                    SELECT 1 FROM twitch_overlay_widgets AS widget,
+                    json_each(widget.settings, '$.events') AS event
+                    WHERE widget.channel_id=sound.channel_id AND widget.widget='alerts'
+                      AND json_extract(event.value, '$.clip')=sound.id
+                    UNION ALL
+                    SELECT 1 FROM twitch_overlay_widgets AS widget,
+                    json_each(widget.settings, '$.rewards') AS reward
+                    WHERE widget.channel_id=sound.channel_id AND widget.widget='alerts'
+                      AND json_extract(reward.value, '$.clip')=sound.id
+                )
+                """, (now - 3600,))

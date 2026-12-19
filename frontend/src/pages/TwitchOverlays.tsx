@@ -5,8 +5,8 @@ import { Field } from "../components/ui/Field";
 import { ThemeToggle } from "../components/ui/ThemeToggle";
 import { ActivityOverlay, AlertOverlay, ChatOverlay } from "../components/TwitchOverlay";
 import {
-  alertSound, events, example, kinds, positions, sourceNames, sources,
-  type Appearance, type Chat, type Kind, type Settings, type Source,
+  events, example, kinds, playAlertSound, positions, rewardTitle, sourceNames, sources, standardKinds,
+  type AlertDesign, type Appearance, type Chat, type Kind, type Reward, type Settings, type Source,
 } from "../lib/overlays";
 import "./twitch-overlays.css";
 
@@ -14,7 +14,7 @@ type Connection = "connected" | "connecting" | "permission" | "bot" | "error";
 type Widget = { settings: Settings; url: string | null; issued: boolean; events: Record<string, Connection> };
 type Dashboard = {
   csrf: string; login: string; configured: boolean; needs_permission: boolean;
-  bot_ready: boolean; widgets: Record<Source, Widget>;
+  reward_permission: boolean; sounds: Record<string, string>; bot_ready: boolean; widgets: Record<Source, Widget>;
 };
 type Feedback = { message: string; error?: boolean };
 const sourceIcons: Record<Source, string> = { alerts: "sparkle", chat: "twitch", activity: "scroll" };
@@ -39,6 +39,7 @@ const sampleChat: Chat[] = [
   { id: 2, created: 0, color: "#9cebc9", name: "Nachtpixel", parts: [{ text: "Die Musik ist perfekt für heute." }] },
   { id: 3, created: 0, color: "#fce29b", name: "MochiMaus", parts: [{ text: "Bin dabei! " }, { text: "Kappa", emote: "25" }] },
 ];
+const sampleReward: AlertDesign = { enabled: true, title: rewardTitle, image: "", clip: "" };
 
 const errors: Record<string, string> = {
   unauthorized: "Deine Twitch-Sitzung ist abgelaufen. Melde dich erneut an.",
@@ -47,6 +48,13 @@ const errors: Record<string, string> = {
   not_configured: "Die Twitch-Anbindung wird noch eingerichtet.",
   source_disabled: "Aktiviere und speichere zuerst die Alerts-Quelle.",
   test_cooldown: "Warte einen Moment, bevor du den nächsten Test sendest.",
+  sound_size: "Wähle eine Audiodatei bis 2 MB.",
+  sound_format: "Die Datei konnte nicht gelesen werden. Unterstützt werden MP3, WAV und OGG.",
+  sound_storage: "Dein Speicher für Alert-Sounds ist belegt. Entferne einen gespeicherten Sound oder verwende eine kleinere Datei.",
+  sound_missing: "Der ausgewählte Sound ist nicht mehr verfügbar. Lade ihn erneut hoch.",
+  reward_permission: "Erneuere die Twitch-Freigabe, damit Yami deine Kanalpunkte-Belohnungen lesen kann.",
+  rewards_unavailable: "Twitch stellt für diesen Kanal keine Kanalpunkte-Belohnungen bereit.",
+  reward_alert_missing: "Speichere zuerst den Alert für diese Kanalpunkte-Belohnung.",
   denied: "Die Twitch-Anmeldung wurde abgebrochen.",
   missing_scopes: "Twitch hat die benötigten Freigaben nicht bestätigt. Versuche es erneut.",
   twitch_unavailable: "Twitch ist gerade nicht erreichbar. Versuche es erneut.",
@@ -103,7 +111,7 @@ function Preview({ width, height, children }: { width: number; height: number; c
   }, []);
   const scale = Math.min((size.width - 22) / width, (size.height - 22) / height, 1.5);
   return (
-    <div className="studio-stage" ref={stage}>
+    <div className="studio-stage" ref={stage} style={{ aspectRatio: `${width} / ${height}` }}>
       {scale > 0 && <div className="studio-canvas" style={{ width, height, transform: `translate(-50%, -50%) scale(${scale})` }}>{children}</div>}
     </div>
   );
@@ -125,6 +133,10 @@ export default function TwitchOverlays() {
   const [loading, setLoading] = useState(true);
   const [source, setSource] = useState<Source>("alerts");
   const [kind, setKind] = useState<Kind>("follow");
+  const [rewardId, setRewardId] = useState("");
+  const [rewards, setRewards] = useState<Reward[] | null>(null);
+  const [rewardError, setRewardError] = useState("");
+  const [rewardAttempt, setRewardAttempt] = useState(0);
   const [drafts, setDrafts] = useState<Partial<Record<Source, Settings>>>({});
   const [notice, setNotice] = useState<Feedback | null>(() => {
     const error = params.get("error");
@@ -133,6 +145,11 @@ export default function TwitchOverlays() {
   const [busy, setBusy] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [previewId, setPreviewId] = useState(1);
+  const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+  const previewDialog = useRef<HTMLDialogElement>(null);
+  const previewControl = useRef<AbortController>();
   const [showUrl, setShowUrl] = useState(false);
   const [rotateConfirm, setRotateConfirm] = useState(false);
 
@@ -163,7 +180,7 @@ export default function TwitchOverlays() {
         const next = await api<Dashboard>("", { signal: controller.signal });
         if (controller.signal.aborted) return;
         setDashboard(current => current && current.login === next.login ? {
-          ...current, bot_ready: next.bot_ready, needs_permission: next.needs_permission,
+          ...current, bot_ready: next.bot_ready, needs_permission: next.needs_permission, reward_permission: next.reward_permission,
           widgets: {
             alerts: { ...current.widgets.alerts, events: next.widgets.alerts.events },
             chat: { ...current.widgets.chat, events: next.widgets.chat.events },
@@ -178,8 +195,32 @@ export default function TwitchOverlays() {
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [loggedIn]);
 
+  const loadRewards = source === "alerts" && kind === "reward" && dashboard?.reward_permission === true;
+  useEffect(() => {
+    if (!loadRewards) return;
+    const controller = new AbortController();
+    setRewardError("");
+    void api<{ rewards: Reward[] }>("/rewards", { signal: controller.signal }).then(
+      data => setRewards(data.rewards),
+      error => { if (!controller.signal.aborted) setRewardError(error.message); },
+    );
+    return () => controller.abort();
+  }, [loadRewards, rewardAttempt]);
+  useEffect(() => () => previewControl.current?.abort(), []);
+  useEffect(() => {
+    if (!previewPlaying) return;
+    const timer = window.setTimeout(() => setPreviewPlaying(false), 350);
+    return () => window.clearTimeout(timer);
+  }, [previewId, previewPlaying]);
+
   const current = dashboard?.widgets[source];
   const settings = drafts[source] ?? current?.settings;
+  const alertSettings = settings && "events" in settings ? settings : null;
+  const rewardSettings = alertSettings?.rewards[rewardId];
+  const design = kind === "reward" ? rewardSettings : alertSettings?.events[kind];
+  const selectedReward = rewards?.find(reward => reward.id === rewardId) ?? rewardSettings;
+  const previewAlert = example(kind, previewId, rewardId, selectedReward);
+  const currentAlert = current && "events" in current.settings ? current.settings : null;
   const dirty = Boolean(drafts[source]) && JSON.stringify(settings) !== JSON.stringify(current?.settings);
   const anyDirty = sources.some(item => drafts[item] && JSON.stringify(drafts[item]) !== JSON.stringify(dashboard?.widgets[item].settings));
   const status = current && connection(current);
@@ -195,10 +236,77 @@ export default function TwitchOverlays() {
   }
 
   function switchSource(next: Source) {
+    previewControl.current?.abort();
+    setPreviewError("");
     setSource(next);
     setShowUrl(false);
     setRotateConfirm(false);
     setNotice(null);
+  }
+
+  function chooseReward(id: string) {
+    previewControl.current?.abort();
+    setPreviewError("");
+    setRewardId(id);
+    if (!alertSettings || !id || alertSettings.rewards[id]) return;
+    const reward = rewards?.find(item => item.id === id);
+    if (!reward) return;
+    update({ rewards: {
+      ...alertSettings.rewards,
+      [id]: { ...sampleReward, label: reward.label, cost: reward.cost },
+    } });
+  }
+
+  function updateDesign(patch: Partial<AlertDesign>) {
+    if (!alertSettings || !design) return;
+    if (kind === "reward" && rewardSettings) {
+      update({ rewards: { ...alertSettings.rewards, [rewardId]: { ...rewardSettings, ...patch } } });
+    } else if (kind !== "reward") {
+      update({ events: { ...alertSettings.events, [kind]: { ...design, ...patch } } });
+    }
+  }
+
+  async function uploadSound(file: File) {
+    if (!dashboard || busy) return;
+    if (file.size > 2 * 1024 * 1024) {
+      setNotice({ message: errors.sound_size, error: true });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const { id, name } = await api<{ id: string; name: string }>("/alerts/sounds", {
+        method: "POST",
+        headers: { "X-CSRF-Token": dashboard.csrf, "X-Sound-Name": encodeURIComponent(file.name) },
+        body: file,
+      });
+      setDashboard(current => current && { ...current, sounds: { ...current.sounds, [id]: name } });
+      updateDesign({ clip: id });
+      setNotice({ message: "Sound hochgeladen. Spiele die Vorschau ab oder speichere den Alert für OBS." });
+    } catch (error) {
+      setNotice({ message: (error as Error).message, error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function replay() {
+    if (!alertSettings) return;
+    setPreviewId(id => id + 1);
+    setPreviewPlaying(true);
+    setPreviewError("");
+    previewControl.current?.abort();
+    const controller = new AbortController();
+    previewControl.current = controller;
+    void playAlertSound(alertSettings, design ?? sampleReward, controller.signal).catch(() => {
+      if (!controller.signal.aborted) setPreviewError("Der Sound konnte im Browser nicht abgespielt werden.");
+    });
+  }
+
+  function openPreview() {
+    setPreviewPlaying(false);
+    previewDialog.current?.showModal();
+    setExpanded(true);
   }
 
   async function mutate<T>(path: string, value: unknown, apply: (data: T) => void, message: string) {
@@ -239,6 +347,15 @@ export default function TwitchOverlays() {
     }
   }
 
+  const preview = settings && (
+    <Preview width={settings.width} height={settings.height}>
+      {"events" in settings && <AlertOverlay settings={settings} value={previewAlert} previewDesign={design ?? sampleReward} animate={previewPlaying} />}
+      {"hide_bots" in settings && <ChatOverlay settings={settings} messages={sampleChat} />}
+      {"types" in settings && <ActivityOverlay settings={settings} items={settings.types.map((item, index) => example(item, index + 1))} />}
+    </Preview>
+  );
+  const canTest = currentAlert?.enabled === true && (kind !== "reward" || !!currentAlert.rewards[rewardId]);
+
   return (
     <div className="twitch-page studio-page">
       <div className="studio-shell">
@@ -275,73 +392,91 @@ export default function TwitchOverlays() {
                 })}
               </nav>
               <div className="studio-grid">
-                <div className="studio-monitor">
-                  <section className="studio-panel studio-preview" aria-label={`Vorschau für ${sourceNames[source]}`}>
-                    <div className="studio-preview-bar"><h2>Vorschau</h2><span>{settings.width} × {settings.height} px</span></div>
-                    <Preview width={settings.width} height={settings.height}>
-                      {"events" in settings && <AlertOverlay settings={settings} value={example(kind, previewId)} />}
-                      {"hide_bots" in settings && <ChatOverlay settings={settings} messages={sampleChat} />}
-                      {"types" in settings && <ActivityOverlay settings={settings} items={settings.types.map((item, index) => example(item, index + 1))} />}
-                    </Preview>
-                    <div className="studio-preview-actions">
-                      {"events" in settings ? <>
-                        <button className="btn btn-ghost" type="button" onClick={() => { setPreviewId(id => id + 1); alertSound(settings.sound, settings.volume); }}>Vorschau abspielen</button>
-                        <button className="btn btn-ghost" type="button" disabled={busy || !current.settings.enabled} title="Verwendet das gespeicherte Design" onClick={() => void mutate("/alerts/test", { kind }, () => {}, "Test-Alert an geöffnete OBS-Quellen gesendet.")}>Test an OBS senden</button>
-                      </> : <span className="text-sm text-muted">Vorschau mit Beispieldaten</span>}
-                    </div>
-                  </section>
-
-                  <section className="studio-panel studio-obs">
-                    <div className="studio-section-title"><h2>In OBS einbinden</h2><span className="studio-state" data-tone={status.tone}>{status.text}</span></div>
-                    <p>Füge in OBS eine <strong>Browser</strong>-Quelle hinzu. Übernimm URL, Breite und Höhe.</p>
-                    <div className="studio-dimensions"><span>Breite <strong>{current.settings.width} px</strong></span><span>Höhe <strong>{current.settings.height} px</strong></span></div>
-                    <div className="studio-obs-actions">
-                      <button className="btn-primary" type="button" disabled={!current.url} onClick={() => void copyUrl()}>OBS-URL kopieren</button>
-                      {current.url && <button className="btn btn-ghost" type="button" aria-expanded={showUrl} onClick={() => setShowUrl(value => !value)}>{showUrl ? "URL ausblenden" : "URL anzeigen"}</button>}
-                      {current.issued && <button className="btn btn-ghost" type="button" aria-expanded={rotateConfirm} onClick={() => setRotateConfirm(value => !value)}>URL erneuern</button>}
-                    </div>
-                    {!current.issued && <p className="studio-hint">Speichere die Quelle, um ihre Browser-URL zu erstellen.</p>}
-                    {showUrl && current.url && <input className="field studio-url" aria-label="Private OBS-URL" value={current.url} onFocus={event => event.currentTarget.select()} readOnly spellCheck={false} />}
-                    {rotateConfirm && <div className="studio-rotate">
-                      <p>Die alte URL wird ungültig. Ersetze sie anschließend in deinen OBS-Szenen.</p>
-                      <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => void mutate<Dashboard>(`/${source}/rotate`, {}, result => { setDashboard(result); setRotateConfirm(false); setShowUrl(false); }, "Neue OBS-URL erstellt.")}>Neue URL erstellen</button>
-                    </div>}
-                    {current.settings.enabled && <details className="studio-connection" open={status.tone === "warn" ? true : undefined}>
-                      <summary>Twitch-Verbindung im Detail</summary>
-                      <ul>{Object.entries(current.events).map(([type, state]) => <li key={type}><span>{eventLabels[type] ?? type}</span><span>{connectionLabels[state]}</span></li>)}</ul>
-                    </details>}
-                  </section>
-                </div>
+                <section className="studio-panel studio-preview" aria-label={`Vorschau für ${sourceNames[source]}`}>
+                  <div className="studio-preview-bar">
+                    <div><h2>Live-Vorschau</h2><p>{alertSettings ? events[kind].label : sourceNames[source]} <span aria-hidden="true">·</span> {settings.width} × {settings.height} px</p></div>
+                    <button className="btn btn-ghost" type="button" onClick={openPreview}>Vergrößern</button>
+                  </div>
+                  {preview}
+                  <div className="studio-preview-actions">
+                    {alertSettings ? <>
+                      <button className="btn-primary" type="button" onClick={replay}>Vorschau abspielen</button>
+                      <button className="btn btn-ghost" type="button" disabled={busy || !canTest} title="Verwendet das gespeicherte Design"
+                        onClick={() => void mutate("/alerts/test", { kind, reward_id: rewardId }, () => {}, "Test-Alert an geöffnete OBS-Quellen gesendet.")}>Test an OBS senden</button>
+                    </> : <span className="text-sm text-muted">Vorschau mit Beispieldaten</span>}
+                    {!expanded && previewError && <p className="studio-preview-error" role="alert">{previewError}</p>}
+                  </div>
+                </section>
 
                 <form className="studio-panel studio-editor" onSubmit={save} key={source}>
                   <fieldset disabled={busy || !dashboard.configured}>
                     <div className="studio-editor-head">
                       <div><h2>{sourceNames[source]}</h2><Toggle label="Quelle aktivieren" checked={settings.enabled} onChange={enabled => update({ enabled })} /></div>
-                      <button className="btn-primary" type="submit" disabled={!dirty && current.issued}>Speichern</button>
+                      <div className="studio-editor-actions">
+                        <button className="btn btn-ghost" type="button" onClick={openPreview}>Vorschau öffnen</button>
+                        <button className="btn-primary" type="submit" disabled={!dirty && current.issued}>Speichern</button>
+                      </div>
                     </div>
                     {!dashboard.configured && <p className="studio-hint">{errors.not_configured}</p>}
                     {source !== "chat" && dashboard.needs_permission && <p className="studio-permission">Für Follows, Abos und Bits <a href="/twitch/login?overlays=1">Twitch-Freigabe erneuern</a>.</p>}
                     {source === "chat" && !dashboard.bot_ready && <p className="studio-permission">Für Live-Chat muss <Link to="/twitch?setup=bot">Yamis Botkonto verbunden</Link> sein.</p>}
 
-                    {"events" in settings && <section className="studio-controls">
+                    {alertSettings && <section className="studio-controls">
                       <h3>Ereignis bearbeiten</h3>
                       <div className="studio-event-picker" aria-label="Ereignis für Vorschau und Einstellungen">
-                        {kinds.map(item => <button key={item} type="button" className="studio-choice" aria-pressed={kind === item} onClick={() => setKind(item)}>{events[item].label}</button>)}
+                        {kinds.map(item => <button key={item} type="button" className="studio-choice" aria-pressed={kind === item}
+                          onClick={() => { previewControl.current?.abort(); setPreviewError(""); setKind(item); }}>{events[item].label}</button>)}
                       </div>
-                      <Toggle label={`${events[kind].label}-Alert anzeigen`} checked={settings.events[kind].enabled} onChange={enabled => update({ events: { ...settings.events, [kind]: { ...settings.events[kind], enabled } } })} />
-                      <Field label="Alert-Text" htmlFor="ov-title" hint="Verfügbare Platzhalter {name} und {amount}">
-                        <input id="ov-title" className="field" value={settings.events[kind].title} maxLength={140} required
-                          onChange={e => update({ events: { ...settings.events, [kind]: { ...settings.events[kind], title: e.target.value } } })} />
-                      </Field>
-                      <Field label="Bild oder GIF (optional)" htmlFor="ov-image">
-                        <input id="ov-image" className="field" type="url" pattern="https://.+" placeholder="https://…" value={settings.events[kind].image} maxLength={1024}
-                          onChange={e => update({ events: { ...settings.events, [kind]: { ...settings.events[kind], image: e.target.value } } })} />
-                      </Field>
+                      {kind === "reward" && (
+                        <div className="studio-rewards">
+                          {!dashboard.reward_permission ? <p className="studio-hint"><a href="/twitch/login?overlays=1">Twitch-Freigabe für Kanalpunkte erneuern</a>.</p> :
+                            rewardError ? <p className="studio-hint" role="status">{rewardError} <button type="button" className="btn btn-ghost" onClick={() => setRewardAttempt(value => value + 1)}>Neu laden</button></p> :
+                            rewards === null ? <p className="studio-hint" role="status">Belohnungen werden geladen…</p> :
+                            !rewards.length ? <p className="studio-hint">Erstelle im Twitch-Creator-Dashboard eine eigene Kanalpunkte-Belohnung und lade die Liste neu.</p> : null}
+                          {((rewards?.length ?? 0) > 0 || Object.keys(alertSettings.rewards).length > 0) && (
+                            <Field label="Twitch-Belohnung" htmlFor="ov-reward">
+                              <select id="ov-reward" className="field" value={rewardId} onChange={e => chooseReward(e.target.value)}>
+                                <option value="">Belohnung wählen</option>
+                                {rewards?.map(reward => <option key={reward.id} value={reward.id}>{reward.label} · {reward.cost} Punkte{reward.enabled ? "" : " (pausiert)"}</option>)}
+                                {Object.entries(alertSettings.rewards).filter(([id]) => !rewards?.some(reward => reward.id === id)).map(([id, reward]) =>
+                                  <option key={id} value={id}>{reward.label}{rewards ? " (nicht verfügbar)" : ""}</option>)}
+                              </select>
+                            </Field>
+                          )}
+                          {dashboard.reward_permission && rewards && !rewardError && <button className="btn btn-ghost" type="button" onClick={() => setRewardAttempt(value => value + 1)}>Twitch-Liste aktualisieren</button>}
+                        </div>
+                      )}
+                      {design && <>
+                        <Toggle label={`${events[kind].label}-Alert anzeigen`} checked={design.enabled} onChange={enabled => updateDesign({ enabled })} />
+                        <Field label="Alert-Text" htmlFor="ov-title" hint={kind === "reward" ? "Platzhalter {name}, {reward} und {amount}" : "Verfügbare Platzhalter {name} und {amount}"}>
+                          <input id="ov-title" className="field" value={design.title} maxLength={140} required onChange={e => updateDesign({ title: e.target.value })} />
+                        </Field>
+                        <Field label="Bild oder GIF (optional)" htmlFor="ov-image">
+                          <input id="ov-image" className="field" type="url" pattern="https://.+" placeholder="https://…" value={design.image} maxLength={1024}
+                            onChange={e => updateDesign({ image: e.target.value })} />
+                        </Field>
+                        <Field label="Eigener Sound" htmlFor="ov-clip" hint="MP3, WAV oder OGG bis 2 MB. Der Sound spielt während des Alerts.">
+                          <input id="ov-clip" className="field studio-file" type="file" accept=".mp3,.wav,.ogg,audio/mpeg,audio/wav,audio/ogg"
+                            onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void uploadSound(file); }} />
+                          {design.clip && <div className="studio-clip">
+                            <span>{dashboard.sounds[design.clip] ?? "Eigener Sound"}</span>
+                            <button type="button" className="btn btn-ghost" onClick={() => updateDesign({ clip: "" })}>Sound entfernen</button>
+                          </div>}
+                        </Field>
+                        {kind === "reward" && rewardSettings && (
+                          <button type="button" className="btn btn-ghost studio-remove-reward" onClick={() => {
+                            const next = { ...alertSettings.rewards };
+                            delete next[rewardId];
+                            update({ rewards: next });
+                            setRewardId("");
+                          }}>Verknüpfung entfernen</button>
+                        )}
+                      </>}
                       <div className="studio-fields">
-                        <Range id="ov-alert-duration" label="Anzeigedauer" value={settings.duration} min={2} max={15} unit=" s" onChange={duration => update({ duration })} />
-                        <Select id="ov-sound" label="Ton" value={settings.sound} choices={{ off: "Aus", chime: "Glocke", sparkle: "Funkeln" }} onChange={sound => update({ sound })} />
+                        <Range id="ov-alert-duration" label="Anzeigedauer" value={alertSettings.duration} min={2} max={15} unit=" s" onChange={duration => update({ duration })} />
+                        <Select id="ov-sound" label="Standardton" value={alertSettings.sound} choices={{ off: "Aus", chime: "Glocke", sparkle: "Funkeln" }} onChange={sound => update({ sound })} />
                       </div>
-                      {settings.sound !== "off" && <Range id="ov-volume" label="Lautstärke" value={settings.volume} min={0} max={100} unit=" %" onChange={volume => update({ volume })} />}
+                      {(alertSettings.sound !== "off" || !!design?.clip) && <Range id="ov-volume" label="Lautstärke" value={alertSettings.volume} min={0} max={100} unit=" %" onChange={volume => update({ volume })} />}
                     </section>}
 
                     {"hide_bots" in settings && <section className="studio-controls">
@@ -360,7 +495,7 @@ export default function TwitchOverlays() {
                     {"types" in settings && <section className="studio-controls">
                       <h3>Aktivitäten anzeigen</h3>
                       <div className="studio-toggles">
-                        {kinds.map(item => <Toggle key={item} label={events[item].label} checked={settings.types.includes(item)}
+                        {standardKinds.map(item => <Toggle key={item} label={events[item].label} checked={settings.types.includes(item)}
                           disabled={settings.types.length === 1 && settings.types[0] === item}
                           onChange={enabled => update({ types: enabled ? [...settings.types, item] : settings.types.filter(type => type !== item) })} />)}
                       </div>
@@ -398,7 +533,45 @@ export default function TwitchOverlays() {
                     </section>
                   </fieldset>
                 </form>
+                <div className="studio-obs-slot">
+                  <section className="studio-panel studio-obs">
+                    <div className="studio-section-title"><h2>In OBS einbinden</h2><span className="studio-state" data-tone={status.tone}>{status.text}</span></div>
+                    <p>Füge in OBS eine <strong>Browser</strong>-Quelle hinzu. Übernimm URL, Breite und Höhe.</p>
+                    <div className="studio-dimensions"><span>Breite <strong>{current.settings.width} px</strong></span><span>Höhe <strong>{current.settings.height} px</strong></span></div>
+                    <div className="studio-obs-actions">
+                      <button className="btn-primary" type="button" disabled={!current.url} onClick={() => void copyUrl()}>OBS-URL kopieren</button>
+                      {current.url && <button className="btn btn-ghost" type="button" aria-expanded={showUrl} onClick={() => setShowUrl(value => !value)}>{showUrl ? "URL ausblenden" : "URL anzeigen"}</button>}
+                      {current.issued && <button className="btn btn-ghost" type="button" aria-expanded={rotateConfirm} onClick={() => setRotateConfirm(value => !value)}>URL erneuern</button>}
+                    </div>
+                    {!current.issued && <p className="studio-hint">Speichere die Quelle, um ihre Browser-URL zu erstellen.</p>}
+                    {showUrl && current.url && <input className="field studio-url" aria-label="Private OBS-URL" value={current.url} onFocus={event => event.currentTarget.select()} readOnly spellCheck={false} />}
+                    {rotateConfirm && <div className="studio-rotate">
+                      <p>Die alte URL wird ungültig. Ersetze sie anschließend in deinen OBS-Szenen.</p>
+                      <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => void mutate<Dashboard>(`/${source}/rotate`, {}, result => { setDashboard(result); setRotateConfirm(false); setShowUrl(false); }, "Neue OBS-URL erstellt.")}>Neue URL erstellen</button>
+                    </div>}
+                    {current.settings.enabled && <details className="studio-connection" open={status.tone === "warn" ? true : undefined}>
+                      <summary>Twitch-Verbindung im Detail</summary>
+                      <ul>{Object.entries(current.events).map(([type, state]) => <li key={type}><span>{eventLabels[type] ?? type}</span><span>{connectionLabels[state]}</span></li>)}</ul>
+                    </details>}
+                  </section>
+                </div>
               </div>
+              <dialog className="studio-preview-dialog" ref={previewDialog} aria-labelledby="studio-preview-title" onClose={() => {
+                previewControl.current?.abort();
+                setExpanded(false);
+              }}>
+                {expanded && <>
+                  <div className="studio-preview-bar">
+                    <div><h2 id="studio-preview-title">Live-Vorschau</h2><p>{sourceNames[source]} · {settings.width} × {settings.height} px</p></div>
+                    <button className="btn btn-ghost" type="button" autoFocus onClick={() => previewDialog.current?.close()}>Schließen</button>
+                  </div>
+                  {preview}
+                  {alertSettings && <div className="studio-preview-actions">
+                    <button className="btn-primary" type="button" onClick={replay}>Vorschau abspielen</button>
+                    {previewError && <p className="studio-preview-error" role="alert">{previewError}</p>}
+                  </div>}
+                </>}
+              </dialog>
             </>
           )}
         </main>

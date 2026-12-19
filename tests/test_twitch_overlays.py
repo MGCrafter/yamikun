@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import io
 import json
 import time
+import wave
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -16,7 +18,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from cryptography.fernet import Fernet
 
 from db import Database
-from twitch_chat.overlays import DEFAULTS, OVERLAY_SCOPES, event_condition
+from twitch_chat.overlays import DEFAULTS, OVERLAY_SCOPES, REWARD_EVENT, REWARD_SCOPE, event_condition
 from twitch_chat.store import DEFAULTS as CHAT_DEFAULTS
 from webpanel.twitch_chat import SESSION, TwitchChatPanel
 
@@ -201,3 +203,96 @@ async def test_overlay_eventsub_shares_chat_subscription_and_respects_channel_gr
     assert service.overlay_status[("100", "channel.chat.message")] == "connected"
     assert service.overlay_status[("100", "channel.cheer")] == "permission"
     assert not panel.store.channel("100")["enabled"]
+
+
+def wave_clip():
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as track:
+        track.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        track.writeframes(b"\x00\x00" * 800)
+    return buffer.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_custom_audio_is_persistent_owner_scoped_and_exposed_only_to_the_alert_source(panel_client):
+    _, client = panel_client
+    upload_path = "/api/twitch/overlays/alerts/sounds"
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    assert (await client.post(upload_path, data=wave_clip())).status == 403
+    assert (await client.post(upload_path, headers=CSRF, data=b"<html>not an audio stream</html>")).status == 415
+    assert (await client.post(upload_path, headers=CSRF, data=b"0" * (2 * 1024 * 1024 + 1))).status == 413
+    upload = await client.post(upload_path, headers={**CSRF, "X-Sound-Name": "Yami-Klang.wav"}, data=wave_clip())
+    assert upload.status == 201
+    clip = (await upload.json())["id"]
+    path = "/api/overlay/sounds/" + clip
+    alerts = await setup_source(client, "alerts")
+    chat = await setup_source(client, "chat")
+    assert (await client.get(path, headers=alerts)).status == 404
+    assert (await client.get(path)).status == 200
+    config = {**DEFAULTS["alerts"]["events"], "follow": {**DEFAULTS["alerts"]["events"]["follow"], "clip": clip}}
+
+    client.session.cookie_jar.update_cookies({SESSION: "200"})
+    assert (await client.get(path)).status == 404
+    assert (await client.post("/api/twitch/overlays/alerts", headers=CSRF, json={**DEFAULTS["alerts"], "events": config})).status == 400
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    assert await setup_source(client, "alerts", events=config) == alerts
+    track = await client.get(path, headers=alerts)
+    assert track.content_type == "audio/wav" and await track.read() == wave_clip()
+    assert track.headers["Cache-Control"] == "no-store"
+    assert (await client.get(path, headers=chat)).status == 404
+
+    legacy = {key: value for key, value in DEFAULTS["alerts"].items() if key != "rewards"}
+    legacy["events"] = {kind: {key: value for key, value in design.items() if key != "clip"}
+                        for kind, design in legacy["events"].items()}
+    legacy["enabled"] = True
+    saved = await client.post("/api/twitch/overlays/alerts", headers=CSRF, json=legacy)
+    assert (await saved.json())["widgets"]["alerts"]["settings"]["events"]["follow"]["clip"] == clip
+    await setup_source(client, "alerts")
+    assert (await client.get(path, headers=alerts)).status == 404
+
+
+@pytest.mark.asyncio
+async def test_reward_alerts_match_selected_reward_by_id_and_skip_duplicate_redemptions(panel_client):
+    panel, client = panel_client
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    rid = "032e4a6c-4aef-11eb-a9f5-1f703d1f0b92"
+    other = "032e4a6c-4aef-11eb-a9f5-1f703d1f0b93"
+    config = {"enabled": True, "title": "{name} löst {reward} ein!", "label": "Klang", "cost": 500, "image": "", "clip": ""}
+    alerts = await setup_source(client, "alerts", rewards={rid: config})
+    activity = await setup_source(client, "activity")
+    desired, _ = panel.service.overlay_plan(False)
+    assert ("100", REWARD_EVENT) in desired
+    redemption = {"id": other, "user_name": "Luna", "user_input": "private text", "status": "unfulfilled",
+                  "reward": {"id": rid, "title": "Umbenannter Klang", "cost": 700}}
+    await webhook(panel, client, REWARD_EVENT, {**redemption, "reward": {**redemption["reward"], "id": other}}, "unconfigured")
+    await webhook(panel, client, REWARD_EVENT, {**redemption, "status": "canceled"}, "canceled")
+    await webhook(panel, client, REWARD_EVENT, redemption, "reward")
+    await webhook(panel, client, REWARD_EVENT, redemption, "reward-duplicate")
+    test = await client.post("/api/twitch/overlays/alerts/test", json={"kind": "reward", "reward_id": rid}, headers=CSRF)
+    assert test.status == 200
+    feed = await (await client.get("/api/overlay/feed", headers=alerts, params={"cursor": 0})).json()
+    assert [(item["kind"], item["reward"], item["amount"]) for item in feed["events"]] == [
+        ("reward", "Umbenannter Klang", 700), ("reward", "Klang", 500),
+    ]
+    assert "private text" not in json.dumps(feed)
+    assert not (await (await client.get("/api/overlay/feed", headers=activity)).json())["events"]
+    await setup_source(client, "alerts", rewards={rid: {**config, "enabled": False}})
+    feed = await (await client.get("/api/overlay/feed", headers=alerts, params={"cursor": 0})).json()
+    assert all(item.get("test") for item in feed["events"])
+
+
+@pytest.mark.asyncio
+async def test_reward_catalog_requests_only_the_authenticated_channel(panel_client):
+    panel, client = panel_client
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    service = panel.service
+    reward_id = "032e4a6c-4aef-11eb-a9f5-1f703d1f0b92"
+    service.api = AsyncMock(return_value={"data": [{"id": reward_id, "title": "Klang", "cost": 500, "is_enabled": True, "prompt": "privat"}]})
+    result = await client.get("/api/twitch/overlays/rewards?broadcaster_id=200")
+    assert result.status == 200
+    assert (await result.json())["rewards"] == [{"id": reward_id, "label": "Klang", "cost": 500, "enabled": True}]
+    service.api.assert_awaited_once_with("GET", "channel_points/custom_rewards", account=("100", "channel"),
+                                         params={"broadcaster_id": "100", "only_manageable_rewards": "false"})
+    panel.store.save_account("100", "channel", "yami100", "Yami", service.encrypt({"scope": list(OVERLAY_SCOPES - {REWARD_SCOPE})}))
+    assert (await client.get("/api/twitch/overlays/rewards")).status == 403
+    assert service.api.await_count == 1

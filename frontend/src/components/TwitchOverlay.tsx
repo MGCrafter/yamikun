@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
-import { events, type ActivitySettings, type Alert, type AlertSettings, type Appearance, type Chat, type ChatSettings } from "../lib/overlays";
+import { alertDesign, events, type ActivitySettings, type Alert, type AlertDesign, type AlertSettings, type Appearance, type Chat, type ChatSettings } from "../lib/overlays";
 import "./twitch-overlay.css";
 
 const formatNumber = new Intl.NumberFormat("de-DE");
@@ -23,15 +23,22 @@ function Frame({ settings, children }: { settings: Appearance; children: ReactNo
   return <div className="ov-frame" data-position={settings.position} data-font={settings.font} data-animation={settings.animation} style={style}>{children}</div>;
 }
 
-export function AlertOverlay({ value, settings, exiting = false }: { value: Alert | null; settings: AlertSettings; exiting?: boolean }) {
+export function AlertOverlay({ value, settings, previewDesign, animate = true, exiting = false }: {
+  value: Alert | null; settings: AlertSettings; previewDesign?: AlertDesign; animate?: boolean; exiting?: boolean;
+}) {
   if (!value) return null;
   const meta = events[value.kind];
-  const design = settings.events[value.kind];
-  const text = design.title.replace(/\{(name|amount)\}/g, (_, field: string) => field === "name" ? value.name : formatNumber.format(value.amount));
+  const design = previewDesign ?? alertDesign(settings, value);
+  if (!design) return null;
+  const text = design.title.replace(/\{(name|amount|reward)\}/g, (_, field: string) => {
+    if (field === "name") return value.name;
+    if (field === "amount") return formatNumber.format(value.amount);
+    return value.kind === "reward" ? value.reward : "";
+  });
   const image = safeImage(design.image);
   return (
     <Frame settings={settings}>
-      <div key={value.id} className={`ov-alert ov-fill ov-enter${exiting ? " ov-exit" : ""}`}>
+      <div key={value.id} className={`ov-alert ov-fill${animate ? " ov-enter" : ""}${exiting ? " ov-exit" : ""}`}>
         <span className="ov-alert-emblem" aria-hidden="true">
           {meta.symbol}
           {image && <img key={image} src={image} referrerPolicy="no-referrer" alt="" onError={e => { e.currentTarget.hidden = true; }} />}

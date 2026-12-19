@@ -13,9 +13,12 @@ export const events = {
   gift: { label: "Geschenkabo", symbol: "◇", name: "MochiMaus", amount: 5, subscription: "channel.subscription.gift" },
   cheer: { label: "Bits", symbol: "⚡︎", name: "Nova", amount: 500, subscription: "channel.cheer" },
   raid: { label: "Raid", symbol: "↗", name: "Pixelparty", amount: 24, subscription: "channel.raid" },
+  reward: { label: "Kanalpunkte", symbol: "✧", name: "Mondfuchs", amount: 500, subscription: "channel.channel_points_custom_reward_redemption.add" },
 };
 export type Kind = keyof typeof events;
+export type StandardKind = Exclude<Kind, "reward">;
 export const kinds = Object.keys(events) as Kind[];
+export const standardKinds = kinds.filter((kind): kind is StandardKind => kind !== "reward");
 
 export const positions = {
   "top-left": "Oben links", top: "Oben mittig", "top-right": "Oben rechts",
@@ -37,12 +40,16 @@ export type Appearance = {
   width: number;
   height: number;
 };
-export type AlertDesign = { enabled: boolean; title: string; image: string };
+export type AlertDesign = { enabled: boolean; title: string; image: string; clip: string };
+export type Reward = { id: string; label: string; cost: number; enabled: boolean };
+export type RewardDesign = AlertDesign & Pick<Reward, "label" | "cost">;
+export const rewardTitle = "{name} löst {reward} ein!";
 export type AlertSettings = Appearance & {
   duration: number;
   sound: "off" | "chime" | "sparkle";
   volume: number;
-  events: Record<Kind, AlertDesign>;
+  events: Record<StandardKind, AlertDesign>;
+  rewards: Record<string, RewardDesign>;
 };
 export type ChatSettings = Appearance & {
   duration: number;
@@ -51,11 +58,12 @@ export type ChatSettings = Appearance & {
   hide_commands: boolean;
   name_colors: boolean;
 };
-export type ActivitySettings = Appearance & { limit: number; types: Kind[] };
+export type ActivitySettings = Appearance & { limit: number; types: StandardKind[] };
 export type SettingsBySource = { alerts: AlertSettings; chat: ChatSettings; activity: ActivitySettings };
 export type Settings = SettingsBySource[Source];
 
-export type Alert = { id: number; created: number; kind: Kind; name: string; amount: number; test?: boolean };
+type AlertInfo = { id: number; created: number; name: string; amount: number; test?: boolean };
+export type Alert = AlertInfo & ({ kind: StandardKind } | { kind: "reward"; reward: string; reward_id: string });
 export type Chat = { id: number; created: number; name: string; color: string | null; parts: { text: string; emote?: string }[] };
 export type Feed = {
   [S in Source]: {
@@ -68,13 +76,53 @@ export type Feed = {
   }
 }[Source];
 
-export function example(kind: Kind, id = 1): Alert {
+export function example(kind: Kind, id = 1, rewardId = "", info?: Pick<Reward, "label" | "cost">): Alert {
+  if (kind === "reward") return {
+    kind, id, created: Date.now() / 1000, name: events.reward.name, amount: info?.cost ?? events.reward.amount,
+    reward_id: rewardId, reward: info?.label ?? "Sound-Effekt",
+  };
   return { kind, id, created: Date.now() / 1000, name: events[kind].name, amount: events[kind].amount };
+}
+
+export function alertDesign(settings: AlertSettings, value: Alert): AlertDesign | undefined {
+  return value.kind === "reward" ? settings.rewards[value.reward_id] : settings.events[value.kind];
 }
 
 let audio: AudioContext | undefined;
 
-export function alertSound(sound: AlertSettings["sound"], volume: number) {
+export async function playAlertSound(settings: AlertSettings, design: AlertDesign, signal: AbortSignal, key?: string) {
+  if (!design.clip) {
+    alertSound(settings.sound, settings.volume);
+    return;
+  }
+  if (settings.volume === 0 || !window.AudioContext) return;
+  const context = audio ??= new AudioContext();
+  const ready = context.state === "running" ? Promise.resolve(true) : context.resume().then(() => true, () => false);
+  const response = await fetch(`/api/overlay/sounds/${encodeURIComponent(design.clip)}`, {
+    signal, cache: "no-store",
+    credentials: key ? "omit" : "same-origin",
+    headers: key ? { Authorization: `Bearer ${key}` } : undefined,
+  });
+  if (!response.ok) throw new Error("sound_missing");
+  const buffer = await context.decodeAudioData(await response.arrayBuffer());
+  if (signal.aborted || !(await ready) || signal.aborted) return;
+  const track = context.createBufferSource();
+  const gain = context.createGain();
+  track.buffer = buffer;
+  gain.gain.value = settings.volume / 100;
+  track.connect(gain);
+  gain.connect(context.destination);
+  const stop = () => track.stop();
+  signal.addEventListener("abort", stop, { once: true });
+  track.onended = () => {
+    signal.removeEventListener("abort", stop);
+    track.disconnect();
+    gain.disconnect();
+  };
+  track.start(0, 0, Math.min(settings.duration, buffer.duration));
+}
+
+function alertSound(sound: AlertSettings["sound"], volume: number) {
   if (sound === "off" || volume === 0 || !window.AudioContext) return;
   try {
     const context = audio ??= new AudioContext();

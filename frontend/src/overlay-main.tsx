@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ActivityOverlay, AlertOverlay, ChatOverlay } from "./components/TwitchOverlay";
-import { alertSound, sources, type Alert, type Feed } from "./lib/overlays";
+import { alertDesign, playAlertSound, sources, type Alert, type Feed } from "./lib/overlays";
 import "./overlay-page.css";
 
 const fragment = new URLSearchParams(location.hash.slice(1));
@@ -87,8 +87,6 @@ function BrowserSource() {
   const active = queue[0];
   const alertConfig = feed?.source === "alerts" && feed.settings.enabled ? feed.settings : null;
   const duration = alertConfig?.duration;
-  const sound = alertConfig?.sound;
-  const volume = alertConfig?.volume;
 
   useEffect(() => {
     setExiting(false);
@@ -105,10 +103,13 @@ function BrowserSource() {
   }, [active, duration]);
 
   useEffect(() => {
-    if (active && sound && volume !== undefined && Date.now() / 1000 + offset - active.created <= 90) {
-      alertSound(sound, volume);
-    }
-    // Changing the volume only affects the next alert.
+    if (!active || !alertConfig || Date.now() / 1000 + offset - active.created > 90) return;
+    const design = alertDesign(alertConfig, active);
+    if (!design) return;
+    const controller = new AbortController();
+    void playAlertSound(alertConfig, design, controller.signal, key).catch(() => undefined);
+    return () => controller.abort();
+    // Audio settings are sampled once for each queued alert.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
