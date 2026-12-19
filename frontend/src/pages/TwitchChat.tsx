@@ -157,6 +157,7 @@ export default function TwitchChat() {
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-line py-5">
         <Link to="/" className="flex items-center gap-3 font-display text-lg font-bold"><img src="/assets/YamiKun.webp" alt="" className="h-10 w-10 rounded-lg" />Yamikun <span className="twitch-label">Twitch</span></Link>
         <nav aria-label="Twitch-Navigation" className="flex w-full flex-wrap items-center justify-between gap-1 sm:w-auto sm:gap-4">
+          <Link to="/twitch/overlays" className="btn btn-ghost">OBS-Overlays</Link>
           <a href="#commands" className="btn btn-ghost">Commands</a>
           <Link to="/" className="btn btn-ghost">Discord</Link>
           {auth && <button className="btn btn-ghost" disabled={busy} onClick={() => void action("logout", {}, "")}>Abmelden</button>}

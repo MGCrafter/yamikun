@@ -93,6 +93,42 @@ Twitch-Fehlerantworten werden dabei nicht ins Log geschrieben.
 
 Referenz: [Twitch Send Chat Message](https://dev.twitch.tv/docs/api/reference/#send-chat-message).
 
+## OBS-Overlays
+
+Im Twitch-Dashboard **OBS-Overlays** öffnen und die gewünschte Quelle auswählen.
+
+- **Alerts** für Follows, neue Abos, geteilte Resubs, Geschenkabos, Bits und Raids.
+  Pro Ereignis lassen sich der Text sowie ein Bild oder GIF per HTTPS-URL
+  einstellen. `{name}` steht für den Anzeigenamen, `{amount}` für die jeweilige
+  Anzahl, etwa verschenkte Abos, Monate oder Raid-Zuschauer.
+- **Chatbox** mit Twitch-Emotes, optionalen Twitch-Namensfarben und
+  einstellbarer Nachrichtenanzahl und Anzeigedauer. Die Chatbox übernimmt
+  Löschungen, Timeouts und Chat-Clears. Wenn Yami AutoMod aktiv ist, blendet
+  sie nur Nachrichten ein, die diese Prüfung passieren.
+- **Letzte Aktivitäten** mit eigener Auswahl der Ereignisse. Die Liste zeigt
+  den Verlauf aus der Zeit, in der eine passende Quelle aktiv war.
+
+1. Quelle aktivieren, Gestaltung einstellen und **Speichern** wählen.
+2. **OBS-URL kopieren**. In OBS unter **Quellen** eine **Browser**-Quelle
+   anlegen, die URL einfügen und die angezeigte Breite und Höhe übernehmen.
+   Änderungen am Design werden automatisch übernommen. Stellst du eine neue
+   Breite oder Höhe ein, passe auch die Browser-Quelle in OBS an.
+3. Für Alerts **Test an OBS senden** wählen, während die Browser-Quelle offen
+   ist. Die Quelle bleibt zwischen Alerts transparent.
+
+Bestehende Twitch-Verbindungen benötigen einmal **Twitch-Freigabe erneuern**
+für Follows, Abos und Bits. Die Chatbox verwendet Yamis verbundenes Botkonto.
+Der Schalter für Chat-Commands kann für die Chatbox ausgeschaltet bleiben.
+
+Jede URL gibt Lesezugriff auf genau eine Quelle. Behandle sie wie einen
+privaten Link. **URL erneuern** stellt eine neue URL aus und beendet den
+Zugriff über die vorherige. Chatbox-Nachrichten werden für höchstens zehn
+Minuten vorgehalten. Stream-Aktivitäten sind bis zu sieben Tage und auf die
+letzten 120 Ereignisse pro Kanal begrenzt.
+
+[OBS-Browserquelle](https://obsproject.com/kb/browser-source) ·
+[Twitch EventSub](https://dev.twitch.tv/docs/eventsub/reference/)
+
 ## Streamer und Zuschauer
 
 - Streamer verwalten ausschließlich ihren eigenen Channel. Social-Commands,

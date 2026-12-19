@@ -16,6 +16,10 @@ export default defineConfig({
     assetsDir: "appassets",
     emptyOutDir: true,
     rollupOptions: {
+      input: {
+        panel: path.resolve(__dirname, "index.html"),
+        overlay: path.resolve(__dirname, "overlay.html"),
+      },
       output: {
         // Vendor-Code in stabile Chunks aufteilen: motion (groß, nicht überall
         // gebraucht) separat, der Rest in einen vendor-Chunk. Diese ändern sich

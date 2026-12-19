@@ -17,8 +17,10 @@ from aiohttp import web
 
 from twitch_chat.commands import COMMANDS, normalize_text
 from twitch_chat.custom import BUILTIN_NAMES, validate_commands
+from twitch_chat.overlays import CHAT_MESSAGE, subscription_channel
 from twitch_chat.service import OAUTH, SCOPES, Service, TwitchError
 from twitch_chat.store import DEFAULTS
+from webpanel.overlays import OverlayPanel
 
 SESSION = "yami_twitch_session"
 STATE = "yami_twitch_state"
@@ -83,6 +85,7 @@ class TwitchChatPanel:
         self.service = Service(webpanel.db.conn, webpanel.base_url)
         self.store = self.service.store
         self.secure = webpanel.base_url.startswith("https://")
+        self.overlays = OverlayPanel(self)
 
     def register(self, app):
         app.add_routes([
@@ -92,6 +95,7 @@ class TwitchChatPanel:
             web.post("/api/twitch/logout", self.logout),
             web.post("/api/twitch/discord-link", self.discord_link),
         ])
+        self.overlays.register(app)
 
     def session(self, request, *, mutate=False):
         token = request.cookies.get(SESSION, "")
@@ -108,13 +112,15 @@ class TwitchChatPanel:
         return response
 
     async def login(self, request):
+        overlay = request.query.get("overlays") == "1"
         if self.service.missing or self.service.http is None:
-            return self.redirect("/twitch?error=not_configured")
+            return self.redirect(("/twitch/overlays" if overlay else "/twitch") + "?error=not_configured")
         role = "bot" if request.query.get("bot") == "1" else "channel"
         state = secrets.token_urlsafe(32)
         self.store.cleanup()
         with self.store.conn:
-            self.store.conn.execute("INSERT INTO twitch_chat_oauth VALUES(?,?,?)", (self.store.digest(state), role, time.time() + 600))
+            self.store.conn.execute("INSERT INTO twitch_chat_oauth VALUES(?,?,?)", (
+                self.store.digest(state), "overlays" if overlay and role == "channel" else role, time.time() + 600))
         response = web.HTTPFound(OAUTH + "/authorize?" + urlencode({
             "client_id": self.service.client_id, "redirect_uri": self.service.base_url + "/twitch/callback",
             "response_type": "code", "scope": " ".join(sorted(SCOPES[role])), "state": state, "force_verify": "true",
@@ -131,14 +137,15 @@ class TwitchChatPanel:
             self.store.conn.execute("DELETE FROM twitch_chat_oauth WHERE state_hash=?", (self.store.digest(state),))
         if not row:
             return self.redirect("/twitch?error=state")
+        destination = "/twitch/overlays" if row["role"] == "overlays" else "/twitch"
         if request.query.get("error") or not request.query.get("code"):
-            return self.redirect("/twitch?error=denied")
+            return self.redirect(destination + "?error=denied")
         try:
-            uid = await self.service.authorize(request.query["code"], row["role"])
+            uid = await self.service.authorize(request.query["code"], "bot" if row["role"] == "bot" else "channel")
         except TwitchError as exc:
-            return self.redirect("/twitch?error=" + exc.code)
+            return self.redirect(destination + "?error=" + exc.code)
         except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, ValueError):
-            return self.redirect("/twitch?error=twitch_unavailable")
+            return self.redirect(destination + "?error=twitch_unavailable")
         if row["role"] == "bot":
             return self.redirect("/twitch?connected=bot")
         token = secrets.token_urlsafe(32)
@@ -146,7 +153,7 @@ class TwitchChatPanel:
             # Rotate the browser session after every successful login.
             self.store.conn.execute("DELETE FROM twitch_chat_sessions WHERE token_hash=?", (self.store.digest(request.cookies.get(SESSION, "")),))
             self.store.conn.execute("INSERT INTO twitch_chat_sessions VALUES(?,?,?,?)", (self.store.digest(token), uid, secrets.token_urlsafe(24), time.time() + TTL))
-        response = self.redirect("/twitch")
+        response = self.redirect(destination)
         response.set_cookie(SESSION, token, max_age=TTL, path="/", httponly=True, secure=self.secure, samesite="Lax")
         return response
 
@@ -247,7 +254,7 @@ class TwitchChatPanel:
         signature = request.headers.get("Twitch-Eventsub-Message-Signature", "")
         try:
             timestamp = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-            if not timestamp.tzinfo or not message_id or not -60 <= time.time() - timestamp.timestamp() <= 600:
+            if not timestamp.tzinfo or not 1 <= len(message_id) <= 150 or not -60 <= time.time() - timestamp.timestamp() <= 600:
                 raise ValueError()
         except ValueError:
             return error(403, "invalid_event")
@@ -257,28 +264,47 @@ class TwitchChatPanel:
         try:
             data = json.loads(raw)
             sub = data["subscription"]
-            cid = sub["condition"]["broadcaster_user_id"]
-            if sub["type"] != "channel.chat.message" or sub["condition"].get("user_id") != self.service.bot_id:
+            cid = subscription_channel(sub, self.service.bot_id)
+            if not cid:
                 raise ValueError()
+            event_type = sub["type"]
             kind = request.headers.get("Twitch-Eventsub-Message-Type")
             if kind == "webhook_callback_verification":
                 if not isinstance(data.get("challenge"), str):
                     raise ValueError()
                 return web.Response(text=data["challenge"], content_type="text/plain")
             if kind == "revocation":
-                self.store.status(cid, "error", "Twitch hat die Chat-Verbindung beendet. Bitte neu anmelden.")
+                channel = self.store.channel(cid)
+                if event_type == CHAT_MESSAGE and channel and channel["enabled"]:
+                    self.store.status(cid, "error", "Twitch hat die Chat-Verbindung beendet. Bitte neu anmelden.")
+                self.service.overlay_status[(cid, event_type)] = "error"
                 self.service.wakeup.set()
                 return web.Response(status=204)
             event = data["event"]
-            if kind != "notification" or event["broadcaster_user_id"] != cid:
+            target = "to_broadcaster_user_id" if event_type == "channel.raid" else "broadcaster_user_id"
+            if kind != "notification" or event[target] != cid:
                 raise ValueError()
-            if any(not isinstance(event.get(k), str) or not event[k] for k in ("message_id", "chatter_user_id", "chatter_user_login")) or not isinstance(event["message"]["text"], str):
+            if event_type == CHAT_MESSAGE and (
+                any(not isinstance(event.get(k), str) or not event[k] for k in ("message_id", "chatter_user_id", "chatter_user_login"))
+                or not isinstance(event["message"]["text"], str)
+            ):
                 raise ValueError()
-        except (ValueError, KeyError, TypeError):
+            channel = self.store.channel(cid)
+            defer_chat = (
+                event_type == CHAT_MESSAGE and channel and channel["enabled"]
+                and channel["settings"]["automod_enabled"] and event["chatter_user_id"] != self.service.bot_id
+                and self.service.overlays.widget(cid, "chat")
+            )
+            if defer_chat:
+                # The existing chat worker publishes these only after Yami AutoMod has inspected them.
+                event["_overlay_created"] = timestamp.timestamp()
+            elif channel and self.store.account(cid):
+                self.service.overlays.ingest(cid, event_type, event, message_id, timestamp.timestamp(),
+                                             self.service.bot_id, channel["settings"]["prefix"])
+        except (ValueError, KeyError, TypeError, AttributeError):
             return error(400, "invalid_event")
-        channel = self.store.channel(cid)
         # Shared-chat relays must not debit coins or moderate in another channel.
-        if channel and channel["enabled"] and event.get("source_broadcaster_user_id") in {None, "", cid}:
+        if event_type == CHAT_MESSAGE and channel and channel["enabled"] and event.get("source_broadcaster_user_id") in (None, "", cid):
             count = self.store.conn.execute("SELECT COUNT(*) FROM twitch_chat_events WHERE delivered=0").fetchone()[0]
             if count >= 5000:
                 return error(503, "queue_full")

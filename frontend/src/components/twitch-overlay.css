@@ -1,0 +1,114 @@
+.ov-frame {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  padding: clamp(6px, .7em, 18px);
+  justify-items: center;
+  align-items: center;
+  color: var(--ov-text);
+  font-family: system-ui, sans-serif;
+  line-height: 1.26;
+  overflow: hidden;
+  pointer-events: none;
+}
+.ov-frame *, .ov-frame *::before { box-sizing: border-box; }
+.ov-frame[data-font="serif"] { font-family: Georgia, serif; }
+.ov-frame[data-font="mono"] { font-family: ui-monospace, Consolas, monospace; }
+.ov-frame[data-font="rounded"] { font-family: ui-rounded, "Trebuchet MS", sans-serif; }
+.ov-frame[data-position^="top"] { align-items: start; }
+.ov-frame[data-position^="bottom"] { align-items: end; }
+.ov-frame[data-position$="left"] { justify-items: start; }
+.ov-frame[data-position$="right"] { justify-items: end; }
+.ov-fill {
+  background: var(--ov-background);
+  border-radius: var(--ov-radius);
+  text-shadow: 0 1px 3px #0008;
+}
+.ov-alert {
+  display: flex;
+  align-items: center;
+  gap: .8em;
+  min-width: 0;
+  max-width: 100%;
+  padding: .6em .85em;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ov-accent) 32%, transparent);
+}
+.ov-alert-emblem {
+  position: relative;
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 2em;
+  height: 2em;
+  overflow: hidden;
+  font-size: 1.65em;
+  line-height: 1;
+  background: color-mix(in srgb, var(--ov-accent) 17%, transparent);
+  color: var(--ov-accent);
+  border-radius: calc(var(--ov-radius) * .75);
+}
+.ov-alert-emblem img:not([hidden]) {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: var(--ov-background);
+}
+.ov-alert-copy, .ov-activity-copy { min-width: 0; overflow-wrap: anywhere; }
+.ov-alert-title { font-weight: 750; }
+.ov-event-label { color: var(--ov-accent); font-size: .64em; font-weight: 700; }
+.ov-alert .ov-event-label { margin-bottom: .28em; }
+.ov-chat {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: .35em;
+  width: 100%;
+  min-height: 0;
+  max-height: 100%;
+  overflow: hidden;
+  overflow: clip;
+}
+.ov-chat-message {
+  flex-shrink: 0;
+  align-self: flex-start;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: .43em .65em;
+  border-inline-start: 2px solid var(--ov-accent);
+  white-space: pre-wrap;
+}
+.ov-chat-message strong { color: var(--ov-accent); margin-inline-end: .15em; }
+.ov-emote { display: inline-block; height: 1.28em; width: auto; vertical-align: -.23em; }
+.ov-activity { width: min(100%, 28em); max-height: 100%; overflow: hidden; }
+.ov-activity-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .6em;
+  padding: .5em .7em;
+}
+.ov-activity-row + .ov-activity-row { border-top: 1px solid color-mix(in srgb, var(--ov-accent) 26%, transparent); }
+.ov-activity-symbol {
+  display: grid;
+  place-items: center;
+  width: 1.75em;
+  height: 1.75em;
+  border-radius: 50%;
+  color: var(--ov-accent);
+  background: color-mix(in srgb, var(--ov-accent) 16%, transparent);
+}
+.ov-activity-amount { color: var(--ov-accent); font-variant-numeric: tabular-nums; }
+.ov-frame[data-animation="fade"] .ov-enter { animation: ov-fade-in .25s ease-out both; }
+.ov-frame[data-animation="slide"] .ov-enter { animation: ov-slide-in .28s ease-out both; }
+.ov-frame[data-animation="pop"] .ov-enter { animation: ov-pop-in .3s cubic-bezier(.2,.8,.25,1.15) both; }
+.ov-frame:not([data-animation="none"]) .ov-exit { animation: ov-fade-out .22s ease-in both; }
+@keyframes ov-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ov-fade-out { to { opacity: 0; } }
+@keyframes ov-slide-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes ov-pop-in { from { opacity: 0; transform: scale(.88); } to { opacity: 1; transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { .ov-frame .ov-enter, .ov-frame .ov-exit { animation: none !important; } }

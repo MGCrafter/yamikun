@@ -15,6 +15,10 @@ import aiohttp
 from cryptography.fernet import Fernet, InvalidToken
 
 from twitch_chat.commands import Engine
+from twitch_chat.overlays import (
+    ALERTS, ALERT_TYPES, CHAT_MESSAGE, OVERLAY_SCOPES, OverlayStore, event_condition,
+    event_types, subscription_channel,
+)
 from twitch_chat.store import Store
 
 logger = logging.getLogger("oaken-tower-bot")
@@ -23,7 +27,7 @@ HELIX = "https://api.twitch.tv/helix/"
 BROADCAST_SCOPE = "channel:manage:broadcast"
 SCOPES = {
     "bot": {"user:read:chat", "user:write:chat", "user:bot"},
-    "channel": {"channel:bot", "moderator:manage:chat_messages", "moderator:manage:banned_users", BROADCAST_SCOPE},
+    "channel": {"channel:bot", "moderator:manage:chat_messages", "moderator:manage:banned_users", BROADCAST_SCOPE, *OVERLAY_SCOPES},
 }
 
 
@@ -74,6 +78,8 @@ def delivery_error(exc, moderation: bool) -> str:
 class Service:
     def __init__(self, conn, base_url: str):
         self.store = Store(conn)
+        self.overlays = OverlayStore(conn)
+        self.overlay_status: dict[tuple[str, str], str] = {}
         self.base_url = base_url.rstrip("/")
         self.client_id = os.environ.get("TWITCH_CLIENT_ID", "")
         self.client_secret = os.environ.get("TWITCH_CLIENT_SECRET", "")
@@ -190,8 +196,8 @@ class Service:
         return await self.request("GET", OAUTH + "/validate", headers={"Authorization": "OAuth " + token})
 
     def check_identity(self, valid, uid, role):
-        # Existing chat grants remain valid until the streamer opts into stream editing.
-        required = SCOPES[role] - {BROADCAST_SCOPE} if role == "channel" else SCOPES[role]
+        # Older grants can still run the chatbot.
+        required = SCOPES[role] - {BROADCAST_SCOPE, *OVERLAY_SCOPES} if role == "channel" else SCOPES[role]
         if valid.get("client_id") != self.client_id or valid.get("user_id") != uid or not required.issubset(valid.get("scopes", [])):
             raise TwitchError("missing_scopes", 403)
 
@@ -208,8 +214,10 @@ class Service:
         profile = await self.request("GET", HELIX + "users", headers={"Client-Id": self.client_id, "Authorization": "Bearer " + data["access_token"]})
         user = profile["data"][0]
         data["expires_at"] = time.time() + data["expires_in"]
-        self.store.save_account(uid, role, user["login"], user["display_name"], self.encrypt(data))
-        self._validated[(uid, role)] = time.time()
+        data["scope"] = valid.get("scopes") or []
+        async with self._account_lock:
+            self.store.save_account(uid, role, user["login"], user["display_name"], self.encrypt(data))
+            self._validated[(uid, role)] = time.time()
         self.wakeup.set()
         return uid
 
@@ -242,12 +250,53 @@ class Service:
                     if exc.status in {401, 403}:
                         self.store.forget_account(uid, role)
                     raise
+                scopes = valid.get("scopes") or []
+                if data.get("scope") != scopes:
+                    data["scope"] = scopes
+                    self.store.save_account(uid, role, row["login"], row["display_name"], self.encrypt(data))
                 self._validated[(uid, role)] = time.time()
             return data["access_token"]
+
+    def overlay_scopes(self, cid):
+        account = self.store.account(cid)
+        if not account:
+            return set()
+        try:
+            return set(self.decrypt(account["credentials"]).get("scope") or ())
+        except TwitchError:
+            return set()
+
+    def overlay_plan(self, bot_ready):
+        desired, status, scopes = set(), {}, {}
+        for row in self.overlays.enabled_widgets():
+            cid, widget = row["channel_id"], row["widget"]
+            if not self.store.account(cid):
+                continue
+            if cid not in scopes:
+                scopes[cid] = self.overlay_scopes(cid)
+            for event_type in event_types(widget, self.overlays.settings(widget, row)):
+                key = (cid, event_type)
+                required = ALERTS[ALERT_TYPES[event_type]][2] if event_type in ALERT_TYPES else None
+                if required and required not in scopes[cid]:
+                    status[key] = "permission"
+                elif event_type not in ALERT_TYPES and not bot_ready:
+                    status[key] = "bot"
+                else:
+                    desired.add(key)
+        return desired, status
+
+    async def create_subscription(self, cid, event_type, callback):
+        version = ALERTS[ALERT_TYPES[event_type]][1] if event_type in ALERT_TYPES else "1"
+        await self.api("POST", "eventsub/subscriptions", json={
+            "type": event_type, "version": version,
+            "condition": event_condition(event_type, cid, self.bot_id),
+            "transport": {"method": "webhook", "callback": callback, "secret": self.secret},
+        })
 
     async def reconcile(self):
         self.engine.expire_games()
         self.store.cleanup()
+        self.overlays.cleanup()
         # Validate even inactive channel grants because browser sessions still exist.
         accounts = self.store.conn.execute("SELECT user_id,role FROM twitch_chat_accounts").fetchall()
         for uid, role in accounts:
@@ -267,29 +316,46 @@ class Service:
             if not cursor:
                 break
         callback = self.base_url + "/twitch/eventsub"
+        overlay_desired, overlay_status = self.overlay_plan(bot_ready)
+        managed = overlay_desired | {(cid, CHAT_MESSAGE) for cid in desired}
         found = set()
         for sub in subscriptions:
             # Do not touch the existing Discord live notification integration or other apps.
-            if sub["type"] != "channel.chat.message" or sub.get("transport", {}).get("callback") != callback or sub["condition"].get("user_id") != self.bot_id:
+            if sub.get("transport", {}).get("callback") != callback:
                 continue
-            cid = sub["condition"]["broadcaster_user_id"]
-            good = sub["status"] in {"enabled", "webhook_callback_verification_pending"}
-            if cid not in desired or not good:
-                await self.api("DELETE", "eventsub/subscriptions", params={"id": sub["id"]})
-            else:
-                found.add(cid)
-                self.store.status(cid, "connected" if sub["status"] == "enabled" else "connecting")
-        for cid in desired.keys() - found:
+            cid = subscription_channel(sub, self.bot_id)
+            if not cid:
+                continue
+            event_type = sub["type"]
+            key = cid, event_type
+            current = sub["status"]
+            if key not in managed or current not in {"enabled", "webhook_callback_verification_pending"}:
+                try:
+                    await self.api("DELETE", "eventsub/subscriptions", params={"id": sub["id"]})
+                except TwitchError as exc:
+                    if exc.status != 404:
+                        logger.warning("Twitch-EventSub: Entfernen fehlgeschlagen (%s, %s).", event_type, exc.diagnostic)
+                continue
+            found.add(key)
+            state = "connected" if current == "enabled" else "connecting"
+            if event_type == CHAT_MESSAGE and cid in desired:
+                self.store.status(cid, state)
+            if key in overlay_desired:
+                overlay_status[key] = state
+        # Preserve priority for the chatbot when Twitch applies a request or subscription limit.
+        for cid, event_type in sorted(managed - found, key=lambda key: (key[1] != CHAT_MESSAGE, key)):
             try:
-                await self.api("POST", "eventsub/subscriptions", json={
-                    "type": "channel.chat.message", "version": "1",
-                    "condition": {"broadcaster_user_id": cid, "user_id": self.bot_id},
-                    "transport": {"method": "webhook", "callback": callback, "secret": self.secret},
-                })
-                self.store.status(cid, "connecting")
-            except TwitchError as exc:
-                self.store.status(cid, "error", "Twitch konnte den Chat nicht verbinden. Freigaben und Botkonto prüfen.")
-                logger.warning("Twitch-Chat: EventSub-Anmeldung fehlgeschlagen (%s).", exc.diagnostic)
+                await self.create_subscription(cid, event_type, callback)
+                state = "connecting"
+            except (TwitchError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                state = "error"
+                logger.warning("Twitch-EventSub: Anmeldung fehlgeschlagen (%s, %s).", event_type,
+                               exc.diagnostic if isinstance(exc, TwitchError) else type(exc).__name__)
+            if event_type == CHAT_MESSAGE and cid in desired:
+                self.store.status(cid, state, "Twitch konnte den Chat nicht verbinden. Freigaben und Botkonto prüfen." if state == "error" else "")
+            if (cid, event_type) in overlay_desired:
+                overlay_status[(cid, event_type)] = state
+        self.overlay_status = overlay_status
         if not bot_ready:
             for channel in self.store.channels():
                 if channel["enabled"]:
@@ -305,18 +371,31 @@ class Service:
             except Exception:
                 logger.exception("Twitch-Chat: Unerwarteter Fehler beim Abgleich.")
             with suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self.wakeup.wait(), timeout=60)
+                delay = 10 if "connecting" in self.overlay_status.values() else 60
+                await asyncio.wait_for(self.wakeup.wait(), timeout=delay)
 
     async def process(self):
         while True:
             rows = self.store.conn.execute("SELECT * FROM twitch_chat_events WHERE processed=0 ORDER BY created LIMIT 50").fetchall()
             for row in rows:
                 try:
-                    self.engine.process(dict(row))
+                    result = self.engine.process(dict(row))
                 except Exception:
                     logger.exception("Twitch-Chat: Nachricht konnte nicht verarbeitet werden.")
                     # A broken event must not block the queue or mutate balances repeatedly.
                     self.store.finish(row["id"], "failed")
+                    continue
+                if "moderate" in result or time.time() - row["created"] >= 120 or "_overlay_created" not in row["payload"]:
+                    continue
+                try:
+                    event = json.loads(row["payload"])
+                    created = event.get("_overlay_created")
+                    cid = row["channel_id"]
+                    channel = self.store.channel(cid)
+                    if created and channel and channel["enabled"] and self.store.account(cid):
+                        self.overlays.ingest(cid, CHAT_MESSAGE, event, "", created, self.bot_id, channel["settings"]["prefix"])
+                except Exception:
+                    logger.exception("Twitch-Overlay: Geprüfte Chatnachricht konnte nicht angezeigt werden.")
             await asyncio.sleep(.2)
 
     async def refresh_live(self, ids: set[str]):

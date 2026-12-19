@@ -43,7 +43,7 @@ auch im Twitch-Chat.
 | **Moderation & Support** | AutoMod, persistente Verwarnungen, Audit-Log und Tickets mit privaten Threads und Web-Transcripts. |
 | **Server-Alltag** | Reaction Roles, Auto-Rollen, Welcome- und Boost-Nachrichten, Level-Up-Meldungen sowie YouTube-/RSS-Ankündigungen. |
 | **Yami Voice** | Join-to-Create-Channels mit Besitzerwechsel, Sperren, Freigaben, User-Limit und automatischem Aufräumen. |
-| **Twitch** | Discord-Live-Benachrichtigungen sowie optionaler Chatbot mit Social-Commands, Coins, Spielen, AutoMod und automatischen Nachrichten. |
+| **Twitch** | Discord-Live-Benachrichtigungen, Chatbot mit Social-Commands, Spielen, AutoMod und Timern sowie konfigurierbare OBS-Overlays für Alerts, Chat und Aktivitäten. |
 | **Oaken Tower** | Alte Spielcodes pro Person automatisch ersetzen und 1v1-Runden mitzählen. |
 
 **Ein Profil über mehrere Discord-Server:** Coins, XP, Karten, Booster,
@@ -59,7 +59,7 @@ Rollen und Feature-Konfiguration bleiben serverbezogen. Details stehen in der
 
 - **Für Admins:** Karten, Spiele, Rollen, Economy, Moderation und Server-Einstellungen.
 - **Für Mitglieder:** eigenes Dashboard unter `/me` mit Sammlung, Fusion, Profil und Erfolgen.
-- **Für Streamer:** Twitch-Anmeldung und Chatbot-Verwaltung unter `/twitch`.
+- **Für Streamer:** Twitch-Anmeldung und Chatbot-Verwaltung unter `/twitch`, OBS-Overlays unter `/twitch/overlays`.
 - **Discord-Login:** Serverzugriff über „Server verwalten“; globale Verwaltungsaktionen sind an die konfigurierten Web-Owner gebunden.
 
 ## Lokal starten

@@ -19,6 +19,7 @@ const Welcome = lazy(() => import("./pages/Welcome"));
 const Boost = lazy(() => import("./pages/Boost"));
 const Twitch = lazy(() => import("./pages/Twitch"));
 const TwitchChat = lazy(() => import("./pages/TwitchChat"));
+const TwitchOverlays = lazy(() => import("./pages/TwitchOverlays"));
 const AutoRoles = lazy(() => import("./pages/AutoRoles"));
 const Automod = lazy(() => import("./pages/Automod"));
 const Voice = lazy(() => import("./pages/Voice"));
@@ -46,6 +47,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<Landing />} />
           <Route path="/twitch" element={<TwitchChat />} />
+          <Route path="/twitch/overlays" element={<TwitchOverlays />} />
           <Route path="/app" element={<GuildPicker />} />
           <Route path="/me" element={<UserGuildPicker />} />
           <Route path="/u/:gid" element={<UserDashboard />} />
