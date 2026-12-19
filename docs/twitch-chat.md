@@ -120,7 +120,8 @@ Im Twitch-Dashboard **OBS-Overlays** öffnen und die gewünschte Quelle auswähl
    Änderungen am Design werden automatisch übernommen. Stellst du eine neue
    Breite oder Höhe ein, passe auch die Browser-Quelle in OBS an.
 3. Für Alerts **Test an OBS senden** wählen, während die Browser-Quelle offen
-   ist. Die Quelle bleibt zwischen Alerts transparent.
+   ist. Der Test spielt den gerade im Editor ausgewählten Ton. Speichere den
+   Ton für echte Twitch-Ereignisse. Die Quelle bleibt zwischen Alerts transparent.
 
 Für **Kanalpunkte** im Twitch-Creator-Dashboard zuerst eine eigene Belohnung
 anlegen. In Yami unter **Alerts → Kanalpunkte** einmal die Twitch-Freigabe

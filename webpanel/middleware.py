@@ -95,7 +95,7 @@ async def cache_compress_middleware(request: web.Request, handler):
             resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         elif path.startswith(("/assets/", "/static/")):
             resp.headers["Cache-Control"] = "public, max-age=86400"
-        elif path.startswith("/api/"):
+        elif path.startswith("/api/") or path == "/overlay.html":
             resp.headers["Cache-Control"] = "no-store"
         elif resp.content_type == "text/html":
             resp.headers["Cache-Control"] = "no-cache"

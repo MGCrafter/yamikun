@@ -1,14 +1,20 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ActivityOverlay, AlertOverlay, ChatOverlay } from "./components/TwitchOverlay";
-import { alertDesign, playAlertSound, sources, type Alert, type Feed } from "./lib/overlays";
+import { alertAudio, alertDesign, playAlertSound, sources, type Alert, type Feed, type Source } from "./lib/overlays";
 import "./overlay-page.css";
 
-const fragment = new URLSearchParams(location.hash.slice(1));
-const source = sources.find(item => item === fragment.get("source"));
-const key = fragment.get("key") ?? "";
+function enqueue(queue: Alert[], events: Alert[]) {
+  const [current, ...pending] = queue;
+  const latestTest = [...events].reverse().find(item => item.test);
+  if (latestTest) {
+    const regular = [...pending, ...events].filter(item => !item.test).slice(-9);
+    return current && !current.test ? [current, latestTest, ...regular] : [latestTest, ...regular];
+  }
+  return [...(current ? [current] : []), ...[...pending, ...events].slice(-10)];
+}
 
-function BrowserSource() {
+function BrowserSource({ source, accessKey }: { source: Source; accessKey: string }) {
   const [feed, setFeed] = useState<Feed | null>(null);
   const [queue, setQueue] = useState<Alert[]>([]);
   const [exiting, setExiting] = useState(false);
@@ -16,7 +22,6 @@ function BrowserSource() {
   const [offset, setOffset] = useState(0);
 
   useEffect(() => {
-    if (!source || !/^[a-zA-Z0-9_-]{43}$/.test(key)) return;
     let stopped = false;
     let activeRequest: AbortController | undefined;
     let timer: number | undefined;
@@ -34,7 +39,7 @@ function BrowserSource() {
         if (cursor !== undefined) params.set("cursor", String(cursor));
         const response = await fetch(`/api/overlay/feed?${params}`, {
           signal: controller.signal, credentials: "omit", cache: "no-store",
-          headers: { Authorization: `Bearer ${key}` },
+          headers: { Authorization: `Bearer ${accessKey}` },
         });
         if (stopped) return;
         if (response.status === 404 || response.status === 401) {
@@ -55,10 +60,7 @@ function BrowserSource() {
             setFeed(next);
             if (!next.settings.enabled) setQueue([]);
             if (next.source === "alerts" && next.settings.enabled && next.events.length) {
-              setQueue(previous => {
-                const [current, ...pending] = previous;
-                return [...(current ? [current] : []), ...[...pending, ...next.events].slice(-10)];
-              });
+              setQueue(previous => enqueue(previous, next.events));
             }
           }
         } else {
@@ -76,13 +78,13 @@ function BrowserSource() {
     }
     void read();
     return () => { stopped = true; activeRequest?.abort(); window.clearTimeout(timer); };
-  }, []);
+  }, [source, accessKey]);
 
   useEffect(() => {
     if (source !== "chat") return;
     const interval = window.setInterval(() => setNow(Date.now() / 1000), 500);
     return () => window.clearInterval(interval);
-  }, []);
+  }, [source]);
 
   const active = queue[0];
   const alertConfig = feed?.source === "alerts" && feed.settings.enabled ? feed.settings : null;
@@ -105,9 +107,12 @@ function BrowserSource() {
   useEffect(() => {
     if (!active || !alertConfig || Date.now() / 1000 + offset - active.created > 90) return;
     const design = alertDesign(alertConfig, active);
-    if (!design) return;
+    const audio = active.test_audio ?? (design ? alertAudio(alertConfig, design) : undefined);
+    if (!audio) return;
     const controller = new AbortController();
-    void playAlertSound(alertConfig, design, controller.signal, key).catch(() => undefined);
+    void playAlertSound(audio, alertConfig.duration, controller.signal, accessKey).catch(() => {
+      if (active.test && !controller.signal.aborted) console.warn("Yami konnte den Testton der OBS-Quelle nicht abspielen.");
+    });
     return () => controller.abort();
     // Audio settings are sampled once for each queued alert.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -121,4 +126,18 @@ function BrowserSource() {
   return <AlertOverlay settings={feed.settings} value={active ?? null} exiting={exiting} />;
 }
 
-createRoot(document.getElementById("overlay")!).render(<BrowserSource />);
+function OverlayEntry() {
+  const [hash, setHash] = useState(location.hash);
+  useEffect(() => {
+    const update = () => setHash(location.hash);
+    window.addEventListener("hashchange", update);
+    return () => window.removeEventListener("hashchange", update);
+  }, []);
+  const fragment = new URLSearchParams(hash.slice(1));
+  const source = sources.find(item => item === fragment.get("source"));
+  const accessKey = fragment.get("key");
+  if (!source || !accessKey || !/^[a-zA-Z0-9_-]{43}$/.test(accessKey)) return null;
+  return <BrowserSource key={hash} source={source} accessKey={accessKey} />;
+}
+
+createRoot(document.getElementById("overlay")!).render(<OverlayEntry />);

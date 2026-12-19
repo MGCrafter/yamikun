@@ -5,7 +5,7 @@ import { Field } from "../components/ui/Field";
 import { ThemeToggle } from "../components/ui/ThemeToggle";
 import { ActivityOverlay, AlertOverlay, ChatOverlay } from "../components/TwitchOverlay";
 import {
-  events, example, kinds, playAlertSound, positions, rewardTitle, selectedSound, sourceNames, sources, standardKinds,
+  alertAudio, events, example, kinds, playAlertSound, positions, rewardTitle, selectedSound, sourceNames, sources, standardKinds,
   type AlertDesign, type Appearance, type Chat, type Kind, type Reward, type Settings, type SoundMode, type Source,
 } from "../lib/overlays";
 import "./twitch-overlays.css";
@@ -302,7 +302,7 @@ export default function TwitchOverlays() {
     previewControl.current?.abort();
     const controller = new AbortController();
     previewControl.current = controller;
-    void playAlertSound(alertSettings, design ?? sampleReward, controller.signal).catch(() => {
+    void playAlertSound(alertAudio(alertSettings, design ?? sampleReward), alertSettings.duration, controller.signal).catch(() => {
       if (!controller.signal.aborted) setPreviewError("Der Sound konnte im Browser nicht abgespielt werden.");
     });
   }
@@ -349,6 +349,13 @@ export default function TwitchOverlays() {
       setShowUrl(true);
       setNotice({ message: "Wähle die Browser-URL aus und kopiere sie." });
     }
+  }
+
+  function testInObs() {
+    if (!alertSettings || !design) return;
+    const audio = alertAudio(alertSettings, design);
+    const label = audio.mode === "clip" ? dashboard?.sounds[audio.clip] ?? soundModes.clip : soundModes[audio.mode];
+    void mutate("/alerts/test", { kind, reward_id: rewardId, audio }, () => {}, `Test-Alert mit „${label}“ an OBS gesendet.`);
   }
 
   const preview = settings && (
@@ -405,8 +412,8 @@ export default function TwitchOverlays() {
                   <div className="studio-preview-actions">
                     {alertSettings ? <>
                       <button className="btn-primary" type="button" onClick={replay}>Vorschau abspielen</button>
-                      <button className="btn btn-ghost" type="button" disabled={busy || !canTest} title="Verwendet das gespeicherte Design"
-                        onClick={() => void mutate("/alerts/test", { kind, reward_id: rewardId }, () => {}, "Test-Alert an geöffnete OBS-Quellen gesendet.")}>Test an OBS senden</button>
+                      <button className="btn btn-ghost" type="button" disabled={busy || !canTest} title="Verwendet den aktuell ausgewählten Ton"
+                        onClick={testInObs}>Test an OBS senden</button>
                     </> : <span className="text-sm text-muted">Vorschau mit Beispieldaten</span>}
                     {!expanded && previewError && <p className="studio-preview-error" role="alert">{previewError}</p>}
                   </div>
@@ -479,7 +486,7 @@ export default function TwitchOverlays() {
                         </Field>
                         <div className="studio-clip">
                           <button type="button" className="btn btn-ghost" disabled={activeSound === "off" || alertSettings.volume === 0} onClick={replay}>Ton testen</button>
-                          {dirty && <p className="studio-hint">Speichere deine Änderungen, damit sie in OBS übernommen werden.</p>}
+                          {dirty && <p className="studio-hint">Speichere den Ton für echte Twitch-Ereignisse.</p>}
                         </div>
                         {kind === "reward" && rewardSettings && (
                           <button type="button" className="btn btn-ghost studio-remove-reward" onClick={() => {

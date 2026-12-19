@@ -137,6 +137,19 @@ def alert_clip_ids(settings):
     return {design["clip"] for design in (*settings["events"].values(), *settings["rewards"].values()) if design.get("clip")}
 
 
+def validate_test_audio(audio):
+    if not isinstance(audio, dict) or set(audio) != {"mode", "clip", "volume"}:
+        raise ValueError("test_audio")
+    mode, clip, volume = audio["mode"], audio["clip"], audio["volume"]
+    if not isinstance(mode, str) or mode not in SOUND_MODES or mode == "inherit":
+        raise ValueError("test_audio_mode")
+    if not isinstance(clip, str) or (mode == "clip" and not CLIP_ID.fullmatch(clip)) or (mode != "clip" and clip):
+        raise ValueError("test_audio_clip")
+    if type(volume) is not int or not 0 <= volume <= 100:
+        raise ValueError("test_audio_volume")
+    return audio
+
+
 def validate(widget, settings, previous=None):
     default = DEFAULTS[widget]
     if widget == "alerts" and isinstance(settings, dict):
@@ -335,6 +348,12 @@ class OverlayStore:
         return self.conn.execute("SELECT mime,content FROM twitch_overlay_sounds WHERE channel_id=? AND id=?",
                                  (cid, clip_id)).fetchone()
 
+    def test_clip_ids(self, cid):
+        return {row[0] for row in self.conn.execute("""
+            SELECT json_extract(payload, '$.test_audio.clip') FROM twitch_overlay_events
+            WHERE channel_id=? AND stream='test' AND created>=?
+            """, (cid, time.time() - ALERT_TTL)) if row[0]}
+
     def enabled_widgets(self, cid=None):
         if cid is None:
             return self.conn.execute("SELECT * FROM twitch_overlay_widgets WHERE enabled=1").fetchall()
@@ -352,8 +371,11 @@ class OverlayStore:
             if widget == "chat" and not config["enabled"]:
                 self.conn.execute("DELETE FROM twitch_overlay_events WHERE channel_id=? AND stream='chat'", (cid,))
             if previous:
+                replaced = alert_clip_ids(previous) - alert_clip_ids(config)
+                if replaced:
+                    replaced -= self.test_clip_ids(cid)
                 self.conn.executemany("DELETE FROM twitch_overlay_sounds WHERE channel_id=? AND id=?",
-                                      [(cid, clip) for clip in alert_clip_ids(previous) - alert_clip_ids(config)])
+                                      [(cid, clip) for clip in replaced])
         self.notify(cid, widget)
 
     def rotate(self, cid, widget, token_hash, token):

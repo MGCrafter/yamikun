@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import re
 import secrets
@@ -13,9 +14,10 @@ import aiohttp
 from aiohttp import web
 
 from twitch_chat.overlays import (
-    CLIP_ID, OVERLAY_SCOPES, REWARD_ID, REWARD_SCOPE, TEST_NAMES, WIDGETS, alert_clip_ids, event_types, validate,
+    CLIP_ID, OVERLAY_SCOPES, REWARD_ID, REWARD_SCOPE, TEST_NAMES, WIDGETS, alert_clip_ids, event_types, validate, validate_test_audio,
 )
 from twitch_chat.service import TwitchError
+from webpanel.constants import FRONTEND_DIST
 
 PRIVATE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 MAX_SOUND_BYTES = 2 * 1024 * 1024
@@ -55,6 +57,13 @@ class OverlayPanel:
         self.service = twitch.service
         self.store = self.service.overlays
         self.waiting = 0
+        self.source_url = self.service.base_url + "/overlay.html"
+        try:
+            version = hashlib.sha256((FRONTEND_DIST / "overlay.html").read_bytes()).hexdigest()[:12]
+        except FileNotFoundError:
+            pass
+        else:
+            self.source_url += "?" + urlencode({"v": version})
 
     def register(self, app):
         app.add_routes([
@@ -88,7 +97,7 @@ class OverlayPanel:
             if row:
                 try:
                     fragment = urlencode({"source": widget, "key": self.service.decrypt(row["token"])["token"]})
-                    url = self.service.base_url + "/overlay.html#" + fragment
+                    url = self.source_url + "#" + fragment
                 except TwitchError:
                     pass
             statuses = {event: self.service.overlay_status.get((cid, event), "connecting")
@@ -167,6 +176,7 @@ class OverlayPanel:
         try:
             data = await request.clone(client_max_size=512).json()
             kind = data["kind"]
+            audio = validate_test_audio(data["audio"]) if "audio" in data else None
             if kind != "reward":
                 name, amount = TEST_NAMES[kind]
         except (KeyError, ValueError, TypeError):
@@ -174,21 +184,29 @@ class OverlayPanel:
         row = self.store.widget(cid, "alerts")
         if not row or not row["enabled"]:
             return response({"error": "source_disabled"}, 409)
+        settings = self.store.settings("alerts", row)
         if kind == "reward":
             reward_id = data.get("reward_id")
-            reward = self.store.settings("alerts", row)["rewards"].get(reward_id) if isinstance(reward_id, str) else None
-            if not reward:
+            design = settings["rewards"].get(reward_id) if isinstance(reward_id, str) else None
+            if not design:
                 return response({"error": "reward_alert_missing"}, 409)
-            payload = {"kind": kind, "name": "Mondfuchs", "amount": reward["cost"], "reward": reward["label"], "reward_id": reward_id}
+            payload = {"kind": kind, "name": "Mondfuchs", "amount": design["cost"], "reward": design["label"], "reward_id": reward_id}
         else:
+            design = settings["events"][kind]
             payload = {"kind": kind, "name": name, "amount": amount}
+        if audio is None:
+            mode = settings["sound"] if design["sound_mode"] == "inherit" else design["sound_mode"]
+            audio = {"mode": mode, "clip": design["clip"] if mode == "clip" else "", "volume": settings["volume"]}
+        if audio["clip"] and audio["clip"] not in self.store.sound_names(cid):
+            return response({"error": "sound_missing"}, 400)
         now = time.time()
         previous = self.store.conn.execute("""
             SELECT 1 FROM twitch_overlay_events WHERE channel_id=? AND stream='test' AND created>=? LIMIT 1
             """, (cid, now - 2)).fetchone()
         if previous:
             return response({"error": "test_cooldown"}, 429)
-        self.store.append(cid, "test", kind, secrets.token_urlsafe(12), "", now, {**payload, "test": True}, ("alerts",))
+        self.store.append(cid, "test", kind, secrets.token_urlsafe(12), "", now,
+                          {**payload, "test": True, "test_audio": audio}, ("alerts",))
         return response({"ok": True})
 
     async def upload_sound(self, request):
@@ -216,9 +234,11 @@ class OverlayPanel:
             cid = self.twitch.session(request)["user_id"]
         else:
             row = self.source_for_authorization(authorization)
-            if not row or row["widget"] != "alerts" or not row["enabled"] or clip not in alert_clip_ids(self.store.settings("alerts", row)):
+            if not row or row["widget"] != "alerts" or not row["enabled"]:
                 return response({"error": "sound_missing"}, 404)
             cid = row["channel_id"]
+            if clip not in alert_clip_ids(self.store.settings("alerts", row)) and clip not in self.store.test_clip_ids(cid):
+                return response({"error": "sound_missing"}, 404)
         track = self.store.sound(cid, clip)
         if not track:
             return response({"error": "sound_missing"}, 404)

@@ -63,7 +63,8 @@ export type ActivitySettings = Appearance & { limit: number; types: StandardKind
 export type SettingsBySource = { alerts: AlertSettings; chat: ChatSettings; activity: ActivitySettings };
 export type Settings = SettingsBySource[Source];
 
-type AlertInfo = { id: number; created: number; name: string; amount: number; test?: boolean };
+export type AlertAudio = { mode: Exclude<SoundMode, "inherit">; clip: string; volume: number };
+type AlertInfo = { id: number; created: number; name: string; amount: number; test?: boolean; test_audio?: AlertAudio };
 export type Alert = AlertInfo & ({ kind: StandardKind } | { kind: "reward"; reward: string; reward_id: string });
 export type Chat = { id: number; created: number; name: string; color: string | null; parts: { text: string; emote?: string }[] };
 export type Feed = {
@@ -96,16 +97,20 @@ export function selectedSound(settings: AlertSettings, design: AlertDesign): Exc
   return mode === "inherit" ? settings.sound : mode;
 }
 
-export async function playAlertSound(settings: AlertSettings, design: AlertDesign, signal: AbortSignal, key?: string) {
+export function alertAudio(settings: AlertSettings, design: AlertDesign): AlertAudio {
   const mode = selectedSound(settings, design);
+  return { mode, clip: mode === "clip" ? design.clip : "", volume: settings.volume };
+}
+
+export async function playAlertSound({ mode, clip, volume }: AlertAudio, duration: number, signal: AbortSignal, key?: string) {
   if (mode !== "clip") {
-    alertSound(mode, settings.volume, signal);
+    alertSound(mode, volume, signal);
     return;
   }
-  if (settings.volume === 0 || !window.AudioContext) return;
+  if (volume === 0 || !window.AudioContext) return;
   const context = audio ??= new AudioContext();
   const ready = context.state === "running" ? Promise.resolve(true) : context.resume().then(() => true, () => false);
-  const response = await fetch(`/api/overlay/sounds/${encodeURIComponent(design.clip)}`, {
+  const response = await fetch(`/api/overlay/sounds/${encodeURIComponent(clip)}`, {
     signal, cache: "no-store",
     credentials: key ? "omit" : "same-origin",
     headers: key ? { Authorization: `Bearer ${key}` } : undefined,
@@ -116,7 +121,7 @@ export async function playAlertSound(settings: AlertSettings, design: AlertDesig
   const track = context.createBufferSource();
   const gain = context.createGain();
   track.buffer = buffer;
-  gain.gain.value = settings.volume / 100;
+  gain.gain.value = volume / 100;
   track.connect(gain);
   gain.connect(context.destination);
   const stop = () => track.stop();
@@ -126,7 +131,7 @@ export async function playAlertSound(settings: AlertSettings, design: AlertDesig
     track.disconnect();
     gain.disconnect();
   };
-  track.start(0, 0, Math.min(settings.duration, buffer.duration));
+  track.start(0, 0, Math.min(duration, buffer.duration));
 }
 
 function alertSound(sound: AlertSettings["sound"], volume: number, signal: AbortSignal) {

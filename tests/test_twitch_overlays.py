@@ -133,6 +133,43 @@ async def test_alert_feed_wakes_on_events_and_filters_replays_and_tests(panel_cl
 
 
 @pytest.mark.asyncio
+async def test_obs_test_uses_the_selected_draft_sound_without_changing_live_alerts(panel_client):
+    panel, client = panel_client
+    upload_path = "/api/twitch/overlays/alerts/sounds"
+    test_path = "/api/twitch/overlays/alerts/test"
+    client.session.cookie_jar.update_cookies({SESSION: "200"})
+    upload = await client.post(upload_path, headers=CSRF, data=wave_clip())
+    foreign_clip = (await upload.json())["id"]
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    alerts = await setup_source(client, "alerts", sound="chime")
+    chat = await setup_source(client, "chat")
+    upload = await client.post(upload_path, headers=CSRF, data=wave_clip())
+    draft_clip = (await upload.json())["id"]
+    audio = {"mode": "clip", "volume": 72, "clip": draft_clip}
+    path = "/api/overlay/sounds/" + draft_clip
+    assert (await client.get(path, headers=alerts)).status == 404
+    foreign = await client.post(test_path, headers=CSRF, json={"kind": "follow", "audio": {**audio, "clip": foreign_clip}})
+    assert foreign.status == 400
+    invalid = await client.post(test_path, headers=CSRF, json={"kind": "follow", "audio": {**audio, "volume": 101}})
+    assert invalid.status == 400
+    test = await client.post(test_path, headers=CSRF, json={"kind": "follow", "audio": audio})
+    assert test.status == 200
+    await webhook(panel, client, "channel.follow", {"user_name": "Luna"}, "live-follow")
+
+    snapshot = await (await client.get("/api/overlay/feed", headers=alerts, params={"cursor": 0})).json()
+    test_event, live_event = snapshot["events"]
+    assert test_event["test"] and test_event["test_audio"] == audio
+    assert "test_audio" not in live_event
+    assert snapshot["settings"]["sound"] == "chime"
+    assert snapshot["settings"]["events"]["follow"]["clip"] == ""
+    assert (await client.get(path, headers=alerts)).status == 200
+    assert (await client.get(path, headers=chat)).status == 404
+    with panel.store.conn:
+        panel.store.conn.execute("UPDATE twitch_overlay_events SET created=? WHERE stream='test'", (time.time() - 91,))
+    assert (await client.get(path, headers=alerts)).status == 404
+
+
+@pytest.mark.asyncio
 async def test_chat_overlay_filters_link_codes_and_moderation_including_out_of_order_events(panel_client):
     panel, client = panel_client
     client.session.cookie_jar.update_cookies({SESSION: "100"})
