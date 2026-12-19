@@ -40,6 +40,7 @@ DEFAULT_TITLES = {
     "cheer": "{name} feiert mit {amount} Bits!",
     "raid": "{name} raidet mit {amount} Zuschauern!",
 }
+SOUND_MODES = {"inherit", "off", "chime", "sparkle", "clip"}
 COMMON = {
     "enabled": False, "accent": "#c4a4ff", "text_color": "#ffffff", "background": "#190e29",
     "opacity": 92, "radius": 16, "font": "sans", "font_size": 24, "animation": "slide",
@@ -48,7 +49,10 @@ COMMON = {
 DEFAULTS = {
     "alerts": {
         **COMMON, "duration": 5, "sound": "off", "volume": 45,
-        "events": {kind: {"enabled": True, "title": title, "image": "", "clip": ""} for kind, title in DEFAULT_TITLES.items()},
+        "events": {
+            kind: {"enabled": True, "title": title, "image": "", "clip": "", "sound_mode": "inherit"}
+            for kind, title in DEFAULT_TITLES.items()
+        },
         "rewards": {},
     },
     "chat": {
@@ -97,8 +101,21 @@ def subscription_channel(sub, bot_id):
     return cid
 
 
+def with_sound_mode(design, previous):
+    if not isinstance(design, dict):
+        return design
+    old_clip = previous.get("clip", "")
+    clip = design.get("clip", old_clip)
+    if clip == old_clip and "sound_mode" in previous:
+        mode = previous["sound_mode"]
+    else:
+        mode = "clip" if clip else "inherit"
+    return {"clip": clip, "sound_mode": mode, **design}
+
+
 def validate_design(design):
-    if not isinstance(design, dict) or set(design) != {"enabled", "title", "image", "clip"} or type(design["enabled"]) is not bool:
+    if (not isinstance(design, dict) or set(design) != {"enabled", "title", "image", "clip", "sound_mode"}
+            or type(design["enabled"]) is not bool):
         raise ValueError("event")
     title, image, clip = design["title"], design["image"], design["clip"]
     if not isinstance(title, str) or not 1 <= len(title.strip()) <= 140 or any(ord(char) < 32 for char in title):
@@ -111,6 +128,9 @@ def validate_design(design):
             raise ValueError("image")
     if not isinstance(clip, str) or (clip and not CLIP_ID.fullmatch(clip)):
         raise ValueError("clip")
+    mode = design["sound_mode"]
+    if not isinstance(mode, str) or mode not in SOUND_MODES or (mode == "clip" and not clip):
+        raise ValueError("sound_mode")
 
 
 def alert_clip_ids(settings):
@@ -125,8 +145,13 @@ def validate(widget, settings, previous=None):
         settings = {"rewards": previous["rewards"], **settings}
         if isinstance(settings.get("events"), dict):
             settings["events"] = {
-                kind: {"clip": previous["events"].get(kind, {}).get("clip", ""), **design}
-                if isinstance(design, dict) else design for kind, design in settings["events"].items()
+                kind: with_sound_mode(design, previous["events"].get(kind, {}))
+                for kind, design in settings["events"].items()
+            }
+        if isinstance(settings["rewards"], dict):
+            settings["rewards"] = {
+                rid: with_sound_mode(design, previous["rewards"].get(rid, {}))
+                for rid, design in settings["rewards"].items()
             }
     if not isinstance(settings, dict) or set(settings) != set(default):
         raise ValueError("fields")
@@ -288,8 +313,8 @@ class OverlayStore:
         if row:
             config.update(json.loads(row["settings"]))
             if widget == "alerts":
-                for design in config["events"].values():
-                    design.setdefault("clip", "")
+                for group in ("events", "rewards"):
+                    config[group] = {key: with_sound_mode(design, {}) for key, design in config[group].items()}
         return config
 
     def sound_names(self, cid):

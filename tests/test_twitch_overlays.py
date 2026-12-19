@@ -215,7 +215,7 @@ def wave_clip():
 
 @pytest.mark.asyncio
 async def test_custom_audio_is_persistent_owner_scoped_and_exposed_only_to_the_alert_source(panel_client):
-    _, client = panel_client
+    panel, client = panel_client
     upload_path = "/api/twitch/overlays/alerts/sounds"
     client.session.cookie_jar.update_cookies({SESSION: "100"})
     assert (await client.post(upload_path, data=wave_clip())).status == 403
@@ -229,7 +229,10 @@ async def test_custom_audio_is_persistent_owner_scoped_and_exposed_only_to_the_a
     chat = await setup_source(client, "chat")
     assert (await client.get(path, headers=alerts)).status == 404
     assert (await client.get(path)).status == 200
-    config = {**DEFAULTS["alerts"]["events"], "follow": {**DEFAULTS["alerts"]["events"]["follow"], "clip": clip}}
+    config = {
+        **DEFAULTS["alerts"]["events"],
+        "follow": {**DEFAULTS["alerts"]["events"]["follow"], "clip": clip, "sound_mode": "clip"},
+    }
 
     client.session.cookie_jar.update_cookies({SESSION: "200"})
     assert (await client.get(path)).status == 404
@@ -241,12 +244,28 @@ async def test_custom_audio_is_persistent_owner_scoped_and_exposed_only_to_the_a
     assert track.headers["Cache-Control"] == "no-store"
     assert (await client.get(path, headers=chat)).status == 404
 
+    older_config = {**DEFAULTS["alerts"], "enabled": True, "events": {
+        kind: {key: value for key, value in design.items() if key != "sound_mode"}
+        for kind, design in config.items()
+    }}
+    with panel.store.conn:
+        panel.store.conn.execute("UPDATE twitch_overlay_widgets SET settings=? WHERE channel_id='100' AND widget='alerts'",
+                                 (json.dumps(older_config),))
+    migrated = await (await client.get("/api/overlay/feed", headers=alerts)).json()
+    assert migrated["settings"]["events"]["follow"]["sound_mode"] == "clip"
+
     legacy = {key: value for key, value in DEFAULTS["alerts"].items() if key != "rewards"}
-    legacy["events"] = {kind: {key: value for key, value in design.items() if key != "clip"}
+    legacy["events"] = {kind: {key: value for key, value in design.items() if key not in {"clip", "sound_mode"}}
                         for kind, design in legacy["events"].items()}
     legacy["enabled"] = True
     saved = await client.post("/api/twitch/overlays/alerts", headers=CSRF, json=legacy)
     assert (await saved.json())["widgets"]["alerts"]["settings"]["events"]["follow"]["clip"] == clip
+    config["follow"]["sound_mode"] = "chime"
+    assert await setup_source(client, "alerts", events=config) == alerts
+    feed = await (await client.get("/api/overlay/feed", headers=alerts)).json()
+    assert feed["settings"]["events"]["follow"]["sound_mode"] == "chime"
+    assert feed["settings"]["events"]["follow"]["clip"] == clip
+    assert feed["settings"]["events"]["sub"]["sound_mode"] == "inherit"
     await setup_source(client, "alerts")
     assert (await client.get(path, headers=alerts)).status == 404
 

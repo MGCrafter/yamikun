@@ -5,8 +5,8 @@ import { Field } from "../components/ui/Field";
 import { ThemeToggle } from "../components/ui/ThemeToggle";
 import { ActivityOverlay, AlertOverlay, ChatOverlay } from "../components/TwitchOverlay";
 import {
-  events, example, kinds, playAlertSound, positions, rewardTitle, sourceNames, sources, standardKinds,
-  type AlertDesign, type Appearance, type Chat, type Kind, type Reward, type Settings, type Source,
+  events, example, kinds, playAlertSound, positions, rewardTitle, selectedSound, sourceNames, sources, standardKinds,
+  type AlertDesign, type Appearance, type Chat, type Kind, type Reward, type Settings, type SoundMode, type Source,
 } from "../lib/overlays";
 import "./twitch-overlays.css";
 
@@ -39,7 +39,10 @@ const sampleChat: Chat[] = [
   { id: 2, created: 0, color: "#9cebc9", name: "Nachtpixel", parts: [{ text: "Die Musik ist perfekt für heute." }] },
   { id: 3, created: 0, color: "#fce29b", name: "MochiMaus", parts: [{ text: "Bin dabei! " }, { text: "Kappa", emote: "25" }] },
 ];
-const sampleReward: AlertDesign = { enabled: true, title: rewardTitle, image: "", clip: "" };
+const sampleReward: AlertDesign = { enabled: true, title: rewardTitle, image: "", clip: "", sound_mode: "inherit" };
+const soundModes: Record<SoundMode, string> = {
+  inherit: "Standardton verwenden", off: "Stumm", chime: "Glocke", sparkle: "Funkeln", clip: "Eigene Audiodatei",
+};
 
 const errors: Record<string, string> = {
   unauthorized: "Deine Twitch-Sitzung ist abgelaufen. Melde dich erneut an.",
@@ -218,6 +221,7 @@ export default function TwitchOverlays() {
   const alertSettings = settings && "events" in settings ? settings : null;
   const rewardSettings = alertSettings?.rewards[rewardId];
   const design = kind === "reward" ? rewardSettings : alertSettings?.events[kind];
+  const activeSound = alertSettings && design ? selectedSound(alertSettings, design) : "off";
   const selectedReward = rewards?.find(reward => reward.id === rewardId) ?? rewardSettings;
   const previewAlert = example(kind, previewId, rewardId, selectedReward);
   const currentAlert = current && "events" in current.settings ? current.settings : null;
@@ -281,7 +285,7 @@ export default function TwitchOverlays() {
         body: file,
       });
       setDashboard(current => current && { ...current, sounds: { ...current.sounds, [id]: name } });
-      updateDesign({ clip: id });
+      updateDesign({ clip: id, sound_mode: "clip" });
       setNotice({ message: "Sound hochgeladen. Spiele die Vorschau ab oder speichere den Alert für OBS." });
     } catch (error) {
       setNotice({ message: (error as Error).message, error: true });
@@ -455,14 +459,28 @@ export default function TwitchOverlays() {
                           <input id="ov-image" className="field" type="url" pattern="https://.+" placeholder="https://…" value={design.image} maxLength={1024}
                             onChange={e => updateDesign({ image: e.target.value })} />
                         </Field>
-                        <Field label="Eigener Sound" htmlFor="ov-clip" hint="MP3, WAV oder OGG bis 2 MB. Der Sound spielt während des Alerts.">
+                        <Field label="Ton für diesen Alert" htmlFor="ov-event-sound">
+                          <select id="ov-event-sound" className="field" value={design.sound_mode}
+                            onChange={e => updateDesign({ sound_mode: e.target.value as SoundMode })}>
+                            {Object.entries(soundModes).map(([mode, label]) => (
+                              <option key={mode} value={mode} disabled={mode === "clip" && !design.clip}>{label}</option>
+                            ))}
+                          </select>
+                        </Field>
+                        <Field label="Eigener Sound" htmlFor="ov-clip" hint="MP3, WAV oder OGG bis 2 MB. Beim Hochladen wird die Datei als Ton ausgewählt.">
                           <input id="ov-clip" className="field studio-file" type="file" accept=".mp3,.wav,.ogg,audio/mpeg,audio/wav,audio/ogg"
                             onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void uploadSound(file); }} />
                           {design.clip && <div className="studio-clip">
                             <span>{dashboard.sounds[design.clip] ?? "Eigener Sound"}</span>
-                            <button type="button" className="btn btn-ghost" onClick={() => updateDesign({ clip: "" })}>Sound entfernen</button>
+                            <button type="button" className="btn btn-ghost" onClick={() => updateDesign({
+                              clip: "", sound_mode: design.sound_mode === "clip" ? "inherit" : design.sound_mode,
+                            })}>Sound entfernen</button>
                           </div>}
                         </Field>
+                        <div className="studio-clip">
+                          <button type="button" className="btn btn-ghost" disabled={activeSound === "off" || alertSettings.volume === 0} onClick={replay}>Ton testen</button>
+                          {dirty && <p className="studio-hint">Speichere deine Änderungen, damit sie in OBS übernommen werden.</p>}
+                        </div>
                         {kind === "reward" && rewardSettings && (
                           <button type="button" className="btn btn-ghost studio-remove-reward" onClick={() => {
                             const next = { ...alertSettings.rewards };
@@ -474,9 +492,9 @@ export default function TwitchOverlays() {
                       </>}
                       <div className="studio-fields">
                         <Range id="ov-alert-duration" label="Anzeigedauer" value={alertSettings.duration} min={2} max={15} unit=" s" onChange={duration => update({ duration })} />
-                        <Select id="ov-sound" label="Standardton" value={alertSettings.sound} choices={{ off: "Aus", chime: "Glocke", sparkle: "Funkeln" }} onChange={sound => update({ sound })} />
+                        <Select id="ov-sound" label="Standardton für Alerts" value={alertSettings.sound} choices={{ off: "Aus", chime: "Glocke", sparkle: "Funkeln" }} onChange={sound => update({ sound })} />
                       </div>
-                      {(alertSettings.sound !== "off" || !!design?.clip) && <Range id="ov-volume" label="Lautstärke" value={alertSettings.volume} min={0} max={100} unit=" %" onChange={volume => update({ volume })} />}
+                      {(alertSettings.sound !== "off" || activeSound !== "off") && <Range id="ov-volume" label="Lautstärke" value={alertSettings.volume} min={0} max={100} unit=" %" onChange={volume => update({ volume })} />}
                     </section>}
 
                     {"hide_bots" in settings && <section className="studio-controls">

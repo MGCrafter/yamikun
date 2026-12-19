@@ -100,8 +100,10 @@ Im Twitch-Dashboard **OBS-Overlays** öffnen und die gewünschte Quelle auswähl
 - **Alerts** für Follows, neue Abos, geteilte Resubs, Geschenkabos, Bits, Raids und
   benutzerdefinierte Kanalpunkte-Belohnungen. Pro Ereignis lassen sich Text,
   ein Bild oder GIF per HTTPS-URL und ein eigener Sound einstellen. Der Upload
-  akzeptiert MP3, PCM-WAV und OGG bis 2 MB. Ein eigener Sound ersetzt den
-  Standardton dieses Alerts. `{name}` steht für den Anzeigenamen, `{amount}` für
+  akzeptiert MP3, PCM-WAV und OGG bis 2 MB. Unter **Ton für diesen Alert**
+  zwischen Standardton, Glocke, Funkeln, Stumm und deiner Datei wählen.
+  **Ton testen** spielt die aktuelle Auswahl im Editor ab. Nach dem Speichern
+  übernimmt OBS die Auswahl. `{name}` steht für den Anzeigenamen, `{amount}` für
   die jeweilige Anzahl, etwa verschenkte Abos, Monate oder Raid-Zuschauer.
 - **Chatbox** mit Twitch-Emotes, optionalen Twitch-Namensfarben und
   einstellbarer Nachrichtenanzahl und Anzeigedauer. Die Chatbox übernimmt

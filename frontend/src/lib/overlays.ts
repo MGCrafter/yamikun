@@ -40,7 +40,8 @@ export type Appearance = {
   width: number;
   height: number;
 };
-export type AlertDesign = { enabled: boolean; title: string; image: string; clip: string };
+export type SoundMode = "inherit" | "off" | "chime" | "sparkle" | "clip";
+export type AlertDesign = { enabled: boolean; title: string; image: string; clip: string; sound_mode: SoundMode };
 export type Reward = { id: string; label: string; cost: number; enabled: boolean };
 export type RewardDesign = AlertDesign & Pick<Reward, "label" | "cost">;
 export const rewardTitle = "{name} löst {reward} ein!";
@@ -90,9 +91,15 @@ export function alertDesign(settings: AlertSettings, value: Alert): AlertDesign 
 
 let audio: AudioContext | undefined;
 
+export function selectedSound(settings: AlertSettings, design: AlertDesign): Exclude<SoundMode, "inherit"> {
+  const mode = design.sound_mode ?? (design.clip ? "clip" : "inherit");
+  return mode === "inherit" ? settings.sound : mode;
+}
+
 export async function playAlertSound(settings: AlertSettings, design: AlertDesign, signal: AbortSignal, key?: string) {
-  if (!design.clip) {
-    alertSound(settings.sound, settings.volume);
+  const mode = selectedSound(settings, design);
+  if (mode !== "clip") {
+    alertSound(mode, settings.volume, signal);
     return;
   }
   if (settings.volume === 0 || !window.AudioContext) return;
@@ -122,11 +129,12 @@ export async function playAlertSound(settings: AlertSettings, design: AlertDesig
   track.start(0, 0, Math.min(settings.duration, buffer.duration));
 }
 
-function alertSound(sound: AlertSettings["sound"], volume: number) {
+function alertSound(sound: AlertSettings["sound"], volume: number, signal: AbortSignal) {
   if (sound === "off" || volume === 0 || !window.AudioContext) return;
   try {
     const context = audio ??= new AudioContext();
     const play = () => {
+      if (signal.aborted) return;
       const start = context.currentTime + 0.015;
       const notes = sound === "chime" ? [587, 880] : [659, 831, 988, 1319];
       notes.forEach((frequency, index) => {
@@ -140,9 +148,15 @@ function alertSound(sound: AlertSettings["sound"], volume: number) {
         level.gain.exponentialRampToValueAtTime(0.0001, at + 0.35);
         note.connect(level);
         level.connect(context.destination);
+        const stop = () => note.stop();
+        signal.addEventListener("abort", stop, { once: true });
         note.start(at);
         note.stop(at + 0.36);
-        note.onended = () => { note.disconnect(); level.disconnect(); };
+        note.onended = () => {
+          signal.removeEventListener("abort", stop);
+          note.disconnect();
+          level.disconnect();
+        };
       });
     };
     if (context.state === "running") play();
