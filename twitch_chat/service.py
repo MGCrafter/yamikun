@@ -100,6 +100,7 @@ class Service:
         self._account_lock = asyncio.Lock()
         self._validated: dict[tuple[str, str], float] = {}
         self.wakeup = asyncio.Event()
+        self.badge_wakeup = asyncio.Event()
         self._live: dict[str, tuple[float, bool]] = {}
 
     @property
@@ -121,6 +122,7 @@ class Service:
             return
         self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
         self.tasks = [asyncio.create_task(self.maintain(), name="twitch-chat-maintain"),
+                      asyncio.create_task(self.maintain_badges(), name="twitch-chat-badges"),
                       asyncio.create_task(self.process(), name="twitch-chat-process"),
                       asyncio.create_task(self.deliver(False), name="twitch-chat-send"),
                       asyncio.create_task(self.deliver(True), name="twitch-chat-moderate"),
@@ -219,6 +221,7 @@ class Service:
             self.store.save_account(uid, role, user["login"], user["display_name"], self.encrypt(data))
             self._validated[(uid, role)] = time.time()
         self.wakeup.set()
+        self.badge_wakeup.set()
         return uid
 
     async def user_token(self, uid, role="channel", force=False):
@@ -384,28 +387,38 @@ class Service:
                     data = await self.api("GET", "chat/badges/global")
                 images = badge_images(data)
             except (TwitchError, aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
-                logger.warning("Twitch-Chat: Abzeichen konnten nicht geladen werden (%s).",
+                logger.warning("Twitch-Chat: Abzeichen konnten nicht geladen werden (channel=%s, %s).", cid or "global",
                                exc.diagnostic if isinstance(exc, TwitchError) else type(exc).__name__)
                 cache[cid] = (time.monotonic() + 60, previous)
                 return False
             cache[cid] = (time.monotonic() + 3600, images)
             return images != previous
 
-        changed = set(channels) if await refresh("") else set()
+        global_changed = await refresh("")
         channel_ids = sorted(channels)
         for start in range(0, len(channel_ids), 5):
             batch = channel_ids[start:start + 5]
             updated = await asyncio.gather(*(refresh(cid) for cid in batch))
-            changed.update(cid for cid, did_update in zip(batch, updated) if did_update)
-        if changed:
-            self.overlays.notify_badges(changed)
+            changed = [cid for cid, did_update in zip(batch, updated) if global_changed or did_update]
+            if changed:
+                self.overlays.notify_badges(changed)
+
+    async def maintain_badges(self):
+        # Separate from maintain(): slow badge requests must not delay EventSub subscriptions.
+        while True:
+            self.badge_wakeup.clear()
+            try:
+                await self.refresh_overlay_badges()
+            except Exception:
+                logger.exception("Twitch-Chat: Unerwarteter Fehler beim Laden der Abzeichen.")
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self.badge_wakeup.wait(), timeout=60)
 
     async def maintain(self):
         while True:
             self.wakeup.clear()
             try:
                 await self.reconcile()
-                await self.refresh_overlay_badges()
             except (TwitchError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
                 logger.warning("Twitch-Chat: Abgleich fehlgeschlagen (%s).", exc.diagnostic if isinstance(exc, TwitchError) else type(exc).__name__)
             except Exception:

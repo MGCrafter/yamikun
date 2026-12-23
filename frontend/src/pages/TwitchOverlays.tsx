@@ -37,7 +37,7 @@ const presets = [
 const sampleChat: Chat[] = [
   { id: 1, created: 0, color: "#fca5c5", name: "Mondfuchs", parts: [{ text: "Guten Abend zusammen!" }] },
   { id: 2, created: 0, color: "#9cebc9", name: "Nachtpixel", parts: [{ text: "Die Musik ist perfekt für heute." }],
-    badges: [{ title: "VIP", url: "https://static-cdn.jtvnw.net/badges/v1/b817aba4-fad8-49e2-b88a-7cc744dfa6ec/2" }] },
+    badges: [{ title: "VIP", url: "https://static-cdn.jtvnw.net/badges/v1/b817aba4-fad8-49e2-b88a-7cc744dfa6ec/3" }] },
   { id: 3, created: 0, color: "#fce29b", name: "MochiMaus", parts: [
     { text: "Die Idee fürs nächste Spiel gefällt mir! Wenn noch Platz ist, bin ich in der nächsten Runde gerne dabei. " },
     { text: "Kappa", emote: "25" },

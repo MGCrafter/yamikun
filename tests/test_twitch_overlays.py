@@ -18,8 +18,12 @@ from aiohttp.test_utils import TestClient, TestServer
 from cryptography.fernet import Fernet
 
 from db import Database
-from twitch_chat.overlays import DEFAULTS, OVERLAY_SCOPES, REWARD_EVENT, REWARD_SCOPE, event_condition
+from twitch_chat.overlays import (
+    DEFAULTS, OVERLAY_SCOPES, REWARD_EVENT, REWARD_SCOPE, badge_images, chat_payload, event_condition,
+)
+from twitch_chat.service import SCOPES, TwitchError
 from twitch_chat.store import DEFAULTS as CHAT_DEFAULTS
+from webpanel import overlays as overlay_panel
 from webpanel.twitch_chat import SESSION, TwitchChatPanel
 
 CSRF = {"X-CSRF-Token": "test-csrf"}
@@ -254,6 +258,201 @@ async def test_chat_layout_and_twitch_badges_round_trip_in_an_open_source(panel_
     assert config["message_layout"] == "block" and config["show_badges"] is False
     invalid = await client.post("/api/twitch/overlays/chat", headers=CSRF, json={**config, "message_layout": "invalid"})
     assert invalid.status == 400
+
+
+def badge_set(set_id, version, title):
+    return {"set_id": set_id, "versions": [
+        {"id": version, "title": title, "image_url_2x": f"https://static-cdn.jtvnw.net/{title}.png"},
+    ]}
+
+
+async def vip_message(panel, client):
+    await webhook(panel, client, "channel.chat.message", {
+        "message_id": "vip-message", "chatter_user_id": "77", "chatter_user_login": "luna",
+        "message": {"text": "Hallo"}, "badges": [{"set_id": "vip", "id": "1"}],
+    }, "delivery-vip")
+
+
+async def shown_badges(client, source):
+    feed = await (await client.get("/api/overlay/feed", headers=source)).json()
+    return [badge["title"] for event in feed["events"] for badge in event.get("badges", [])]
+
+
+async def eventually(check, expected):
+    async with asyncio.timeout(3):
+        while await check() != expected:
+            await asyncio.sleep(.02)
+
+
+@pytest.mark.asyncio
+async def test_badges_load_and_react_to_the_toggle_while_the_eventsub_sync_fails(panel_client):
+    panel, client = panel_client
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    source = await setup_source(client, "chat")
+    await vip_message(panel, client)
+    service = panel.service
+
+    async def api(method, path, **kwargs):
+        if path == "chat/badges/global":
+            return {"data": [badge_set("vip", "1", "VIP")]}
+        if path == "chat/badges":
+            return {"data": []}
+        raise TwitchError("twitch_503", 503)
+
+    service.api, service.user_token = api, AsyncMock(return_value="test-access")
+    await service.start()
+    try:
+        await eventually(lambda: shown_badges(client, source), ["VIP"])
+        await setup_source(client, "chat", show_badges=False)
+        assert await shown_badges(client, source) == []
+
+        async def cached_channels():
+            return set(service.overlays.badges)
+        await eventually(cached_channels, {""})
+        await setup_source(client, "chat", show_badges=True)
+        await eventually(cached_channels, {"", "100"})
+        assert await shown_badges(client, source) == ["VIP"]
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_a_hanging_badge_request_does_not_delay_the_eventsub_sync(panel_client):
+    panel, client = panel_client
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    await setup_source(client, "chat")
+    service = panel.service
+    badge_request, syncs = asyncio.Event(), 0
+
+    async def api(method, path, **kwargs):
+        nonlocal syncs
+        if path.startswith("chat/badges"):
+            badge_request.set()
+            await asyncio.Event().wait()
+        if method == "GET" and path == "eventsub/subscriptions":
+            syncs += 1
+        return {"data": []}
+
+    async def synced_again():
+        return syncs >= 2
+
+    service.api, service.user_token = api, AsyncMock(return_value="test-access")
+    await service.start()
+    try:
+        await asyncio.wait_for(badge_request.wait(), 3)
+        service.wakeup.set()
+        await eventually(synced_again, True)
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_a_finished_login_reloads_badges(panel_client):
+    panel, _ = panel_client
+    service = panel.service
+    service.request = AsyncMock(side_effect=[
+        {"access_token": "test-access", "refresh_token": "test-refresh", "expires_in": 3600},
+        {"client_id": "test-app", "user_id": "100", "scopes": sorted(SCOPES["channel"])},
+        {"data": [{"login": "yami100", "display_name": "Yami"}]},
+    ])
+    assert await service.authorize("test-code", "channel") == "100"
+    assert service.badge_wakeup.is_set() and service.wakeup.is_set()
+
+
+@pytest.mark.asyncio
+async def test_failed_badge_refresh_keeps_images_names_the_channel_and_waits_before_retrying(panel_client, caplog):
+    panel, client = panel_client
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    source = await setup_source(client, "chat")
+    await vip_message(panel, client)
+    service, cache = panel.service, panel.service.overlays.badges
+    service.api = AsyncMock(side_effect=[{"data": []}, {"data": [badge_set("vip", "1", "Kanal-VIP")]}])
+    await service.refresh_overlay_badges()
+    assert await shown_badges(client, source) == ["Kanal-VIP"]
+
+    for cid, (_, images) in list(cache.items()):
+        cache[cid] = (0, images)
+    service.api = AsyncMock(side_effect=TwitchError("twitch_503", 503))
+    await service.refresh_overlay_badges()
+    assert await shown_badges(client, source) == ["Kanal-VIP"]
+    assert "channel=100" in caplog.text and "channel=global" in caplog.text
+    await service.refresh_overlay_badges()
+    assert service.api.await_count == 2
+    assert all(0 < expires - time.monotonic() <= 60 for expires, _ in cache.values())
+
+
+def test_badges_use_the_sharpest_available_image():
+    sizes = {f"image_url_{size}": f"https://static-cdn.jtvnw.net/{size}.png" for size in ("1x", "2x", "4x")}
+
+    def chosen(**images):
+        return badge_images({"data": [{"set_id": "vip", "versions": [{"id": "1", "title": "VIP", **images}]}]})["vip", "1"]["url"]
+
+    assert chosen(**sizes) == sizes["image_url_4x"]
+    assert chosen(**{**sizes, "image_url_4x": ""}) == sizes["image_url_2x"]
+    assert chosen(image_url_1x=sizes["image_url_1x"]) == sizes["image_url_1x"]
+
+
+def test_a_full_length_emote_message_keeps_every_emote():
+    fragments = [{"type": "text", "text": " "} if index % 2 else {"type": "emote", "text": "LUL", "emote": {"id": "425618"}}
+                 for index in range(249)]
+    text = "".join(fragment["text"] for fragment in fragments)
+    assert len(text) <= 500
+    payload = chat_payload({"message": {"text": text, "fragments": fragments}, "chatter_user_id": "77",
+                            "chatter_user_login": "luna"}, "999", "!")
+    assert sum("emote" in part for part in payload["parts"]) == 125
+
+
+@pytest.mark.asyncio
+async def test_chat_sources_saved_before_badges_existed_stay_without_badges(panel_client):
+    panel, client = panel_client
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    fresh = (await (await client.get("/api/twitch/overlays")).json())["widgets"]["chat"]["settings"]
+    assert fresh["show_badges"] is True
+    source = await setup_source(client, "chat")
+    older = {key: value for key, value in DEFAULTS["chat"].items() if key not in {"message_layout", "show_badges"}}
+    older["enabled"] = True
+    with panel.store.conn:
+        panel.store.conn.execute("UPDATE twitch_overlay_widgets SET settings=? WHERE channel_id='100' AND widget='chat'",
+                                 (json.dumps(older),))
+    feed = await (await client.get("/api/overlay/feed", headers=source)).json()
+    assert feed["settings"]["show_badges"] is False and feed["settings"]["message_layout"] == "compact"
+    saved = await client.post("/api/twitch/overlays/chat", headers=CSRF, json=older)
+    assert (await saved.json())["widgets"]["chat"]["settings"]["show_badges"] is False
+
+
+@pytest.mark.asyncio
+async def test_feed_names_the_current_overlay_build_even_without_changes(panel_client, monkeypatch, tmp_path):
+    panel, client = panel_client
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    source = await setup_source(client, "chat")
+    monkeypatch.setattr(overlay_panel, "FRONTEND_DIST", tmp_path)
+    builds = []
+    for content in ("first", "second"):
+        (tmp_path / "overlay.html").write_text(content)
+        builds.append(overlay_panel.OverlayPanel(panel).version)
+    assert all(builds) and builds[0] != builds[1]
+
+    panel.overlays.version = builds[0]
+    changed = await client.get("/api/overlay/feed", headers=source)
+    assert changed.status == 200 and changed.headers["X-Overlay-Version"] == builds[0]
+    revision = (await changed.json())["revision"]
+    pending = asyncio.create_task(client.get("/api/overlay/feed", headers=source, params={"revision": revision}))
+    async with asyncio.timeout(3):
+        while not panel.service.overlays.waiters:
+            await asyncio.sleep(.01)
+    panel.service.overlays.notify("100", "chat")
+    unchanged = await pending
+    assert unchanged.status == 204 and unchanged.headers["X-Overlay-Version"] == builds[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra,status", [(0, 201), (1, 413)])
+async def test_sound_upload_limit_is_exact(panel_client, extra, status):
+    _, client = panel_client
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    content = wave_clip().ljust(2 * 1024 * 1024 + extra, b"\x00")
+    response = await client.post("/api/twitch/overlays/alerts/sounds", headers=CSRF, data=content)
+    assert response.status == status
 
 
 @pytest.mark.asyncio

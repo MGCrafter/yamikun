@@ -56,21 +56,24 @@ export function ChatOverlay({ messages, settings }: { messages: Chat[]; settings
   return (
     <Frame settings={settings}>
       <div className="ov-chat" data-layout={settings.message_layout}>
-        {messages.slice(-settings.limit).map(message => (
-          <div key={message.id} className="ov-chat-message ov-fill ov-enter">
-            <span className="ov-chat-author">
-              {settings.show_badges && message.badges?.map((badge, index) => (
-                <img key={index} className="ov-chat-badge" src={badge.url} referrerPolicy="no-referrer" alt={badge.title}
-                  onError={event => { event.currentTarget.hidden = true; }} />
-              ))}
-              <strong style={settings.name_colors && message.color ? { color: message.color } : undefined}>{message.name}</strong>
-            </span>
-            {settings.message_layout !== "block" && " "}
-            <span className="ov-chat-text">
-              {message.parts.map((part, index) => part.emote ?
-                <img key={index} className="ov-emote" src={`https://static-cdn.jtvnw.net/emoticons/v2/${part.emote}/static/dark/2.0`} referrerPolicy="no-referrer" alt={part.text} /> :
-                <span key={index}>{part.text}</span>)}
-            </span>
+        {/* Newest first: the reversed column hides older messages that no longer fit completely. */}
+        {messages.slice(-settings.limit).reverse().map(message => (
+          <div key={message.id} className="ov-chat-row">
+            <div className="ov-chat-message ov-fill ov-enter">
+              <span className="ov-chat-author">
+                {settings.show_badges && message.badges?.map((badge, index) => (
+                  <img key={`${index}:${badge.url}`} className="ov-chat-badge" src={badge.url} referrerPolicy="no-referrer" alt={badge.title}
+                    onError={event => { event.currentTarget.hidden = true; }} />
+                ))}
+                <strong style={settings.name_colors && message.color ? { color: message.color } : undefined}>{message.name}</strong>
+              </span>
+              {settings.message_layout !== "block" && " "}
+              <span className="ov-chat-text">
+                {message.parts.map((part, index) => part.emote ?
+                  <img key={index} className="ov-emote" src={`https://static-cdn.jtvnw.net/emoticons/v2/${part.emote}/static/dark/2.0`} referrerPolicy="no-referrer" alt={part.text} /> :
+                  <span key={index}>{part.text}</span>)}
+              </span>
+            </div>
           </div>
         ))}
       </div>

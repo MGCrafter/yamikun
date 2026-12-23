@@ -108,7 +108,10 @@ Im Twitch-Dashboard **OBS-Overlays** öffnen und die gewünschte Quelle auswähl
 - **Chatbox** mit Twitch-Emotes, optionalen Namensfarben und Twitch-Abzeichen
   sowie einstellbarer Nachrichtenanzahl und Anzeigedauer. Unter
   **Chatbox → Nachrichtenlayout** zeigt **Blöcke** den Namen über dem Text.
-  Lange Nachrichten brechen innerhalb der Quellbreite um. Die Chatbox übernimmt
+  Lange Nachrichten brechen innerhalb der Quellbreite um. Ältere Nachrichten, die
+  nicht mehr vollständig in die Quelle passen, werden ausgeblendet. Bei neuen
+  Quellen sind Abzeichen eingeschaltet; vorher angelegte Quellen zeigen sie erst,
+  wenn **Twitch-Abzeichen anzeigen** aktiviert und gespeichert ist. Die Chatbox übernimmt
   Löschungen, Timeouts und Chat-Clears. Wenn Yami AutoMod aktiv ist, blendet
   sie nur Nachrichten ein, die diese Prüfung passieren.
 - **Letzte Aktivitäten** mit eigener Auswahl der Ereignisse. Die Liste zeigt
@@ -121,6 +124,8 @@ Im Twitch-Dashboard **OBS-Overlays** öffnen und die gewünschte Quelle auswähl
    anlegen, die URL einfügen und die angezeigte Breite und Höhe übernehmen.
    Änderungen am Design werden automatisch übernommen. Stellst du eine neue
    Breite oder Höhe ein, passe auch die Browser-Quelle in OBS an.
+   Nach einem Yami-Update laden sich geöffnete Quellen selbst neu, laufende
+   Alerts werden vorher zu Ende gezeigt.
 3. Für Alerts **Test an OBS senden** wählen, während die Browser-Quelle offen
    ist. Der Test spielt den gerade im Editor ausgewählten Ton. Speichere den
    Ton für echte Twitch-Ereignisse. Die Quelle bleibt zwischen Alerts transparent.

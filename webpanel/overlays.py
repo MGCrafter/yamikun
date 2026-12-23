@@ -58,12 +58,13 @@ class OverlayPanel:
         self.store = self.service.overlays
         self.waiting = 0
         self.source_url = self.service.base_url + "/overlay.html"
+        self.version = ""
         try:
-            version = hashlib.sha256((FRONTEND_DIST / "overlay.html").read_bytes()).hexdigest()[:12]
+            self.version = hashlib.sha256((FRONTEND_DIST / "overlay.html").read_bytes()).hexdigest()[:12]
         except FileNotFoundError:
             pass
         else:
-            self.source_url += "?" + urlencode({"v": version})
+            self.source_url += "?" + urlencode({"v": self.version})
 
     def register(self, app):
         app.add_routes([
@@ -156,9 +157,10 @@ class OverlayPanel:
             return response({"error": "sound_missing"}, 400)
         token_hash, token = (row["token_hash"], row["token"]) if row else self.issue()
         self.store.save(cid, widget, config, token_hash, token)
-        if (event_types(widget, previous) != event_types(widget, config)
-                or (widget == "chat" and config["enabled"] and previous["show_badges"] != config["show_badges"])):
+        if event_types(widget, previous) != event_types(widget, config):
             self.service.wakeup.set()
+        if widget == "chat" and any(previous[key] != config[key] for key in ("enabled", "show_badges")):
+            self.service.badge_wakeup.set()
         return response(self.dashboard_data(session))
 
     async def rotate(self, request):
@@ -215,6 +217,9 @@ class OverlayPanel:
         try:
             content = await request.clone(client_max_size=MAX_SOUND_BYTES + 1).read()
         except web.HTTPRequestEntityTooLarge:
+            return response({"error": "sound_size"}, 413)
+        # aiohttp versions differ on whether the limit itself is still accepted.
+        if len(content) > MAX_SOUND_BYTES:
             return response({"error": "sound_size"}, 413)
         mime = sound_mime(content)
         if not mime:
@@ -278,8 +283,11 @@ class OverlayPanel:
             if not row:
                 return response({"error": "source_missing"}, 404)
             if row["revision"] == revision:
-                return web.Response(status=204, headers=PRIVATE)
-        return response({"source": row["widget"], **self.store.snapshot(row, cursor, time.time())})
+                return web.Response(status=204, headers={**PRIVATE, "X-Overlay-Version": self.version})
+        result = response({"source": row["widget"], **self.store.snapshot(row, cursor, time.time())})
+        # Open browser sources reload themselves when the build changes.
+        result.headers["X-Overlay-Version"] = self.version
+        return result
 
     def source_for_authorization(self, authorization):
         if not re.fullmatch(r"Bearer [a-zA-Z0-9_-]{43}", authorization):
