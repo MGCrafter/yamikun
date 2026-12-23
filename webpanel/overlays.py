@@ -156,7 +156,8 @@ class OverlayPanel:
             return response({"error": "sound_missing"}, 400)
         token_hash, token = (row["token_hash"], row["token"]) if row else self.issue()
         self.store.save(cid, widget, config, token_hash, token)
-        if event_types(widget, previous) != event_types(widget, config):
+        if (event_types(widget, previous) != event_types(widget, config)
+                or (widget == "chat" and config["enabled"] and previous["show_badges"] != config["show_badges"])):
             self.service.wakeup.set()
         return response(self.dashboard_data(session))
 

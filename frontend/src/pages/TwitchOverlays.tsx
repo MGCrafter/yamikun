@@ -36,8 +36,12 @@ const presets = [
 ];
 const sampleChat: Chat[] = [
   { id: 1, created: 0, color: "#fca5c5", name: "Mondfuchs", parts: [{ text: "Guten Abend zusammen!" }] },
-  { id: 2, created: 0, color: "#9cebc9", name: "Nachtpixel", parts: [{ text: "Die Musik ist perfekt für heute." }] },
-  { id: 3, created: 0, color: "#fce29b", name: "MochiMaus", parts: [{ text: "Bin dabei! " }, { text: "Kappa", emote: "25" }] },
+  { id: 2, created: 0, color: "#9cebc9", name: "Nachtpixel", parts: [{ text: "Die Musik ist perfekt für heute." }],
+    badges: [{ title: "VIP", url: "https://static-cdn.jtvnw.net/badges/v1/b817aba4-fad8-49e2-b88a-7cc744dfa6ec/2" }] },
+  { id: 3, created: 0, color: "#fce29b", name: "MochiMaus", parts: [
+    { text: "Die Idee fürs nächste Spiel gefällt mir! Wenn noch Platz ist, bin ich in der nächsten Runde gerne dabei. " },
+    { text: "Kappa", emote: "25" },
+  ] },
 ];
 const sampleReward: AlertDesign = { enabled: true, title: rewardTitle, image: "", clip: "", sound_mode: "inherit" };
 const soundModes: Record<SoundMode, string> = {
@@ -506,6 +510,9 @@ export default function TwitchOverlays() {
 
                     {"hide_bots" in settings && <section className="studio-controls">
                       <h3>Chat-Anzeige</h3>
+                      <Select id="ov-chat-layout" label="Nachrichtenlayout" value={settings.message_layout}
+                        choices={{ compact: "Kompakt", block: "Blöcke · Name über Nachricht" }}
+                        onChange={message_layout => update({ message_layout })} />
                       <div className="studio-fields">
                         <Range id="ov-chat-duration" label="Nachrichten ausblenden nach" value={settings.duration} min={5} max={180} unit=" s" onChange={duration => update({ duration })} />
                         <Range id="ov-chat-limit" label="Max. Nachrichten" value={settings.limit} min={1} max={15} unit="" onChange={limit => update({ limit })} />
@@ -514,6 +521,7 @@ export default function TwitchOverlays() {
                         <Toggle label="Yamis Nachrichten ausblenden" checked={settings.hide_bots} onChange={hide_bots => update({ hide_bots })} />
                         <Toggle label="Commands ausblenden" checked={settings.hide_commands} onChange={hide_commands => update({ hide_commands })} />
                         <Toggle label="Twitch-Namensfarben verwenden" checked={settings.name_colors} onChange={name_colors => update({ name_colors })} />
+                        <Toggle label="Twitch-Abzeichen anzeigen" checked={settings.show_badges} onChange={show_badges => update({ show_badges })} />
                       </div>
                     </section>}
 

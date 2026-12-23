@@ -105,8 +105,10 @@ Im Twitch-Dashboard **OBS-Overlays** öffnen und die gewünschte Quelle auswähl
   **Ton testen** spielt die aktuelle Auswahl im Editor ab. Nach dem Speichern
   übernimmt OBS die Auswahl. `{name}` steht für den Anzeigenamen, `{amount}` für
   die jeweilige Anzahl, etwa verschenkte Abos, Monate oder Raid-Zuschauer.
-- **Chatbox** mit Twitch-Emotes, optionalen Twitch-Namensfarben und
-  einstellbarer Nachrichtenanzahl und Anzeigedauer. Die Chatbox übernimmt
+- **Chatbox** mit Twitch-Emotes, optionalen Namensfarben und Twitch-Abzeichen
+  sowie einstellbarer Nachrichtenanzahl und Anzeigedauer. Unter
+  **Chatbox → Nachrichtenlayout** zeigt **Blöcke** den Namen über dem Text.
+  Lange Nachrichten brechen innerhalb der Quellbreite um. Die Chatbox übernimmt
   Löschungen, Timeouts und Chat-Clears. Wenn Yami AutoMod aktiv ist, blendet
   sie nur Nachrichten ein, die diese Prüfung passieren.
 - **Letzte Aktivitäten** mit eigener Auswahl der Ereignisse. Die Liste zeigt

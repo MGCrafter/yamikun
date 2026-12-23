@@ -212,6 +212,51 @@ async def test_chat_overlay_filters_link_codes_and_moderation_including_out_of_o
 
 
 @pytest.mark.asyncio
+async def test_chat_layout_and_twitch_badges_round_trip_in_an_open_source(panel_client):
+    panel, client = panel_client
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    source = await setup_source(client, "chat", message_layout="block")
+    await webhook(panel, client, "channel.chat.message", {
+        "message_id": "chat-with-badges", "chatter_user_id": "77", "chatter_user_login": "luna",
+        "message": {"text": "Lange Nachricht " * 12},
+        "badges": [
+            {"set_id": "subscriber", "id": "3", "info": "3"}, {"set_id": "vip", "id": "1"},
+            {"set_id": "unknown", "id": "1"}, {"set_id": "vip", "id": "1"},
+        ],
+    }, "delivery-with-badges")
+    before = await (await client.get("/api/overlay/feed", headers=source)).json()
+    assert "badges" not in before["events"][0] and "badge_ids" not in before["events"][0]
+
+    def image(set_id, version, title):
+        return {"set_id": set_id, "versions": [
+            {"id": version, "title": title, "image_url_2x": f"https://static-cdn.jtvnw.net/{title}.png"},
+        ]}
+
+    panel.service.api = AsyncMock(side_effect=[
+        {"data": [image("subscriber", "3", "Global"), image("vip", "1", "VIP")]},
+        {"data": [image("subscriber", "3", "Subscriber")]},
+    ])
+    await panel.service.refresh_overlay_badges()
+    await panel.service.refresh_overlay_badges()
+    assert panel.service.api.await_count == 2
+    after = await (await client.get("/api/overlay/feed", headers=source, params={"revision": before["revision"]})).json()
+    assert after["settings"]["message_layout"] == "block"
+    assert [badge["title"] for badge in after["events"][0]["badges"]] == ["Subscriber", "VIP"]
+    assert "badge_ids" not in after["events"][0]
+
+    assert await setup_source(client, "chat", message_layout="block", show_badges=False) == source
+    edited = await (await client.get("/api/overlay/feed", headers=source)).json()
+    assert "badges" not in edited["events"][0]
+
+    legacy = {key: value for key, value in DEFAULTS["chat"].items() if key not in {"message_layout", "show_badges"}}
+    saved = await client.post("/api/twitch/overlays/chat", headers=CSRF, json={**legacy, "enabled": True})
+    config = (await saved.json())["widgets"]["chat"]["settings"]
+    assert config["message_layout"] == "block" and config["show_badges"] is False
+    invalid = await client.post("/api/twitch/overlays/chat", headers=CSRF, json={**config, "message_layout": "invalid"})
+    assert invalid.status == 400
+
+
+@pytest.mark.asyncio
 async def test_overlay_eventsub_shares_chat_subscription_and_respects_channel_grants(panel_client):
     panel, client = panel_client
     client.session.cookie_jar.update_cookies({SESSION: "100"})

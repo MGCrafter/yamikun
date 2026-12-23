@@ -16,7 +16,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from twitch_chat.commands import Engine
 from twitch_chat.overlays import (
-    ALERTS, ALERT_TYPES, CHAT_MESSAGE, OVERLAY_SCOPES, OverlayStore, event_condition,
+    ALERTS, ALERT_TYPES, CHAT_MESSAGE, OVERLAY_SCOPES, OverlayStore, badge_images, event_condition,
     event_types, subscription_channel,
 )
 from twitch_chat.store import Store
@@ -361,11 +361,51 @@ class Service:
                 if channel["enabled"]:
                     self.store.status(channel["user_id"], "error", "Das Botkonto muss erneut mit Twitch verbunden werden.")
 
+    async def refresh_overlay_badges(self):
+        channels = {
+            row["channel_id"] for row in self.overlays.enabled_widgets()
+            if row["widget"] == "chat" and self.overlays.settings("chat", row)["show_badges"]
+            and self.store.account(row["channel_id"])
+        }
+        cache = self.overlays.badges
+        for cid in cache.keys() - channels - {""}:
+            del cache[cid]
+        if not channels:
+            return
+
+        async def refresh(cid):
+            expires, previous = cache.get(cid, (0, {}))
+            if expires > time.monotonic():
+                return False
+            try:
+                if cid:
+                    data = await self.api("GET", "chat/badges", params={"broadcaster_id": cid})
+                else:
+                    data = await self.api("GET", "chat/badges/global")
+                images = badge_images(data)
+            except (TwitchError, aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+                logger.warning("Twitch-Chat: Abzeichen konnten nicht geladen werden (%s).",
+                               exc.diagnostic if isinstance(exc, TwitchError) else type(exc).__name__)
+                cache[cid] = (time.monotonic() + 60, previous)
+                return False
+            cache[cid] = (time.monotonic() + 3600, images)
+            return images != previous
+
+        changed = set(channels) if await refresh("") else set()
+        channel_ids = sorted(channels)
+        for start in range(0, len(channel_ids), 5):
+            batch = channel_ids[start:start + 5]
+            updated = await asyncio.gather(*(refresh(cid) for cid in batch))
+            changed.update(cid for cid, did_update in zip(batch, updated) if did_update)
+        if changed:
+            self.overlays.notify_badges(changed)
+
     async def maintain(self):
         while True:
             self.wakeup.clear()
             try:
                 await self.reconcile()
+                await self.refresh_overlay_badges()
             except (TwitchError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
                 logger.warning("Twitch-Chat: Abgleich fehlgeschlagen (%s).", exc.diagnostic if isinstance(exc, TwitchError) else type(exc).__name__)
             except Exception:

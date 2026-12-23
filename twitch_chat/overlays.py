@@ -58,6 +58,7 @@ DEFAULTS = {
     "chat": {
         **COMMON, "position": "bottom-left", "font_size": 18, "width": 440, "height": 550,
         "limit": 7, "duration": 45, "hide_bots": True, "hide_commands": True, "name_colors": False,
+        "message_layout": "compact", "show_badges": True,
     },
     "activity": {
         **COMMON, "position": "top-left", "font_size": 16, "width": 460, "height": 260,
@@ -152,6 +153,9 @@ def validate_test_audio(audio):
 
 def validate(widget, settings, previous=None):
     default = DEFAULTS[widget]
+    if widget == "chat" and isinstance(settings, dict):
+        previous = previous or default
+        settings = {**{key: previous[key] for key in ("message_layout", "show_badges")}, **settings}
     if widget == "alerts" and isinstance(settings, dict):
         previous = previous or default
         # An editor tab opened before the upgrade may omit these settings.
@@ -177,6 +181,7 @@ def validate(widget, settings, previous=None):
         "animation": {"none", "fade", "slide", "pop"},
         "position": {"top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right"},
         "sound": {"off", "chime", "sparkle"},
+        "message_layout": {"compact", "block"},
     }
     if any(settings[key] not in allowed for key, allowed in choices.items() if key in settings):
         raise ValueError("choice")
@@ -256,6 +261,31 @@ def reward_payload(event):
     return {"kind": "reward", "reward_id": reward_id, "reward": title[:45], "name": name[:64], "amount": cost}
 
 
+def badge_key(set_id, version):
+    if all(isinstance(value, str) and 0 < len(value) <= 128 and value.isprintable() for value in (set_id, version)):
+        return set_id, version
+    return None
+
+
+def badge_images(data):
+    if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+        raise ValueError("invalid_badges_response")
+    images = {}
+    for group in data["data"]:
+        if not isinstance(group, dict) or not isinstance(group.get("versions"), list):
+            continue
+        for version in group["versions"]:
+            if not isinstance(version, dict):
+                continue
+            key = badge_key(group.get("set_id"), version.get("id"))
+            url = version.get("image_url_2x") or version.get("image_url_1x")
+            if not key or not isinstance(url, str) or not url.startswith("https://") or len(url) > 1024:
+                continue
+            title = version.get("title")
+            images[key] = {"url": url, "title": title[:100] if isinstance(title, str) and title else key[0]}
+    return images
+
+
 def chat_payload(event, bot_id, prefix):
     text = event["message"]["text"]
     stripped = text.lstrip()
@@ -275,10 +305,19 @@ def chat_payload(event, bot_id, prefix):
             parts.append(part)
     color = event.get("color")
     name = event.get("chatter_user_name")
+    badges = event.get("badges")
+    badge_ids = []
+    if isinstance(badges, list):
+        for badge in badges[:16]:
+            if isinstance(badge, dict):
+                key = badge_key(badge.get("set_id"), badge.get("id"))
+                if key and key not in badge_ids:
+                    badge_ids.append(key)
     return {
         "name": (name if isinstance(name, str) and name else event["chatter_user_login"])[:64],
         "color": color if isinstance(color, str) and re.fullmatch(r"#[a-fA-F0-9]{6}", color) else None,
         "parts": parts or [{"text": text[:500]}],
+        "badge_ids": badge_ids,
         "bot": event["chatter_user_id"] == bot_id,
         "command": stripped.startswith(prefix),
     }
@@ -288,6 +327,7 @@ class OverlayStore:
     def __init__(self, conn):
         self.conn = conn
         self.waiters: dict[tuple[str, str], set[asyncio.Event]] = {}
+        self.badges: dict[str, tuple[float, dict]] = {}
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS twitch_overlay_widgets (
                 channel_id TEXT NOT NULL, widget TEXT NOT NULL, enabled INTEGER NOT NULL,
@@ -389,6 +429,14 @@ class OverlayStore:
         for waiter in self.waiters.get((cid, widget), ()):
             waiter.set()
 
+    def notify_badges(self, channels):
+        with self.conn:
+            self.conn.executemany("""
+                UPDATE twitch_overlay_widgets SET revision=revision+1 WHERE channel_id=? AND widget='chat' AND enabled=1
+                """, [(cid,) for cid in channels])
+        for cid in channels:
+            self.notify(cid, "chat")
+
     def append(self, cid, stream, kind, reference, actor, created, payload, widgets):
         # Keep each stream bounded individually, so a busy chat cannot evict alerts.
         cap = {"chat": 250, "activity": 120, "reward": 120, "test": 15}[stream]
@@ -488,7 +536,18 @@ class OverlayStore:
             if (cfg["hide_bots"] and bot) or (cfg["hide_commands"] and command):
                 continue
             messages.append(item)
-        return messages[-cfg["limit"]:]
+        messages = messages[-cfg["limit"]:]
+        channel_badges = self.badges.get(cid, (0, {}))[1]
+        global_badges = self.badges.get("", (0, {}))[1]
+        for item in messages:
+            badge_ids = item.pop("badge_ids", [])
+            if cfg["show_badges"]:
+                for badge_id in badge_ids:
+                    key = tuple(badge_id)
+                    badge = channel_badges.get(key) or global_badges.get(key)
+                    if badge:
+                        item.setdefault("badges", []).append(badge)
+        return messages
 
     def snapshot(self, row, after, now):
         cid, widget = row["channel_id"], row["widget"]

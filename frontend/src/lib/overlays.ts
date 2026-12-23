@@ -58,6 +58,8 @@ export type ChatSettings = Appearance & {
   hide_bots: boolean;
   hide_commands: boolean;
   name_colors: boolean;
+  message_layout: "compact" | "block";
+  show_badges: boolean;
 };
 export type ActivitySettings = Appearance & { limit: number; types: StandardKind[] };
 export type SettingsBySource = { alerts: AlertSettings; chat: ChatSettings; activity: ActivitySettings };
@@ -66,7 +68,11 @@ export type Settings = SettingsBySource[Source];
 export type AlertAudio = { mode: Exclude<SoundMode, "inherit">; clip: string; volume: number };
 type AlertInfo = { id: number; created: number; name: string; amount: number; test?: boolean; test_audio?: AlertAudio };
 export type Alert = AlertInfo & ({ kind: StandardKind } | { kind: "reward"; reward: string; reward_id: string });
-export type Chat = { id: number; created: number; name: string; color: string | null; parts: { text: string; emote?: string }[] };
+export type ChatBadge = { url: string; title: string };
+export type Chat = {
+  id: number; created: number; name: string; color: string | null;
+  parts: { text: string; emote?: string }[]; badges?: ChatBadge[];
+};
 export type Feed = {
   [S in Source]: {
     source: S;

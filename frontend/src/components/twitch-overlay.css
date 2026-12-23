@@ -76,14 +76,28 @@
 .ov-chat-message {
   flex-shrink: 0;
   align-self: flex-start;
+  min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
   padding: .43em .65em;
   border-inline-start: 2px solid var(--ov-accent);
   white-space: pre-wrap;
 }
-.ov-chat-message strong { color: var(--ov-accent); margin-inline-end: .15em; }
-.ov-emote { display: inline-block; height: 1.28em; width: auto; vertical-align: -.23em; }
+.ov-chat-author strong { color: var(--ov-accent); margin-inline-end: .15em; }
+.ov-chat[data-layout="block"] .ov-chat-message { align-self: stretch; }
+.ov-chat[data-layout="block"] .ov-chat-author,
+.ov-chat[data-layout="block"] .ov-chat-text { display: block; }
+.ov-chat[data-layout="block"] .ov-chat-author { margin-block-end: .23em; font-size: .88em; }
+.ov-chat-badge {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-inline-end: .27em;
+  vertical-align: -.13em;
+  object-fit: contain;
+}
+.ov-chat-badge[hidden] { display: none; }
+.ov-emote { display: inline-block; height: 1.28em; width: auto; max-width: 100%; vertical-align: -.23em; object-fit: contain; }
 .ov-activity { width: min(100%, 28em); max-height: 100%; overflow: hidden; }
 .ov-activity-row {
   display: grid;

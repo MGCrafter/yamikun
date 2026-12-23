@@ -55,13 +55,22 @@ export function AlertOverlay({ value, settings, previewDesign, animate = true, e
 export function ChatOverlay({ messages, settings }: { messages: Chat[]; settings: ChatSettings }) {
   return (
     <Frame settings={settings}>
-      <div className="ov-chat">
+      <div className="ov-chat" data-layout={settings.message_layout}>
         {messages.slice(-settings.limit).map(message => (
           <div key={message.id} className="ov-chat-message ov-fill ov-enter">
-            <strong style={settings.name_colors && message.color ? { color: message.color } : undefined}>{message.name}</strong>{" "}
-            {message.parts.map((part, index) => part.emote ?
-              <img key={index} className="ov-emote" src={`https://static-cdn.jtvnw.net/emoticons/v2/${part.emote}/static/dark/2.0`} referrerPolicy="no-referrer" alt={part.text} /> :
-              <span key={index}>{part.text}</span>)}
+            <span className="ov-chat-author">
+              {settings.show_badges && message.badges?.map((badge, index) => (
+                <img key={index} className="ov-chat-badge" src={badge.url} referrerPolicy="no-referrer" alt={badge.title}
+                  onError={event => { event.currentTarget.hidden = true; }} />
+              ))}
+              <strong style={settings.name_colors && message.color ? { color: message.color } : undefined}>{message.name}</strong>
+            </span>
+            {settings.message_layout !== "block" && " "}
+            <span className="ov-chat-text">
+              {message.parts.map((part, index) => part.emote ?
+                <img key={index} className="ov-emote" src={`https://static-cdn.jtvnw.net/emoticons/v2/${part.emote}/static/dark/2.0`} referrerPolicy="no-referrer" alt={part.text} /> :
+                <span key={index}>{part.text}</span>)}
+            </span>
           </div>
         ))}
       </div>
