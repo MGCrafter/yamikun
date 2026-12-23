@@ -23,7 +23,11 @@ ALIASES = {"balance": "coins", "cf": "coinflip", "bj": "blackjack", "top": "lead
            "titel": "title", "spiel": "game", "category": "game", "kategorie": "game"}
 STREAM_COMMANDS = {"title", "game"}
 GAMES = {"coinflip", "slots", "roulette", "blackjack", "blackjackduel"}
-LINK_RE = re.compile(r"(?:https?://|www\.|\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.(?:[a-z]{2,24})(?:[/\s:]|$))", re.I)
+# Without a protocol, only common endings count: "gut.aber" is a missing space, not a link.
+# Endings that are also ordinary words (gg, me, so, live, …) need a path such as discord.gg/abc.
+BARE_TLDS = ("com|net|org|info|biz|de|at|ch|li|lu|eu|uk|nl|fr|pl|cz|dk|ru|ua|tv|io|co|cc|to|ly|app|dev|xyz|"
+             "shop|store|online|site|website|club|click|casino|pw|tk|ws|cn|jp|br")
+LINK_RE = re.compile(rf"https?://|www\.|\b[^\W_](?:[\w-]*[^\W_])?\.(?:(?:{BARE_TLDS})(?![\w-])|[a-z]{{2,24}}/[^\s/])", re.I)
 LOGIN_RE = re.compile(r"[a-zA-Z0-9_]{1,25}\Z")
 
 COMMANDS = [
@@ -189,7 +193,7 @@ class Engine:
                                                 reply += " | Eigene: " + ", ".join(names)
                                 except CommandError as exc:
                                     self.db.execute("ROLLBACK TO command")
-                                    reply = str(exc).replace("!", cfg["prefix"])
+                                    reply = str(exc)
                                 finally:
                                     self.db.execute("RELEASE command")
                                 if reply or stream_update:
