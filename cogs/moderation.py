@@ -366,11 +366,10 @@ class ModerationCog(commands.Cog):
             failed = ", Ban fehlgeschlagen" if config["honeypot_ban"] and not banned else ""
             summary = f"Honeypot: Nachricht von {author} {deleted}{failed}."
         logger.info(summary)
-        await self._log_automod(message, category, action, "honeypot", summary, summary)
+        await self._log_automod(message, category, action, "honeypot", summary)
 
     async def _log_automod(
         self, message: discord.Message, category: str, event_type: str, reason_text: str, summary: str,
-        description: str,
     ) -> None:
         """Schreibt den Eintrag und meldet ihn im Audit-Channel, wenn die Kategorie an ist."""
         guild = message.guild
@@ -389,14 +388,14 @@ class ModerationCog(commands.Cog):
             channel_id=getattr(message.channel, "id", None),
             detail=detail,
         )
-        await self._send_automod_log(message, reason_text, detail, description)
+        await self._send_automod_log(message, reason_text, detail, None if event_type == "automod_delete" else summary)
 
     async def _send_automod_log(
         self,
         message: discord.Message,
         reason_text: str,
         detail: str,
-        description: str,
+        summary: str | None = None,
     ) -> None:
         guild = message.guild
         if guild is None:
@@ -410,7 +409,7 @@ class ModerationCog(commands.Cog):
             return
         embed = discord.Embed(
             title="🛡️ AutoMod-Flag",
-            description=description,
+            description=summary or f"Nachricht von {message.author.mention} gelöscht.",
             color=0xF97316,
         )
         channel_mention = getattr(message.channel, "mention", f"#{getattr(message.channel, 'id', '?')}")
@@ -430,10 +429,7 @@ class ModerationCog(commands.Cog):
         reason_text = ", ".join(reasons)
         summary = f"AutoMod: Nachricht von {message.author} gelöscht ({reason_text})."
         logger.info(summary)
-        await self._log_automod(
-            message, "messages", "automod_delete", reason_text, summary,
-            f"Nachricht von {message.author.mention} gelöscht.",
-        )
+        await self._log_automod(message, "messages", "automod_delete", reason_text, summary)
 
     @app_commands.command(
         name="purge",

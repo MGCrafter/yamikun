@@ -107,6 +107,7 @@ class FakeRole:
         self.managed = managed
         self.mentionable = True
         self.permissions = discord.Permissions.none()
+        self.guild = SimpleNamespace(default_role=self)  # Rechte, die alle haben, zählen beim Vergeben nicht
 
     def is_default(self):
         return self._default
