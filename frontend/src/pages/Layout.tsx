@@ -4,7 +4,7 @@ import { Icon } from "../components/Icon";
 import { Avatar } from "../components/ui/Avatar";
 import { ThemeToggle } from "../components/ui/ThemeToggle";
 import { useAuth } from "../lib/auth";
-import { Spinner } from "../components/common";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 
 // Gruppierte Navigation — Keys/Routen unverändert, nur visuell gebündelt.
 const NAV_GROUPS: { title: string; items: { key: string; label: string; icon: string }[] }[] = [
@@ -48,14 +48,12 @@ const NAV_GROUPS: { title: string; items: { key: string; label: string; icon: st
 ];
 
 export default function Layout() {
-  const { me, loading } = useAuth();
+  const { me } = useAuth();
   const { gid } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
 
-  if (loading) return <Spinner />;
-  if (!me?.authenticated) return <Navigate to="/" replace />;
-  const guilds = me.guilds ?? [];
+  const guilds = me?.guilds ?? [];
   if (!guilds.some((g) => g.id === gid)) return <Navigate to="/app" replace />;
 
   const section = location.pathname.split("/")[3] || "overview";
@@ -78,11 +76,11 @@ export default function Layout() {
         <Link
           to={`/u/${gid}`}
           title="Mein Profil ansehen"
-          className="group hidden items-center gap-3 rounded-md border border-border bg-surface-2 p-3 transition-colors hover:border-border-strong md:mb-5 md:flex"
+          className="group flex items-center gap-3 rounded-full border-border bg-surface-2 transition-colors hover:border-border-strong md:mb-5 md:rounded-md md:border md:p-3"
         >
-          <Avatar src={me.avatar} name={me.username} size={40} online />
-          <div className="min-w-0">
-            <div className="truncate text-[14.5px] font-bold leading-tight">{me.username}</div>
+          <Avatar src={me?.avatar} name={me?.username} size={40} online />
+          <div className="hidden min-w-0 md:block">
+            <div className="truncate text-[14.5px] font-bold leading-tight">{me?.username}</div>
             <div className="flex items-center gap-1 text-[12px] font-medium text-muted group-hover:text-accent">
               Mein Profil <Icon name="arrow" size={12} />
             </div>
@@ -94,7 +92,8 @@ export default function Layout() {
           <select
             value={gid}
             onChange={(e) => navigate(`/g/${e.target.value}/${section}`)}
-            className="field mb-0 hidden cursor-pointer font-semibold md:mb-4 md:block"
+            aria-label="Server wechseln"
+            className="field order-1 mb-0 cursor-pointer font-semibold md:order-none md:mb-4"
           >
             {guilds.map((g) => (
               <option key={g.id} value={g.id}>
@@ -169,7 +168,9 @@ export default function Layout() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.3 }}
         >
-          <Outlet />
+          <ErrorBoundary>
+            <Outlet />
+          </ErrorBoundary>
         </motion.div>
       </main>
     </div>

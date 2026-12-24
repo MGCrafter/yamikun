@@ -93,7 +93,10 @@ export function setCsrf(token: string) {
   csrfToken = token;
 }
 
-async function handle(res: Response) {
+async function send(path: string, init: RequestInit) {
+  const res = await fetch(path, { credentials: "include", ...init }).catch(() => {
+    throw new ApiError(0, "network");
+  });
   if (!res.ok) {
     let code = `http_${res.status}`;
     try {
@@ -109,32 +112,27 @@ async function handle(res: Response) {
 
 export const api = {
   async get(path: string) {
-    const res = await fetch(path, { credentials: "include" });
-    return handle(res);
+    return send(path, {});
   },
   async post(path: string, body?: unknown) {
-    const res = await fetch(path, {
+    return send(path, {
       method: "POST",
-      credentials: "include",
       headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
       body: JSON.stringify(body ?? {}),
     });
-    return handle(res);
   },
   // Multipart-Upload (Datei). CSRF geht als Header mit.
   async upload(path: string, form: FormData) {
-    const res = await fetch(path, {
+    return send(path, {
       method: "POST",
-      credentials: "include",
       headers: { "X-CSRF-Token": csrfToken },
       body: form,
     });
-    return handle(res);
   },
 };
 
 export const UPLOAD_ERRORS: Record<string, string> = {
-  size: "Datei zu groß — maximal 70 MB erlaubt.",
+  size: "Datei zu groß — maximal 70 MB, 50 Megapixel und 1500 Einzelbilder.",
   type: "Dateityp nicht unterstützt — erlaubt sind PNG, JPG, GIF und WebP.",
   fields: "Bitte alle Felder ausfüllen.",
   noimg: "Bitte ein Bild auswählen.",
@@ -151,7 +149,7 @@ export const UPLOAD_ERRORS: Record<string, string> = {
   not_enough_shards: "Du hast nicht genügend Arkansplitter für diesen Booster.",
   global_owner_only: "Nur globale Owner dürfen Guthaben und Inventare ändern.",
   forbidden: "Kein Zugriff.",
-  cooldown: "Bitte warte ein paar Minuten, bevor du das nächste Spiel anfragst.",
+  cooldown: "Bitte warte ein paar Minuten, bevor du die nächste Anfrage sendest.",
   no_owners: "Für diesen Server sind keine WebOwner hinterlegt.",
   no_delivery: "Kein WebOwner konnte erreicht werden (DMs evtl. gesperrt).",
   already_editor: "Du kannst Spiele direkt anlegen — eine Anfrage ist nicht nötig.",
@@ -164,7 +162,7 @@ export const UPLOAD_ERRORS: Record<string, string> = {
   avatar_unsupported: "Server-Avatar wird von Discord für Bots hier nicht unterstützt.",
   send_failed: "Nachricht konnte nicht gesendet werden.",
   empty: "Bitte gib einen Text (oder Titel) ein.",
-  not_found: "Diese Nachricht wurde nicht gefunden.",
+  not_found: "Dieser Eintrag existiert nicht mehr.",
   msg_gone: "Die Nachricht gibt es auf Discord nicht mehr.",
   // Validierung / Härtung
   too_long: "Text ist zu lang — bitte kürzen (Discord-Limit überschritten).",
@@ -187,9 +185,27 @@ export const UPLOAD_ERRORS: Record<string, string> = {
   bot_starting: "Yami verbindet sich gerade mit Discord. Versuche es gleich noch einmal.",
   required_role_unknown: "Die gewählte Voraussetzungs-Rolle existiert nicht (mehr).",
   unauthorized: "Nicht angemeldet — bitte neu einloggen.",
+  bad_request: "Die Anfrage war ungültig. Lade die Seite neu und versuche es noch einmal.",
+  bad_id: "Ungültige ID.",
+  card_exists: "Diese Karte gibt es schon. Ein neues Bild setzt du bei der vorhandenen Karte über „Bild ersetzen“.",
+  unknown_game: "Dieses Spiel ist nicht eingetragen.",
+  same_alias: "Der Alias ist derselbe Name wie das Spiel.",
+  guild_not_found: "Server nicht erreichbar — läuft der Bot?",
+  invalid_voice_category: "Diese Voice-Kategorie gibt es auf dem Server nicht (mehr).",
+  invalid_voice_lobby: "Diesen Voice-Channel gibt es auf dem Server nicht (mehr).",
+  voice_cog_unavailable: "Das Voice-Modul ist nicht geladen.",
+  bot_missing_voice_permissions: "Dem Bot fehlen die Rechte „Kanäle verwalten“ oder „Mitglieder verschieben“.",
+  discord_voice_setup_failed: "Discord hat die Einrichtung abgelehnt. Versuche es gleich noch einmal.",
+  discord_voice_disable_failed: "Discord konnte die Lobby nicht löschen. Versuche es gleich noch einmal.",
+  network: "Keine Verbindung zum Server. Prüfe dein Internet und versuche es noch einmal.",
 };
 
 export function errText(e: unknown): string {
-  if (e instanceof ApiError) return UPLOAD_ERRORS[e.code] ?? `Fehler (${e.code}).`;
+  if (e instanceof ApiError) {
+    if (UPLOAD_ERRORS[e.code]) return UPLOAD_ERRORS[e.code];
+    if (e.status === 429) return "Zu viele Anfragen. Warte einen Moment und versuche es noch einmal.";
+    if (e.status >= 500) return "Der Server hat gerade ein Problem. Versuche es gleich noch einmal.";
+    return `Fehler (${e.code}).`;
+  }
   return "Unerwarteter Fehler.";
 }

@@ -6,7 +6,8 @@ import { api, errText, type EconomyData } from "../lib/api";
 import { useToast } from "../components/ui/Toast";
 import { Avatar } from "../components/ui/Avatar";
 import { fmtNum } from "../lib/utils";
-import { PageHeader, Panel, InfoBanner, Spinner } from "../components/common";
+import { PageHeader, Panel, InfoBanner } from "../components/common";
+import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
 import { useValidation } from "../lib/useValidation";
 import { required, intRange } from "../lib/validators";
@@ -18,8 +19,10 @@ export default function Economy() {
   const { me } = useAuth();
   const { push } = useToast();
   const [scope, setScope] = useState<"guild" | "all">("guild");
-  const { data, loading, reload } = useApiData<EconomyData>(`/api/g/${gid}/economy?scope=${scope}`);
-  const [userId, setUserId] = useState("");
+  const { data, error, reload } = useApiData<EconomyData>(`/api/g/${gid}/economy?scope=${scope}`);
+  const [picked, setPicked] = useState("");
+  // Nur wer in der aktuellen Liste steht, ist sichtbar ausgewählt.
+  const userId = data?.users.some((u) => u.id === picked) ? picked : "";
   const [amount, setAmount] = useState("");
   const [busy, setBusy] = useState(false);
   const v = useValidation(
@@ -33,7 +36,7 @@ export default function Economy() {
     },
   );
 
-  if (loading || !data) return <Spinner />;
+  if (!data) return <LoadState error={error} onRetry={reload} />;
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -74,7 +77,7 @@ export default function Economy() {
             <select
               className="field"
               value={userId}
-              onChange={(e) => setUserId(e.target.value)}
+              onChange={(e) => setPicked(e.target.value)}
               onBlur={v.blur("user_id")}
             >
               <option value="">— Nutzer wählen —</option>

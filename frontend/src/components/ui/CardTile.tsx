@@ -84,7 +84,7 @@ export function CardTile({
               <>
                 <button
                   type="button"
-                  title="Bild austauschen"
+                  title="Bild ersetzen"
                   onClick={() => fileRef.current?.click()}
                   className="grid h-7 w-7 place-items-center rounded-lg border border-border-strong bg-bg/70 text-muted backdrop-blur hover:border-accent hover:text-accent"
                 >

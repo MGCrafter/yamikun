@@ -3,7 +3,8 @@ import { useParams } from "react-router-dom";
 import { useApiData } from "../lib/useApiData";
 import { api, errText } from "../lib/api";
 import { useToast } from "../components/ui/Toast";
-import { PageHeader, Panel, EmptyState, Spinner } from "../components/common";
+import { PageHeader, Panel, EmptyState } from "../components/common";
+import { LoadState } from "../components/LoadState";
 
 type Entry = {
   id: number;
@@ -46,14 +47,15 @@ export default function Audit() {
   const { push } = useToast();
   const [filter, setFilter] = useState("");
   const q = filter ? `?category=${filter}` : "";
-  const { data, loading, reload } = useApiData<AuditData>(`/api/g/${gid}/audit${q}`);
+  const { data, error, reload, patch } = useApiData<AuditData>(`/api/g/${gid}/audit${q}`);
 
-  if (loading || !data) return <Spinner />;
+  if (!data) return <LoadState error={error} onRetry={reload} />;
 
   async function toggle(s: Setting) {
     try {
       await api.post(`/api/g/${gid}/audit/settings`, { category: s.key, enabled: !s.enabled });
-      reload();
+      patch({ settings: data?.settings.map((x) => (x.key === s.key ? { ...x, enabled: !s.enabled } : x)) });
+      void reload();
     } catch (err) {
       push("err", errText(err));
     }
@@ -63,7 +65,8 @@ export default function Audit() {
     try {
       await api.post(`/api/g/${gid}/audit/channel`, { channel_id: channelId });
       push("ok", "Audit-Channel gespeichert.");
-      reload();
+      patch({ channel_id: channelId || null });
+      void reload();
     } catch (err) {
       push("err", errText(err));
     }

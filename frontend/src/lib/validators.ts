@@ -53,11 +53,24 @@ export const intRange =
   (min: number, max: number, msg?: string): Validator =>
   (v) => {
     if (isBlank(v)) return null;
-    const n = Number(v);
+    // Nur Ziffern: "1e3" oder "5.0" lehnt der Server ab.
+    const n = /^-?\d+$/.test(String(v).trim()) ? Number(v) : NaN;
     if (!Number.isInteger(n)) return msg ?? "Bitte eine ganze Zahl angeben.";
     if (n < min || n > max)
       return msg ?? `Wert muss zwischen ${min} und ${max} liegen.`;
     return null;
+  };
+
+const UNICODE_EMOJI =
+  /^(?:\p{RI}\p{RI}|[0-9#*]\uFE0F?\u20E3|\p{ExtPict}(?:\uFE0F|\p{EMod})?(?:\u200D\p{ExtPict}(?:\uFE0F|\p{EMod})?)*[\u{E0020}-\u{E007F}]*)$/u;
+const CUSTOM_EMOJI = /^(?:<a?:)?\w{2,32}:\d{15,21}>?$/;
+
+/** Genau ein Emoji: Unicode oder Server-Emoji als <:name:id>. Leer ignoriert. */
+export const emoji =
+  (msg = "Bitte ein einzelnes Emoji angeben, z. B. 🎫 oder <:name:123456789012345678>."): Validator =>
+  (v) => {
+    const s = String(v ?? "").trim();
+    return !s || UNICODE_EMOJI.test(s) || CUSTOM_EMOJI.test(s) ? null : msg;
   };
 
 /** Führt alle Validatoren der Reihe nach aus; erster Fehler gewinnt. */
