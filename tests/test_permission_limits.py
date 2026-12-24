@@ -17,13 +17,16 @@ import cogs.public_fetch as public_fetch
 from cogs.announcer import AnnouncerCog
 from cogs.autoroles import AutoRolesCog
 from cogs.gamecards import GameCardsCog, reward_limits
+from cogs.leveling import LevelingCog
 from cogs.moderation import ModerationCog
+from cogs.oaken import ConfigStore, OakenCog
 from cogs.permissions import is_privileged_role, role_grant_error
 from cogs.public_fetch import fetch_public, public_session
 from cogs.reactionroles import ReactionRolesCog
+from cogs.tickets import TicketCog
 from cogs.voicemaster import OWNER_ACCESS, VoiceMasterCog
 from db import Database
-from discord_stubs import BOT_ID, GUILD_ID, Interaction, channel, make_guild, member, role
+from discord_stubs import BOT_ID, GUILD_ID, Interaction, channel, make_guild, make_thread, member, role
 from test_access_control import Bot, Guild, Member, Role, panel, post  # noqa: F401
 from test_webpanel_announce import OLD, announce
 
@@ -98,6 +101,132 @@ def test_a_permission_in_one_channel_does_not_unlock_server_wide_commands(group,
         with pytest.raises(app_commands.MissingPermissions):
             [check(interaction(3)) for check in command.checks]
         assert all(check(interaction(uid)) for uid in (1, 2) for check in command.checks), command.name
+
+
+# --- Commands, die festlegen, wo und was der Bot schreibt ---------------------------
+
+OWNER, MANAGER, CHANNEL_ONLY, OPEN, READ_ONLY_CHANNEL = 1, 2, 3, 50, 60
+POSTING_COMMANDS = {
+    "level setchannel": (LevelingCog.level_setchannel, lambda target: {"channel": target}),
+    "level message": (LevelingCog.level_message, lambda target: {"text": "Mein Text"}),
+    "level ping": (LevelingCog.level_ping, lambda target: {"aktiv": True}),
+    "gamereward setchannel": (GameCardsCog.setchannel, lambda target: {"channel": target}),
+    "ticket panel": (TicketCog.ticket_panel, lambda target: {"channel": target}),
+    "ticket panel hier": (TicketCog.ticket_panel, lambda target: {}),
+    "ticket setlog": (TicketCog.ticket_setlog, lambda target: {"channel": target}),
+    "ticket category add": (TicketCog.category_add, lambda target: {"label": "Mein Thema"}),
+    "oaken on": (OakenCog.oaken_on, lambda target: {}),
+    "oaken newgame": (OakenCog.oaken_newgame, lambda target: {}),
+}
+
+
+@pytest.fixture
+def commands(db, tmp_path, monkeypatch):
+    """Server mit einem offenen Channel und einem, in dem nur Admins schreiben dürfen."""
+    managing = discord.Permissions(manage_channels=True, manage_guild=True)
+    guild = make_guild(
+        [role(HELPER, 5, managing), role(TEAM, 3), role(ADMIN, 9, discord.Permissions(administrator=True))],
+        [member(OWNER), member(MANAGER, HELPER), member(CHANNEL_ONLY), member(4, ADMIN), member(BOT_ID, ADMIN)],
+        [channel(OPEN, overwrites=[(CHANNEL_ONLY, 1, {"manage_channels": True}, {})]),
+         channel(READ_ONLY_CHANNEL, overwrites=[(GUILD_ID, 0, {}, {"send_messages": True})])], owner_id=OWNER)
+    guild._state.http.get_message.side_effect = discord.NotFound(SimpleNamespace(status=404, reason=""), "weg")
+    sent = AsyncMock(return_value=SimpleNamespace(id=900))
+    monkeypatch.setattr(discord.TextChannel, "send", sent)
+    oaken = ConfigStore(str(tmp_path / "config.json"))
+
+    def cog_for(command):
+        cog = object.__new__({"level": LevelingCog, "gamereward": GameCardsCog, "oaken": OakenCog}.get(
+            command.root_parent.name, TicketCog))
+        cog.bot, cog.db = SimpleNamespace(db=db), db
+        if isinstance(cog, OakenCog):
+            cog.config = oaken
+        return cog
+
+    async def run(uid, command, where=OPEN, **options):
+        place = guild.get_channel_or_thread(where)
+        interaction = Interaction(guild.get_member(uid), guild, place)
+        try:
+            [check(interaction) for check in command.checks]
+        except app_commands.MissingPermissions:
+            return "⛔"
+        await command.callback(cog_for(command), interaction, **options)
+        return interaction.text
+
+    def state():
+        return [*db.conn.iterdump(), str(oaken.data), sent.await_count]
+
+    return SimpleNamespace(guild=guild, run=run, state=state, sent=sent, db=db)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", POSTING_COMMANDS)
+async def test_commands_only_make_the_bot_write_where_the_member_may_write(commands, name):
+    command, options = POSTING_COMMANDS[name]
+    if name != "level setchannel":
+        commands.db.set_levelup_config(GUILD_ID, READ_ONLY_CHANNEL, None, False)
+    commands.db.set_ticket_panel(GUILD_ID, READ_ONLY_CHANNEL, 777)
+    before = commands.state()
+    options = options(commands.guild.get_channel(READ_ONLY_CHANNEL))
+    assert (await commands.run(MANAGER, command, READ_ONLY_CHANNEL, **options)).startswith("⛔")
+    assert commands.state() == before
+    for uid in (OWNER, 4):  # Besitzer und Admins merken keinen Unterschied
+        assert not (await commands.run(uid, command, READ_ONLY_CHANNEL, **options)).startswith("⛔")
+    assert commands.state() != before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", POSTING_COMMANDS)
+async def test_commands_need_the_permission_on_the_whole_server(commands, name):
+    command, options = POSTING_COMMANDS[name]
+    options = options(commands.guild.get_channel(OPEN))
+    commands.db.set_levelup_ping(GUILD_ID, False)
+    before = commands.state()
+    assert (await commands.run(CHANNEL_ONLY, command, **options)).startswith("⛔")
+    assert commands.state() == before
+    assert not (await commands.run(MANAGER, command, **options)).startswith("⛔")
+    assert commands.state() != before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command,options", [
+    (LevelingCog.level_message, {"text": ""}), (LevelingCog.level_ping, {"aktiv": False}),
+    (GameCardsCog.setchannel, {}), (TicketCog.ticket_setlog, {}), (TicketCog.category_remove, {"category_id": 1}),
+    (TicketCog.ticket_disable, {}), (OakenCog.oaken_off, {}), (OakenCog.oaken_endgame, {}),
+])
+async def test_switching_off_works_without_write_access(commands, command, options):
+    db = commands.db
+    db.set_levelup_config(GUILD_ID, READ_ONLY_CHANNEL, "Text", True)
+    db.set_card_channel(GUILD_ID, READ_ONLY_CHANNEL)
+    db.set_ticket_config(GUILD_ID, enabled=True, log_channel_id=READ_ONLY_CHANNEL)
+    db.set_ticket_panel(GUILD_ID, READ_ONLY_CHANNEL, 777)
+    db.add_ticket_category(GUILD_ID, "Alt", None, None)
+    await commands.run(OWNER, OakenCog.oaken_newgame, READ_ONLY_CHANNEL)
+    before = commands.state()
+    assert not (await commands.run(MANAGER, command, READ_ONLY_CHANNEL, **options)).startswith("⛔")
+    assert commands.state() != before
+
+
+@pytest.mark.asyncio
+async def test_threads_have_their_own_write_permission(commands):
+    thread = make_thread(commands.guild, 70, OPEN, private=False)
+    assert (await commands.run(MANAGER, OakenCog.oaken_newgame, thread.id)).startswith("⛔")
+    commands.guild.default_role._permissions |= discord.Permissions(send_messages_in_threads=True).value
+    assert not (await commands.run(MANAGER, OakenCog.oaken_newgame, thread.id)).startswith("⛔")
+
+
+@pytest.mark.asyncio
+async def test_the_support_role_must_be_one_the_member_may_ping(commands):
+    team = commands.guild.get_role(TEAM)
+    stored = lambda: commands.db.get_ticket_config(GUILD_ID)["support_role_id"]
+    assert (await commands.run(MANAGER, TicketCog.ticket_setrole, role=team)).startswith("⛔") and stored() is None
+    team.mentionable = True
+    assert not (await commands.run(MANAGER, TicketCog.ticket_setrole, role=team)).startswith("⛔") and stored() == TEAM
+    team.mentionable = False
+    commands.db.set_ticket_config(GUILD_ID, support_role_id=None)
+    for uid in (OWNER, 4):
+        await commands.run(uid, TicketCog.ticket_setrole, role=team)
+        assert stored() == TEAM
+        commands.db.set_ticket_config(GUILD_ID, support_role_id=None)
 
 
 # --- Honeypot -----------------------------------------------------------------

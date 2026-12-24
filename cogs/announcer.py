@@ -21,7 +21,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from cogs.permissions import guild_permissions_required
+from cogs.permissions import guild_permissions_required, require_writable
 from cogs.public_fetch import fetch_public, public_session
 from cogs.replies import MESSAGE_LIMIT, mentions_for, send_lines
 
@@ -126,12 +126,6 @@ def read_feed(content: bytes) -> tuple[list[dict], Optional[bool]]:
     if oldest_first:
         entries.reverse()
     return list({entry["id"]: entry for entry in entries}.values()), oldest_first
-
-
-def may_write(member: discord.Member, channel: discord.abc.GuildChannel) -> bool:
-    """True, wenn das Mitglied den Channel selbst sieht und dort schreiben darf."""
-    permissions = channel.permissions_for(member)
-    return permissions.view_channel and permissions.send_messages
 
 
 class AnnouncerCog(commands.Cog):
@@ -324,20 +318,13 @@ class AnnouncerCog(commands.Cog):
         default_permissions=discord.Permissions(manage_channels=True),
     )
 
-    async def _refuse(self, interaction: discord.Interaction, channel: discord.abc.GuildChannel) -> None:
-        await interaction.response.send_message(
-            f"⛔ In {channel.mention} darfst du selbst nicht schreiben, deshalb schreibe ich dort auch nicht für dich.",
-            ephemeral=True,
-        )
-
     @announce.command(name="channel", description="Setzt den Announce-Channel.")
     @app_commands.describe(channel="Channel, in den neue Beiträge gepostet werden")
     @guild_permissions_required(manage_channels=True)
     async def announce_channel(
         self, interaction: discord.Interaction, channel: discord.TextChannel
     ) -> None:
-        if not may_write(interaction.user, channel):  # type: ignore[arg-type]
-            await self._refuse(interaction, channel)
+        if not await require_writable(interaction, channel):
             return
         self.db.set_announce_channel(interaction.guild_id, channel.id)
         await interaction.response.send_message(
@@ -355,8 +342,7 @@ class AnnouncerCog(commands.Cog):
     ) -> None:
         # Wer eine Quelle einträgt, bestimmt damit, was der Bot im Announce-Channel schreibt.
         channel = self._announce_channel(interaction.guild_id)
-        if channel is not None and not may_write(interaction.user, channel):  # type: ignore[arg-type]
-            await self._refuse(interaction, channel)
+        if channel is not None and not await require_writable(interaction, channel):  # type: ignore[arg-type]
             return
         await interaction.response.defer(ephemeral=True)
         try:
@@ -433,8 +419,7 @@ class AnnouncerCog(commands.Cog):
             )
             return
         # Der Channel kann von jemand anderem gesetzt oder erst später gesperrt worden sein.
-        if not may_write(interaction.user, channel):  # type: ignore[arg-type]
-            await self._refuse(interaction, channel)
+        if not await require_writable(interaction, channel):  # type: ignore[arg-type]
             return
         message = f"📢 {text}\n{link}" if text else f"📢 {link}"
         try:

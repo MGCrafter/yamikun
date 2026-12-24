@@ -38,6 +38,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from cogs.permissions import require_writable
 from cogs.replies import EMBED_TEXT_LIMIT, fit_lines, send_lines
 from cogs.unicode_emoji import normalize_unicode_emoji
 from webpanel import constants
@@ -847,6 +848,8 @@ class TicketCog(commands.Cog):
                 "⚠️ Bitte einen normalen Text-Channel wählen.", ephemeral=True
             )
             return
+        if not await require_writable(interaction, target):
+            return
         await interaction.response.defer(ephemeral=True)
         try:
             await self.post_panel(interaction.guild, target)  # type: ignore[arg-type]
@@ -891,6 +894,13 @@ class TicketCog(commands.Cog):
     async def ticket_setrole(self, interaction: discord.Interaction, role: discord.Role) -> None:
         if not await self._require_manage(interaction):
             return
+        if not (role.mentionable or interaction.user.guild_permissions.mention_everyone):  # type: ignore[union-attr]
+            await interaction.response.send_message(
+                f"⛔ Neue Tickets pingen diese Rolle, und {role.mention} darfst du selbst nicht erwähnen. "
+                "Nimm eine Rolle, die alle erwähnen dürfen, oder frag jemanden mit dem Recht **Alle Rollen erwähnen**.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
         self.db.set_ticket_config(interaction.guild_id, support_role_id=role.id)
         await interaction.response.send_message(
             f"✅ Support-Rolle auf {role.mention} gesetzt.", ephemeral=True,
@@ -903,6 +913,8 @@ class TicketCog(commands.Cog):
         self, interaction: discord.Interaction, channel: discord.TextChannel | None = None
     ) -> None:
         if not await self._require_manage(interaction):
+            return
+        if channel and not await require_writable(interaction, channel):
             return
         self.db.set_ticket_config(
             interaction.guild_id, log_channel_id=channel.id if channel else None
@@ -1009,6 +1021,11 @@ class TicketCog(commands.Cog):
                 "⚠️ Das ist kein gültiges Emoji. Wähle eins aus der Emoji-Auswahl oder lass das Feld leer.",
                 ephemeral=True,
             )
+            return
+        # Das Thema erscheint sofort im Panel.
+        cfg = self.db.get_ticket_config(interaction.guild_id)
+        panel = interaction.guild.get_channel(cfg["panel_channel_id"] or 0) if cfg["panel_message_id"] else None  # type: ignore[union-attr]
+        if panel is not None and not await require_writable(interaction, panel):
             return
         # Vor dem Speichern antworten: Dauert das Aktualisieren des Panels zu lange, sähe es
         # sonst nach einem Fehler aus, und das Thema würde noch mal angelegt.

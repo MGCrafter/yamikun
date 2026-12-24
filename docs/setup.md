@@ -144,6 +144,8 @@ Der Bot tut nichts, was der Admin selbst nicht dürfte. Im Panel brauchst du des
 - Schreibrechte im Ziel-Channel für alles, was der Bot dort von sich aus schreibt: Ankündigungen (auch zum Löschen), Ticket-Panel, Willkommen, Boost, Level-Up, Twitch Live, Booster-Meldungen, Audit- und Ticket-Log. Geprüft wird nur, was du änderst; Abschalten geht immer
 - das Recht, eine Rolle selbst zu erwähnen, wenn der Bot sie für dich pingen soll (Ankündigungen, Twitch Live, Support-Rolle)
 
+Für Slash-Commands, die festlegen, wo oder was der Bot schreibt, gilt dasselbe. Das Recht für den Command selbst („Kanäle verwalten“ oder „Server verwalten“) zählt nur, wenn du es auf dem ganzen Server hast, nicht nur in einem Channel.
+
 Booster gelten auf allen Servern. Kürzere Intervalle als 30 Minuten oder mehr als 12 Booster pro Tag wirken deshalb nur auf Servern, deren Besitzer in `WEB_OWNER_IDS` steht.
 
 ## Ticket-Anhänge

@@ -51,7 +51,7 @@ from cogs.achievements import friend_achievement_payload, user_achievement_paylo
 from cogs.audit import CATEGORIES as AUDIT_CATEGORIES
 from cogs.fusion import fuse_game, fuse_yami, fusable_counts, FUSABLE
 from cogs.moderation import arms_banning_honeypot
-from cogs.permissions import global_owner_ids, role_grant_error
+from cogs.permissions import global_owner_ids, may_write, role_grant_error
 from cogs.reactionroles import bind_error, message_channel
 
 from webpanel.bodies import FORM, BodyRejected, accepts_file, close_files, read_body
@@ -543,14 +543,10 @@ class WebPanelCog(commands.Cog):
         self, sess: dict, guild: discord.Guild, channel: discord.abc.GuildChannel
     ) -> discord.Permissions:
         """Rechte des Admins im Zielchannel; wirft, wenn er dort selbst nicht schreiben darf."""
-        permissions = channel.permissions_for(await self._acting_member(sess, guild))
-        may_send = (
-            permissions.send_messages_in_threads if isinstance(channel, discord.Thread)
-            else permissions.send_messages
-        )
-        if not (permissions.view_channel and may_send):
+        member = await self._acting_member(sess, guild)
+        if not may_write(member, channel):
             raise self._err(web.HTTPForbidden, "channel_forbidden")
-        return permissions
+        return channel.permissions_for(member)
 
     async def _check_posting(self, sess: dict, gid: int, before: dict, after: dict) -> discord.Permissions | None:
         """Prüft Einstellungen, mit denen der Bot später von selbst in einen Channel schreibt.

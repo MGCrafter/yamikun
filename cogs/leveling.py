@@ -17,7 +17,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from cogs.permissions import require_global_owner
+from cogs.permissions import guild_permissions_required, require_global_owner, require_writable
 
 logger = logging.getLogger("oaken-tower-bot")
 
@@ -276,11 +276,19 @@ class LevelingCog(commands.Cog):
         default_permissions=discord.Permissions(manage_channels=True),
     )
 
+    async def _may_change_text(self, interaction: discord.Interaction) -> bool:
+        """Was hier eingestellt wird, erscheint beim nächsten Aufstieg im Level-Up-Channel."""
+        channel = interaction.guild.get_channel(self.db.get_levelup_config(interaction.guild_id)["channel_id"] or 0)
+        return channel is None or await require_writable(interaction, channel)
+
     @level.command(name="setchannel", description="Setzt den Channel für Level-Up-Meldungen.")
     @app_commands.describe(channel="Zielchannel für Level-Up-Ankündigungen")
+    @guild_permissions_required(manage_channels=True)
     async def level_setchannel(
         self, interaction: discord.Interaction, channel: discord.TextChannel
     ) -> None:
+        if not await require_writable(interaction, channel):
+            return
         self.db.set_levelup_channel(interaction.guild_id, channel.id)
         logger.info("Level-Up-Channel in Guild %s gesetzt: %s", interaction.guild_id, channel.id)
         await interaction.response.send_message(
@@ -294,6 +302,7 @@ class LevelingCog(commands.Cog):
     @app_commands.describe(
         text="Platzhalter: {user} {user_name} {level} {coins} {server}. Leer lassen = Standard.",
     )
+    @guild_permissions_required(manage_channels=True)
     async def level_message(self, interaction: discord.Interaction, text: str = "") -> None:
         msg = text.strip() or None
         preview = render_levelup(msg or "", interaction.user, 5, 500, interaction.guild.name)
@@ -303,6 +312,8 @@ class LevelingCog(commands.Cog):
                 f"**{MESSAGE_LIMIT}** Zeichen möglich (deiner: {len(preview)}).",
                 ephemeral=True,
             )
+            return
+        if msg and not await self._may_change_text(interaction):
             return
         self.db.set_levelup_message(interaction.guild_id, msg)
         if msg:
@@ -319,7 +330,10 @@ class LevelingCog(commands.Cog):
 
     @level.command(name="ping", description="Soll der User beim Level-Up gepingt werden?")
     @app_commands.describe(aktiv="An = User wird benachrichtigt, Aus = stille Meldung.")
+    @guild_permissions_required(manage_channels=True)
     async def level_ping(self, interaction: discord.Interaction, aktiv: bool) -> None:
+        if aktiv and not await self._may_change_text(interaction):
+            return
         self.db.set_levelup_ping(interaction.guild_id, aktiv)
         await interaction.response.send_message(
             f"✅ Level-Up-Ping ist jetzt **{'an' if aktiv else 'aus'}**.", ephemeral=True
