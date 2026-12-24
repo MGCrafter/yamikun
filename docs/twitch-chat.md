@@ -365,28 +365,48 @@ Twitch als normalen Text; sie zählen deshalb als Buchstaben.
 
 1. alles mit `https://`, `http://` oder `www.`,
 2. eine Adresse mit Pfad, Port oder Parameter, bei jeder Endung: `discord.gg/abc`,
-   `example.gg:8080`, `example.gg?ref=1`,
+   `gg.gg/abc`, `about.me/abc`, `example.gg:8080`, `example.gg?ref=1`. Ausgenommen ist
+   nur ein Schrägstrich zwischen gewöhnlichen Wörtern wie in `geht.so/lala`,
+   `1.Liga/2.Liga` oder `gut gespielt.gg/wp`. Enthält der Teil dahinter Ziffern, einen
+   Bindestrich oder einen weiteren Schrägstrich, ist es ein Link. `gg.gg/…` und
+   `.me/…` zählen immer, `.gg/…` außer bei `gg/wp` und `gg/ez`,
 3. ein Name mit einer Endung, die in keinem Satz als Wort vorkommt: `.com`, `.net`,
    `.org`, `.de`, `.ch`, `.eu`, `.tv`, `.io`, `.xyz`, `.icu` und ähnliche,
-4. ein Name mit einer Endung, die bei Spam beliebt, aber auch ein normales Wort ist:
-   `.live`, `.top`, `.pro`, `.bet`, `.link`, `.vip`, `.fun`, `.win`, `.ai`, `.shop`,
-   `.store`, `.online`, `.site`, `.club`, `.click`, `.casino`, `.app`, `.info` und
-   ähnliche. Hier entscheidet, was davor steht, denn meistens fehlt nur ein
-   Leerzeichen nach dem Punkt:
-   - Steht vor dem Punkt ein gewöhnliches deutsches oder englisches Wort oder eine
-     Uhrzeit, ist es ein Satz: `bin wieder da.online bis 8`, `gut gemacht.top stream`.
-   - Sonst ist es ein Link, wenn der Name am Anfang steht, auf ein Satzzeichen oder
-     auf ein Wort wie „auf“, „bei“, „schau“, „on“ oder „visit“ folgt:
-     `bestviewers.live`, `geh auf cheap.link`.
-   - Mitten im Satz ist es nur dann ein Link, wenn der Name einen Bindestrich oder
-     Ziffern enthält oder nach typischer Werbung aussieht: `hey csgo-skins.bet`.
-5. `.at` und `.to` wie unter 4, außer es folgt ein englisches Wort wie in
+4. ein Name vor `.shop`, `.store`, `.site`, `.website`, `.club`, `.click`, `.casino`,
+   `.bet`, `.app`, `.dev` und ähnlichen Endungen: `luckyspin.click`,
+   `gratis geld luckyspin.click`,
+5. ein Name vor einer Endung, die im Chat auch oft das nächste Wort ist: `.live`,
+   `.top`, `.pro`, `.link`, `.vip`, `.fun`, `.win`, `.ai`, `.online`, `.info` und
+   ähnliche. Er zählt, wenn er am Anfang steht oder auf ein Satzzeichen oder ein Wort
+   wie „auf“, „bei“, „schau“, „on“ oder „visit“ folgt und die Nachricht danach zu Ende
+   ist: `bestviewers.live`, `geh auf cheap.link`. `.online` und `.info` zählen am Ende
+   der Nachricht immer,
+6. ein Name vor `.at` und `.to`, außer es folgt ein englisches Wort wie in
    `look.at this` oder `nice.to meet you`.
+
+Bei 4 und 5 fehlt oft nur ein Leerzeichen nach dem Punkt. Deshalb gilt zusätzlich:
+
+- Vor dem Punkt steht ein gewöhnliches deutsches oder englisches Wort, ein bekanntes
+  Spiel oder eine Uhrzeit: kein Link, auch nicht bei 6. Beispiele sind
+  `bin wieder da.online bis 8`, `Absolut.top` und `freu mich auf Valorant.top game`.
+  Besteht die ganze Nachricht nur aus so einem Wort und einer Endung aus 4, ist sie
+  trotzdem ein Link: `mega.casino`.
+- Plattformen wie Twitch, YouTube oder Netflix gelten bei 5 im Satz als Wort
+  (`auf Youtube.live auch`), allein als Link (`twitch.live`).
+- Geht der Satz nach der Endung weiter, ist es meist kein Link:
+  `Ehrenmann.top stream`, `geh jetzt zu lidl.shop hat bis 8`. Bei 4 gilt das nur mitten
+  im Satz. Ein Link ist es trotzdem, wenn der Name Ziffern oder einen Bindestrich
+  enthält oder nach Werbung klingt (`hey csgo-skins.bet`) oder wenn in der Nachricht
+  Wörter wie „viewer“, „follower“, „skins“, „gratis“, „billig“ oder „visit“ stehen
+  (`auf nezuna.fun gibts viewer`).
+- Eine Erwähnung oder ein Gruß davor ändert nichts: `@luna luckyspin.click` und
+  `hey leute bestviewers.live` zählen wie die Adresse allein.
 
 Alle übrigen Endungen brauchen Regel 1 oder 2, zum Beispiel `.gg`, `.me`, `.so`
 oder `.stream`. Die Listen stehen in `twitch_chat/text.py`. Ganz ohne Fehler geht
-es nicht: Ein seltenes Wort direkt vor `.live` kann als Link gelten, ein
-unauffälliger Name mitten im Satz durchrutschen.
+es nicht: Eine Nachricht, die nur aus einem seltenen Wort und `.live` oder `.top`
+besteht, kann als Link gelten. Ein unauffälliger Name vor einer Endung aus 5 kann
+mitten im Satz durchrutschen.
 
 Webhooks werden schnell bestätigt und dauerhaft zwischengespeichert. Chat-ID,
 Spielmutation und Ergebnis werden atomar verarbeitet; doppelte Twitch-Zustellungen

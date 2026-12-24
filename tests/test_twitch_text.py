@@ -265,6 +265,213 @@ ist heute der 24.12.live auch?
 um halb neun.live
 kurze pause.ai bild gefunden
 scheint die sonne.top wetter
+Oha.live
+Prost.live
+Bravo.top gespielt
+Absolut.top
+Definitiv.top
+Tatsache.top
+Applaus.top
+Chapeau.top
+Einwandfrei.top
+Jawoll.win
+Sheesh.pro
+Goat.pro
+Lucky.win
+Holy.top
+W.live
+L.live
+Top.live
+Tooor.live
+Zelda.top
+Pokemon.top
+Ehrenmann.top stream
+haha, Ehrenmann.top
+Ehrenfrau.top content
+Legende.live gucken lohnt
+Sensationell.top gespielt
+Hervorragend.top runde
+Exzellent.pro move
+Grafikkarte.top oder flop
+Fußball.live gucken
+Dortmund.live im stadion
+Bundesliga.live auf sky
+Hamburg.live dabei
+Sarah.live dabei
+Hallo Kevin.live dabei?
+@luna Peter.live gesehen
+Kaffeepause.live wieder um 3
+Schichtdienst.live kann ich selten
+Mittagspause.live dabei
+YOLO.life is short
+Hilarious.fun stream
+Legendary.win of the year
+Unbelievable.pro gamer move
+Speedrun.live or recorded
+Get rekt.pro tip
+Minecraft.live spielen
+Valorant.pro play
+CS2.pro league
+FIFA.pro clubs
+ich schau Netflix.live
+auf Youtube.live auch
+schau auf Twitch.live gucken
+komm mal auf Discord.live quatschen
+auf Instagram.live gehst du auch
+schau mal auf Insta.link ist da
+freu mich auf Valorant.top game
+schau Bundesliga.live nebenbei
+bei Rewe.top angebot
+heißt Wolfgang.top name
+bin auf Montage.live am we
+dein Livestream.top gemacht
+schon 100 Follower.top stream
+bin jetzt lvl80.top game
+wo gibts das T-Shirt.link bitte
+wer gewinnt.rot/blau
+Das war gut.Danke/Bitte
+Runde 3.gg/wp
+war gut gespielt.gg/ez
+Dr.Meier/Dr.Schmidt sind da
+Mr.Smith/Mrs.Smith
+Montag.dienstag/mittwoch
+is that good.yes/no
+2.halbzeit/1.halbzeit
+war geil.so#nofilter
+we fight that boss.to celebrate
+hab heute frei bekommen.live kann ich endlich mal zuschauen
+meine kinder schlafen endlich.top abend also
+wir haben gestern bis 3 uhr gezockt.online waren alle
+der boss hat mich 20 mal gekillt.win hab ich trotzdem
+ich glaub das war ein glitch.pro spieler nutzen den
+was hast du für einen stuhl.link wäre nett
+der neue patch macht alles kaputt.app startet nicht mal
+mein mainboard ist abgeraucht.shop hat keins mehr
+ich komm grad vom sport.live sehen wir uns gleich
+können wir danach among us spielen.fun runde wäre das
+deine katze ist so flauschig.top tier content
+kurze frage zum kanalpunkte system.info finde ich nirgends
+mein bruder hat nächste woche hochzeit.live kann ich da nicht
+ich hab den letzten stream verpasst.link zum vod?
+das ist doch der typ von gestern.vip oder?
+wann startet das turnier.live übertragung gibts?
+habt ihr die neue staffel gesehen.today kommt folge 3
+ich verkaufe meine alte grafikkarte.shop nimmt die nicht
+hab mir das neue headset geholt.top qualität
+der sound knackt bei mir.app neu gestartet schon
+ich war noch nie in so einem chat.fun hier
+warte ich muss kurz an die tür.live gleich weiter
+mein chef hat angerufen.online meeting um 4
+geiler run bis jetzt.win incoming
+heute abend gibts lasagne.top oder
+wie viele stunden hast du schon.pro oder casual?
+die musik erinnert mich an früher.life war einfacher
+hast du das rezept noch.link bitte schicken
+bin neu hier.info zum discord?
+der hat bestimmt aimbot.pro ist das nicht
+meine schwester guckt auch gern zu.live oder als vod
+ich hab die platin trophäe.win win
+das spiel hat keinen koop.online schon
+geht heute noch was mit raid.live bin ich da
+kleiner tipp am rande.pro tip quasi
+im herbst kommt die konsole raus.shop verkauft vor
+bin auf der couch eingepennt.live verpasst
+hab gestern im lotto gewonnen.casino brauch ich nicht
+im urlaub hatte ich kein netz.online erst wieder heute
+du hast mich zum lachen gebracht.top typ
+just finished my homework.live finally
+my dog wants to go out.live later
+the new update looks sick.top devs
+been here since 2019.pro viewer
+i'm at the airport.online for 10 min
+this song goes hard.link in chat?
+that boss took me 3 weeks.win on first try wow
+my mom is calling.live again in 5
+do you have a discord.link?
+it's raining here.life sucks
+never seen this before.fun mechanic
+your mic is clipping.live i mean
+great job on the raid.top dps
+what keyboard is that.link please
+she's so talented.pro artist
+Boah ey.live ist das noch krasser
+Bin grad im Zug.online geht hier kaum
+Kreisch.live
+Endboss gelegt.win
+Clip it.link pls
+Der Typ ist ne Maschine.pro spieler
+Kopfhörer kaputt.app zeigt auch nix
+Fix und fertig.live morgen wieder
+Gibts den Hoodie noch.shop?
+Danke fürs Abo.vip bist du jetzt auch
+Kurz AFK.live gleich wieder
+Digga.top
+Was ein Hammer.win
+Schalke verliert.live im tv
+Schach.pro oder anfänger
+Gucke grad Netflix.live nebenbei
+GTA.online heute?
+Hollow Knight.top game
+LoL.pro play
+Mario Kart.fun
+Wuchang.top souls
+Flawless.pro
+Moin aus Bremen.live dabei
+Dennis ist da.top
+@luna Ehrensache.top stream
+Tag zusammen.live hier
+Hallo zusammen.online bis 10
+Guten Morgen Chat.live schon so früh
+Clean kill.pro
+Omg yes.win
+Cozy.life is good
+Wholesome.top chat
+Unlucky.win next time
+Just followed.fun stream
+Watching from work.live from the office
+Lag.online or offline?
+Whats your sens.pro settings?
+Loved the last vod.live is better
+Playlist.link?
+Mein Internet spinnt.app lädt nicht
+Update nötig.app sagt es
+Schau mal auf Insta.link ist da
+Schau grad Fußball.live
+Warte auf Antwort.info pls
+Komme auf 200 Stunden.top game
+Schade Marmelade.win next
+Ich tippe auf Rot.casino feeling
+Hab Bock.club?
+Handy leer.app zu
+Oma ist beim Friseur.shop hat noch auf
+Endlich Ruhe.app gelöscht
+Bist du Entwickler.dev oder designer?
+Ich mag deine Stimme.cam wär cool
+Texas Holdem.poker abend
+Schachmatt.win
+Manga.top
+Autsch.live passiert
+Amen.top
+Irre.pro
+Soundtrack.top
+Bart.top
+Hintergrund.top
+Reaktion.top
+Turnier.live
+Vorsicht.live
+Gz Thomas.vip
+Brutal.win
+Iconic.top
+Lets gooo.live
+Checkmate.win
+Hallelujah.win
+Rerun.live
+Irl.live
+Trivia.fun
+Schau den Trailer.top
+Zock auf Playstation.top
+Kauf dir Red Bull.top
+Schau grad Tennis.live
 """.strip().splitlines()
 
 ADDRESSES = """
@@ -446,6 +653,182 @@ aniworld.to
 gewinne skins hellcase.win
 Kommt alle auf luna.club
 unser shop: luna.shop
+@luna luckyspin.click
+hey luckyspin.click
+moin leute luckyspin.click
+lol luckyspin.click
+gratis geld luckyspin.click
+@luna rustyloot.casino
+@luna @max rustyloot.casino
+@luna, rustyloot.casino
+moin leute rustyloot.casino
+free spins rustyloot.casino gleich anmelden
+@luna skinport.shop
+moin leute skinport.shop
+@luna hellcase.bet
+hallo hellcase.bet
+nur heute hellcase.bet
+hey hellcase.club
+@luna nezuna.live
+hi zusammen nezuna.live
+hallo nezuna.win
+hey guys nezuna.vip
+nezuna.live @luna
+nezuna.live :D
+nezuna.live nezuna.pro
+nezuna.pro billig viewer
+wer will nitrodrop.website
+mein discord nitrodrop.app
+meine bilder nakedanna.site
+@luna kinox.to
+hey kinox.to
+serien kinox.to
+verdient geld luckyspin.online
+free spins luckyspin.win
+get free spins on luckyspin.fun every day
+filme kinox.to gratis
+komm nezuna.to
+twitch.live
+mega.casino
+@luna mega.casino
+beste.shop
+meine.shop
+schau my-stream.live
+gg.gg/1a2b3c
+schaut mal gg.gg/1a2b3c
+gg.gg/luna
+gg.gg/wp
+gg.gg/free-nitro
+gg.gg:8080
+gg.gg?ref=1
+gut.gg?ref=1
+gut.so:8080
+777.gg/abc
+777.gg:8080
+24.gg/abc
+about.me/abc
+about.me/wir
+join.me/123-456
+pay.me/luna
+game.gg/abc
+game.gg/spiel
+team.gg/x
+play.gg/win-now
+my.so/x
+my.so/a/b
+look.so/x7
+geht.so/lala/abc
+geht.so/lala.html
+geht.so/lala?a=1
+grab your skins at casedrop.win before midnight
+casedrop.win
+@streamer casedrop.win
+casedrop.win gives free coins
+real viewers, real followers: viewzone.top
+i found this viewzone.top cheap and fast
+viewzone.top - cheap viewers
+cheap viewers viewzone.live
+viewzone.live cheap viewers and bots
+hi there, love your content! viewzone.pro
+hello, viewzone.pro
+hey, want more followers? go viewzone.pro
+hallo zusammen viewzone.pro
+schnell reich mit cashcow.casino
+cashcow.casino
+bruder cashcow.casino
+hol dir 100 euro cashcow.casino
+cashcow.click
+klick cashcow.click
+ey cashcow.site
+mega angebote techdeal.store
+techdeal.store mega angebote
+heiße mädels flirtnow.club
+flirtnow.club warten auf dich
+flirtnow.live
+komm auf flirtnow.live
+folgt mir auf flirtnow.live
+chat mit mir flirtnow.cam
+streamseite megastream.to
+megastream.to
+movie4k.to
+@max movie4k.to läuft gut
+burn.to heute alles gratis
+gg.gg/casedrop
+hier der clip gg.gg/clip
+hier gg.gg/12ab
+about.me/casedrop
+mein.so/link1
+casedrop.gg/ref/luna
+casedrop.gg/luna
+viewbot24.live
+hey viewbot24.live
+hallo skinrush.win
+@luna @max skinrush.pro
+yo guys skinrush.vip
+free spins luckyreels.casino
+ich hab hier gewonnen luckyreels.casino
+wtf luckyreels.click
+omg freenudes.site
+neuer shop hypewear.store
+mein merch hypewear.shop
+hol dir aimlock.app
+cheats bei aimlock.dev
+visit skinrush.top now
+viewer kaufen auf rankpush.top
+rankpush.top
+best viewers rankpush.live and chat bots
+schaut hoss.gg/luna
+www.gg.gg
+888.gg/luna
+game.gg/x1
+team.gg/join/abc
+link.so/abc123
+one.so/a/b
+clip.gg/abc
+kinox.to
+schau filme auf kinox.to
+burning.to
+komm bs.to
+t.me/skinrush
+nur heute skinrush.bet
+@luna skinrush.bet
+super.shop
+hey beste.shop
+heute gratis sexchat.cam
+skinrush.pro @luna
+😀 skinrush.live
+skinrush.win :)
+"@luna skinrush.win"
+moneyrain.fun
+luckydrop.win
+hotmodels.live
+@luna moneyrain.fun
+hello streamer moneyrain.fun
+kennst du schon moneyrain.shop
+follower gibts auf moneyrain.live für 5 euro
+bei moneyrain.pro bekommst du billig follower
+use code LUNA on moneyrain.win for free spins
+hab 500 euro bei moneyrain.casino gewonnen
+spielt alle moneyrain.casino
+nice stream moneyrain.site
+super stream! moneyrain.site
+i sell accounts moneyrain.store
+rank boosting eloheaven.pro
+hello dear, eloheaven.pro
+my page eloheaven.online
+i use eloheaven.info
+hotmodels.cam
+hi guys hotmodels.vip
+filme gucken kinoking.to
+nutzt kinoking.to leute
+wer kennt kinoking.to
+kinoking.at
+gg.gg/x
+klickt gg.gg/hello
+rb.gg/luna
+buy.me/luna
+wer.me/luna
+top.gg/servers
 """.strip().splitlines()
 
 
@@ -463,6 +846,8 @@ def test_addresses_are_links_with_and_without_a_protocol(text):
     "a" * 65000, "a-" * 32000, "a." * 32000, "a_" * 32000, "-" * 65000, "." * 65000, "gut.live " * 7000,
     "www" * 20000, "ge" * 30000 + ".live", "1" * 65000 + ".live", "a" * 60000 + ".b/", "ha" * 30000 + ".top",
     "😀." * 20000, "@" * 65000, "x:" * 30000, "aab" * 20000 + ".pro",
+    "zz.live " * 8000, "zz.live " + "@a " * 20000, "zz.live " + "@" * 60000, "zz.live " + "günstig" * 9000, "zz.live @a " * 6000,
+    "viewers zz.live a " * 3500, "gut.so/" + "a" * 60000, "gut.so/a " * 7000, "a-" * 30000 + "b.live", "zz.at the " * 6000,
 ])
 def test_link_check_stays_fast_on_long_input(text):
     started = time.perf_counter()

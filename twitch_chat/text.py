@@ -33,12 +33,11 @@ def normalize_text(text: str, blank: str = "") -> str:
 ADDRESS_ENDINGS = frozenset("""
     com net org de ch li lu eu uk nl pl dk ru ua tv io co cc ly biz xyz pw tk ws cn jp br su icu cyou sbs cfd xxx
 """.split())
-# Bei Spam beliebte Endungen, die zugleich normale Wörter sind: „bestviewers.live“ ist eine
-# Adresse, „bin wieder da.live um 8“ nur ein fehlendes Leerzeichen. Hier zählt, was davor steht.
-WORD_ENDINGS = frozenset("""
-    info app dev shop store online site website club click casino top live bet pro link vip fun ai win fr cz
-    space world life today buzz monster tech poker porn sex cam webcam
-""".split())
+# Zwar Wörter, aber selten das nächste im Satz: Davor ist ein unbekannter Name fast immer eine Adresse.
+SITE_ENDINGS = frozenset("app dev shop store site website club click casino bet poker porn sex cam webcam cz".split())
+# Bei Spam beliebte Endungen, die oft auch das nächste Wort sind: „bestviewers.live“ ist eine
+# Adresse, „bin wieder da.live um 8“ nur ein fehlendes Leerzeichen. Hier zählt, was drum herum steht.
+WORD_ENDINGS = frozenset("info online top live pro link vip fun ai win fr space world life today buzz monster tech".split())
 # „look.at this“ und „nice.to meet you“ gegen „orf.at“ und „bs.to“: Hier zählt auch das Wort danach.
 ENGLISH_ENDINGS = frozenset({"at", "to"})
 ENGLISH_NEXT = re.compile(r"""\s+(?:\d|(?:
@@ -46,21 +45,34 @@ ENGLISH_NEXT = re.compile(r"""\s+(?:\d|(?:
     all|any|every|everyone|everybody|each|some|someone|other|least|most|first|last|once|home|work|school|night|noon|
     times|level|lvl|half|full|max|be|do|get|go|have|help|join|keep|kill|know|learn|leave|let|listen|look|lose|make|
     find|give|buy|eat|come|play|put|quit|read|run|say|see|show|sleep|start|stay|stop|take|talk|tell|think|try|use|
-    wait|watch|win)\b)""", re.X)
+    wait|watch|win|beat|become|celebrate|clear|drink|enjoy|fight|finish|focus|move|open|pass|pay|pick|reach|save|send|stream|
+    survive|turn|wake|walk|work|write)\b)""", re.X)
 
 # Programme und Techniken, von denen im Chat ohne Link die Rede ist.
 PRODUCTS = frozenset({"asp.net", "ado.net", "vb.net", "battle.net", "paint.net"})
 TITLES = frozenset({"dr", "prof", "mr", "mrs", "ms", "hr", "st"})
 # Mitten im Satz ist ein unbekanntes Wort vor „.live“ meist nur ein Wort. Nach diesen folgt eher eine Adresse.
 POINTERS = frozenset("""
-    auf bei unter über ueber via hier mal siehe besuch besuche besucht check checke checkt schau schaut guck guckt
-    klick klicke klickt kauf kaufe kauft hol holt nutz nutze nutzt probier probiert domain seite website webseite shop
-    link url adresse heißt heisst at on to by visit out see try use join go click here buy get site page called
-    viewers viewer views followers follower skins free gratis cheap bonus giveaway nitro casino
+    auf bei unter über ueber via hier mal kennt kennst kanal channel siehe besuch besuche besucht check checke checkt
+    schau schaut guck guckt klick klicke klickt kauf kaufe kauft hol holt nutz nutze nutzt probier probiert domain
+    seite website webseite shop link url adresse heißt heisst at on to by visit out see try use join go click here buy
+    get site page called viewers viewer views followers follower skins free gratis cheap bonus giveaway nitro casino
+""".split())
+# Nach einem Gruß beginnt die eigentliche Nachricht erst.
+GREETINGS = frozenset("""
+    hey hi hai hello hallo hallöchen moin servus huhu heyho hiya yo leute guys chat zusammen all everyone everybody streamer
 """.split())
 # So heißen Seiten, die im Twitch-Chat beworben werden, auch mitten im Satz.
-PROMOTION = re.compile(r"-|\d[^\W\d]|[^\W\d]\d|viewer|follow|zuschauer|stream|twitch|boost|skins|csgo|smm|promo|gratis|cheap|"
+PROMOTION = re.compile(r"\d[^\W\d]|[^\W\d]\d|viewer|follow|zuschauer|stream|twitch|boost|skins|csgo|smm|promo|gratis|cheap|"
                        r"free|crypto|girls")
+# So klingt eine Nachricht, die für eine Seite wirbt.
+ADVERTISING = re.compile(r"\b(?:viewers?|followers?|zuschauer|skins|spins|cheap|free|gratis|günstig\w*|billig\w*|bestell\w*|"
+                         r"klick\w*|click|boosting|visit|bonus|rabatt|discount|giveaway|earn|nudes|the best)\b")
+# Bekannte Namen, von denen im Chat ständig die Rede ist. Ganz allein ist „twitch.live“ trotzdem eine Adresse.
+FAMILIAR = frozenset("""
+    twitch twitchcon youtube yt discord steam instagram insta tiktok netflix spotify amazon paypal facebook twitter reddit
+    snapchat whatsapp google chatgpt roblox cs2 csgo viewer viewern follower followern boost
+""".split())
 
 ORDINARY_WORDS = frozenset(word.casefold() for word in """
     ich du er sie es wir ihr mich mir dich dir ihn ihm ihnen uns euch sich man mein meine meinem meinen meiner meins
@@ -187,7 +199,24 @@ ORDINARY_WORDS = frozenset(word.casefold() for word in """
     battle player players enemy enemies gameplay streaming vod vods chatroom two three four five six seven eight nine
     ten hundred thousand million ps4 ps5 gta5 gta6 r6 bf6 fc25 fc26 f1 first third next last blue green yellow black
     white purple brown grey gray mahlzeit respekt wahnsinn bruh verstanden paletti toilette klo krankenhaus nachricht
-    nachrichten ergebnis ruhe glück pech ggwp naja tja vs
+    nachrichten ergebnis ruhe glück pech ggwp naja tja vs lala blabla farbe farben beides poker w l f oha ohje oje ups
+    upsi achso prost bravo applaus chapeau absolut definitiv tatsache sensationell hervorragend exzellent fantastisch
+    einwandfrei traumhaft episch spitze klasse krasser krasse krasses heftiger heftige bombe granate katastrophe
+    legende legendär ehrenmann ehrenfrau ehrensache held heldin könig königin göttin jawoll läuft gönn gönnung alter
+    alta jesses wallah mashallah inshallah habibi lecker unverschämt verdammt verflucht fix safe banger goated goat
+    rizz bussin sheesh dayum holy moly legend legendary queen king lucky unlucky wholesome cozy stunning flawless
+    deathless hilarious unbelievable underrated overrated nightmare nostalgia madness sadge copium hopium madge poggies
+    stonks lulw omegalul top tor jackpot maschine shirt hoodie merch playlist tutorial facecam handcam webcam donation
+    donations speedrun speedruns highlight highlights livestream livestreams streamt streamst streamte streamers
+    geboostet freestyle freeze freezer laggt spinnt hängt ruckelt hakt fußball schach minecraft fortnite valorant
+    overwatch lol apex warzone tarkov genshin zelda pokemon pokémon mario sonic tetris rust diablo skyrim fallout
+    cyberpunk witcher hearthstone fifa tekken terraria palworld battlefield dota pubg gta wow sims elden sekiro
+    bloodborne starfield destiny halo doom switch playstation xbox nintendo soundtrack outfit frisur brille bart kostüm
+    deko hintergrund intro outro timing reaktion grafik atmosphäre stimmung kulisse anime manga interview konzert
+    festival podcast premiere weltpremiere weltrekord marathon subathon drops rerun rewatch spoiler karaoke trivia yoga
+    headshot ace clap bam boom wuhu yippie halleluja hallelujah prosit elfmeter abseits schachmatt checkmate matchpoint
+    karma irre bescheiden notfall vorsicht achtung neuigkeiten respect classic iconic savage gorgeous majestic
+    masterpiece speechless awkward yoo letsgo erdbeeren nudeln schnitzel sushi burger kebab gulasch
 """.split())
 # Regelmäßige Formen, die keine Liste vollständig enthält: gemacht, abgefahren, Verbindung, eigentlich, 20uhr, haha.
 ORDINARY_FORM = re.compile(r"""(?:
@@ -195,7 +224,8 @@ ORDINARY_FORM = re.compile(r"""(?:
     (?:über|ueber)[^\W\d_]{2,9}(?:t|en) | [^\W\d_]{2,6}en | [^\W\d_]{2,7}ed |
     (?:ab|an|auf|aus|ein|los|mit|nach|raus|rein|vor|weg|weiter|zu)[^\W\d_]{2,8}en |
     [^\W\d_]{2,16}(?:lich|liche|licher|haft|isch|ige|iger|ung|ungen|heit|keit|schaft|weise|iert|ieren) | [^\W\d_]{2,9}ig |
-    \d{1,2} | (?:19|20)\d\d | \d{1,4}(?:h|min|std|sek|uhr|mal|er|x|k|st|nd|rd|th|fps|p|gb|euro) |
+    \d{1,2} | (?:19|20)\d\d | (?:lvl|level|teil|part|runde|round|tag|day|folge|ep|season|act|akt|s|v|x)\d{1,3} |
+    \d{1,4}(?:h|min|std|sek|uhr|mal|er|x|k|st|nd|rd|th|fps|p|gb|euro) |
     [haeijk]{4,} | x+d+ | l+o+l+ )(?<!bet)(?<!bot)(?<!shop)""", re.X)
 STRETCHED = re.compile(r"([^\W\d_])\1{2,}")
 
@@ -203,8 +233,12 @@ PROTOCOL = re.compile(r"https?://|(?<!\w)www\.\w")
 # Ohne Rücksprünge (++), damit auch sehr lange Texte sofort geprüft sind.
 HOST = re.compile(r"(?<![\w-])[\w-]++(?:\.[\w-]++)++")
 ENDING = re.compile(r"[a-z]{2,24}")
-WORD_BEFORE = re.compile(r"(\w+)\s\Z")
+WORD_BEFORE = re.compile(r"([@.]?)(\w+)\s\Z")
+# Kurze Smileys und Erwähnungen führen den Satz nicht fort.
+WORD_AFTER = re.compile(r"(?<!@)\b\w\w")
 PATH = re.compile(r"[/\\][^\s/\\]|:\d{2,5}(?!\d)|\?[\w-]+=|#\w")
+# „gut gespielt.gg/wp“, „1.Liga/2.Liga“, „gut.so:30 min“ und „gut.so#blessed“ sind keine Pfade.
+SPOKEN_PATH = re.compile(r"[/\\](?:(?:\d{1,2}|dr|prof|st|mr|mrs|ms)\.)?([^\W\d_]++)(?![\w/\\-]|\.\w|[?&][\w-]+=)|:\d\d(?!\d)|#\w")
 
 
 def ordinary(word: str) -> bool:
@@ -212,10 +246,31 @@ def ordinary(word: str) -> bool:
                {word, STRETCHED.sub(r"\1", word), STRETCHED.sub(r"\1\1", word)})
 
 
+def spoken_path(text: str, end: int, name: str, ending: str, short: bool) -> bool:
+    """Kein Pfad, sondern ein Schrägstrich zwischen zwei Wörtern."""
+    path = SPOKEN_PATH.match(text, end)
+    if not path:
+        return False
+    # Kurzlinks aus zwei Wörtern: gg.gg/…, about.me/…
+    if ending == "me" or name == ending:
+        return False
+    short = short or name in TITLES or name.isdigit() and len(name) < 3
+    if ending == "gg":
+        return path[1] in {"wp", "ez"} and (short or ordinary(name))
+    return short or not name.isdigit() and ordinary(name) and ordinary(ending) and (not path[1] or ordinary(path[1]))
+
+
+def promoted(name: str) -> bool:
+    """Ein Bindestrich spricht für eine Adresse, außer er verbindet gewöhnliche Wörter wie in „T-Shirt“."""
+    parts = name.split("-")
+    return bool(PROMOTION.search(name)) or len(parts) > 1 and not all(len(part) == 1 or ordinary(part) for part in parts)
+
+
 def has_link(text: str) -> bool:
     """Erwartet normalisierten Text. Die Regel steht für Streamer in docs/twitch-chat.md."""
     if PROTOCOL.search(text):
         return True
+    doubtful = False
     for match in HOST.finditer(text):
         labels = [label.strip("-_") for label in match[0].split(".")]
         after_apostrophe = text[max(0, match.start() - 1):match.start()] in {"'", "’", "`", "´"}
@@ -227,19 +282,31 @@ def has_link(text: str) -> bool:
             # Abkürzungen wie „z.B.“ und Reste wie „that's.“ sind kein Name.
             short = (len(name) == len(labels[index - 2]) == 1 if index > 1 else
                      after_apostrophe and name in {"s", "t", "m", "d", "re", "ll", "ve"})
+            word = ending in SITE_ENDINGS or ending in WORD_ENDINGS or ending in ENGLISH_ENDINGS
             if last and PATH.match(text, match.end()):
-                if (ending in ADDRESS_ENDINGS or ending in WORD_ENDINGS or ending in ENGLISH_ENDINGS
-                        or not (name.isdigit() or short or name in TITLES or ordinary(name) and ordinary(ending))):
+                if ending in ADDRESS_ENDINGS or word or not spoken_path(text, match.end(), name, ending, short):
                     return True
             elif ending in ADDRESS_ENDINGS:
                 if not (short or name.isdigit() and len(name) < 3 or f"{name}.{ending}" in PRODUCTS):
                     return True
-            elif ending in WORD_ENDINGS or ending in ENGLISH_ENDINGS:
-                if short or ordinary(name):
-                    continue
-                if ending in ENGLISH_ENDINGS and last and ENGLISH_NEXT.match(text, match.end()):
-                    continue
-                previous = WORD_BEFORE.search(text, max(0, match.start() - 40), match.start()) if index == 1 else None
-                if not previous or previous[1] in POINTERS or PROMOTION.search(name):
-                    return True
-    return False
+            elif word and not short:
+                before = WORD_BEFORE.search(text, max(0, match.start() - 40), match.start()) if index == 1 else None
+                # Nach einer Erwähnung, einem Gruß oder einer weiteren Adresse beginnt die Nachricht erst.
+                previous = before[2] if before and not before[1] and before[2] not in GREETINGS else ""
+                pointed = not previous or previous in POINTERS
+                at_end = last and not WORD_AFTER.search(text, match.end())
+                alone = index == 1 and not previous and at_end
+                site = ending in SITE_ENDINGS
+                if ordinary(name):
+                    if alone and site:
+                        return True
+                elif ending in ENGLISH_ENDINGS:
+                    if not (last and ENGLISH_NEXT.match(text, match.end())):
+                        return True
+                elif site or name not in FAMILIAR or alone:
+                    # „online“ und „info“ sind selten ganz allein der letzte Satz.
+                    if promoted(name) or pointed and site or at_end and (pointed or site or ending in {"online", "info"}):
+                        return True
+                    # Vermutlich ein fehlendes Leerzeichen, außer die Nachricht wirbt für etwas.
+                    doubtful = True
+    return doubtful and bool(ADVERTISING.search(text))
