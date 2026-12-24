@@ -42,6 +42,7 @@ from cogs.permissions import require_writable
 from cogs.replies import EMBED_TEXT_LIMIT, fit_lines, send_lines
 from cogs.unicode_emoji import normalize_unicode_emoji
 from webpanel import constants
+from webpanel.constants import MIN_FREE_BYTES
 
 logger = logging.getLogger("oaken-tower-bot")
 
@@ -53,7 +54,6 @@ MAX_GUILD_BYTES = 500 * 1024 * 1024  # pro Server, darüber werden die ältesten
 # Ist der Server voll, weichen zuerst Anhänge von Mitgliedern, deren Tickets mehr als das
 # belegen. Sonst könnte ein Einzelner mit immer neuen Tickets die aller anderen verdrängen.
 MAX_OPENER_BYTES = 50 * 1024 * 1024
-MIN_FREE_BYTES = 200 * 1024 * 1024  # bleibt frei, denn auf derselben Platte liegt die Datenbank
 ATTACHMENT_SECONDS = 120.0  # Zeitlimit für alle Downloads eines Tickets
 # Nur diese Formate zeigt das Transcript direkt an. Alles andere bekommt die Endung
 # .bin, damit hochgeladenes HTML oder SVG nicht auf der Panel-Domain läuft.

@@ -6,6 +6,7 @@ import gzip
 import json
 import os
 import time
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -18,6 +19,7 @@ import cogs.webpanel as webpanel
 import webpanel.bodies as bodies
 import webpanel.images as images
 from cogs.webpanel import SESSION_COOKIE
+from webpanel.constants import MIN_FREE_BYTES
 from test_access_control import db, panel, post  # noqa: F401
 from test_webpanel_announce import NEW, OLD, announce, channel, picture, REJECTED  # noqa: F401
 from test_webpanel_requests import FORMS, json_routes
@@ -406,6 +408,64 @@ async def test_prepared_images_of_one_server_do_not_stop_other_uploads(panel, ch
     results, pause = await longest_pause(asyncio.gather(*slow))
     assert [(status, body["error"]) for status, body in results] == [(400, "image_size"), (400, "size")]
     assert pause < 1 and stored(panel) == [] and stored(panel, "welcome") == []
+
+
+# --- Platz auf der Festplatte --------------------------------------------------------------------
+
+def disk(free):
+    return SimpleNamespace(total=10**12, used=0, free=free)
+
+
+CARD = {"name": "Karte", "rarity": "common", "game": "Spiel"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,fields", [
+    ("welcome/upload", {}), ("boost/upload", {}), ("botprofile/avatar", {}), ("announce/send", {"channel_id": "8"}),
+    ("announce/edit", {"content": "Neu"}), ("cards/add", CARD), ("yami/add", CARD),
+])
+async def test_uploads_leave_space_for_the_database(panel, channel, monkeypatch, path, fields):
+    """Datenbank und Bilder liegen auf derselben Platte. Ist sie voll, speichert der Bot für niemanden mehr."""
+    panel.bot.http = SimpleNamespace(request=AsyncMock())
+    if path == "announce/edit":
+        fields = {**fields, "id": str((await announce(panel, content="Alt"))[1]["id"])}
+    files = lambda: [file for file in panel.static.rglob("*") if file.is_file()]
+
+    async def send():
+        form = FormData({**fields})
+        form.add_field("image", OLD, filename="bild.png")
+        response = await panel.client.post(f"/api/g/111/{path}", data=form, headers=panel.client.csrf)
+        return response.status, (await response.json()).get("error")
+
+    before = files(), channel.send.await_count
+    monkeypatch.setattr(images.shutil, "disk_usage", lambda _path: disk(MIN_FREE_BYTES + len(OLD) - 1))
+    assert await send() == (400, "disk_full")
+    assert (files(), channel.send.await_count) == before
+    monkeypatch.setattr(images.shutil, "disk_usage", lambda _path: disk(MIN_FREE_BYTES + len(OLD)))
+    assert await send() == (200, None)
+    assert len(files()) == 1
+
+
+@pytest.mark.asyncio
+async def test_many_uploads_at_once_do_not_use_up_the_reserve(panel, monkeypatch):
+    """Zwei gleichzeitige Uploads fängt die Reserve ab, beliebig viele nicht."""
+    folder = panel.static / "welcome"
+    folder.mkdir()
+    copy = images.shutil.copyfileobj
+
+    def slow(source, target):
+        time.sleep(0.1)
+        copy(source, target)
+        target.flush()
+
+    monkeypatch.setattr(images.shutil, "copyfileobj", slow)
+    monkeypatch.setattr(images.shutil, "disk_usage", lambda _path: disk(
+        MIN_FREE_BYTES + len(OLD) - sum(file.stat().st_size for file in folder.iterdir())))
+    results = await asyncio.gather(*(
+        images.store_original(BytesIO(OLD), folder, f"{server}-aa", panel.cog._check_slots) for server in range(5)
+    ), return_exceptions=True)
+    assert len(stored(panel, "welcome")) <= 2
+    assert {result.code for result in results if isinstance(result, images.ImageRejected)} == {"disk_full"}
 
 
 # --- Willkommen, Boost und Avatar --------------------------------------------------------------

@@ -236,6 +236,7 @@ export const UPLOAD_ERRORS: Record<string, string> = {
   discord_down: "Discord antwortet gerade nicht. Versuche es in ein paar Minuten noch einmal.",
   other_account: "Du bist inzwischen mit einem anderen Konto angemeldet. Lade die Seite neu, um damit weiterzumachen.",
   voice_forbidden: "Diese Lobby oder Kategorie darfst du selbst nicht verwalten, deshalb ändert Yami dort auch nichts für dich.",
+  disk_full: "Yamis Speicherplatz ist fast voll, deshalb wurde das Bild nicht gespeichert. Sag dem Betreiber des Bots Bescheid.",
 };
 
 export function errText(e: unknown): string {

@@ -24,6 +24,9 @@ MAX_UPLOAD = 70 * 1024 * 1024  # 70 MB
 ANNOUNCE_IMAGE_MAX = 50 * 1024 * 1024
 ANNOUNCE_STORAGE_MAX = 500 * 1024 * 1024  # alle Nachrichtenbilder eines Servers zusammen
 AVATAR_MAX = 10 * 1024 * 1024  # mehr nimmt Discord nicht an
+# So viel bleibt auf dem Datenträger frei, denn dort liegt auch die Datenbank. Gilt für Bilder
+# aus dem Panel und für Ticket-Anhänge.
+MIN_FREE_BYTES = 200 * 1024 * 1024
 MAX_PARALLEL_UPLOADS = 3  # je Person
 # Mindestabstand zwischen zwei Spiel-Anfragen desselben Users (Sekunden).
 # Verhindert, dass jemand die WebOwner mit DMs/API-Calls flutet (token-sparsam).
