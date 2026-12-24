@@ -74,7 +74,7 @@ CATEGORIES: dict[str, dict] = {
         "commands": [
             ("/gamecards [user]", "Deine erspielten Sammelkarten (serverübergreifend)."),
             ("/gamecard <karte>", "Zeigt eine einzelne erspielte Karte (Bild & Seltenheit)."),
-            ("/trade @user [karte] [tokens]", "Karten tauschen — oder mit Coins kaufen/draufzahlen."),
+            ("/trade @user [karte] [tokens] [wunschkarte]", "Karten tauschen — oder mit Coins kaufen/draufzahlen."),
             ("/discard <karte> [anzahl]", "Karten aus deiner Sammlung entfernen."),
             ("/rewardserver", "Wähle, auf welchem Server du Karten-Drop-Meldungen bekommst (bei mehreren Servern)."),
             ("/fuse cards <spiel> <seltenheit>", "5 Karten einer Seltenheit → 1 der nächsten (bis Legendary)."),

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import discord
+import pytest
 
-from cogs.profile import ProfileView
+from cogs.profile import ProfileCog, ProfileView
+from game_stubs import Bot, Guild, Interaction, Member, db  # noqa: F401
 
 
 def test_profile_favorite_carousel_render_does_not_accumulate_fields():
@@ -28,3 +30,15 @@ def test_profile_favorite_carousel_render_does_not_accumulate_fields():
     assert len(first.fields) == 3
     assert len(second.fields) == 3
     assert len(third.fields) == 3
+
+
+@pytest.mark.asyncio
+async def test_bio_can_be_cleared_by_leaving_the_text_out(db):
+    guild = Guild()
+    bot = Bot(db, guild)
+    db.set_bio(guild.id, 1, "Alte Bio")
+
+    assert not ProfileCog.setbio.parameters[0].required
+    await ProfileCog.setbio.callback(ProfileCog(bot), Interaction(Member(1, guild), bot))
+
+    assert db.get_bio(guild.id, 1) is None

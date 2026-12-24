@@ -93,7 +93,9 @@ class FunCog(commands.Cog):
 
     @app_commands.command(name="8ball", description="Stelle der magischen Miesmuschel eine Frage.")
     @app_commands.describe(frage="Deine Ja/Nein-Frage")
-    async def eightball(self, interaction: discord.Interaction, frage: str) -> None:
+    async def eightball(
+        self, interaction: discord.Interaction, frage: app_commands.Range[str, 1, 1024]
+    ) -> None:
         embed = discord.Embed(color=0x2C2F33)
         embed.add_field(name="🎱 Frage", value=frage, inline=False)
         embed.add_field(name="Antwort", value=f"*{random.choice(EIGHTBALL)}*", inline=False)

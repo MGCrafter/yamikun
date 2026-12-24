@@ -242,7 +242,7 @@ fließen ins `/profile`.
 | `/buy <item>` | Kauft ein Item |
 
 - **🍀 Glücksbringer** (20.000): erhöhte Gewinnchance für die nächsten 5
-  Coinflip-/Slots-Spiele (Coinflip 65 %, Slots stärker gewichtet).
+  Coinflip-/Slots-Spiele (Coinflip 65 %, Slots ~4,8 % und RTP ~99 %).
 - **⚡ XP-Boost** (10.000): doppelte XP (Nachrichten & Voice) für 60 Minuten.
 
 ### Profil (`/profile`, `/setbio`, `/setfavcard`)
@@ -424,7 +424,7 @@ Log-Channel, Panel-Titel/-Text, Themen verwalten):
 |---|---|---|
 | `/gamecards [user]` | Zeigt die erspielten Sammelkarten | alle |
 | `/gamecard <karte>` | Zeigt eine einzelne Karte (Bild + Seltenheit) | alle |
-| `/trade @user [karte] [tokens]` | Karten tauschen oder mit Coins kaufen/draufzahlen (beidseitige Bestätigung) | alle |
+| `/trade @user [karte] [tokens] [wunschkarte]` | Karten tauschen oder mit Coins kaufen/draufzahlen (beidseitige Bestätigung) | alle |
 | `/discard <karte> [anzahl]` | Karten aus der eigenen Sammlung entfernen (mit Rückfrage) | alle |
 | `/rewardserver` | Wählen, auf welchem Server die Karten-Drop-Meldungen ankommen (wenn man auf mehreren Servern dasselbe Spiel spielt) | alle |
 | `/fuse cards <spiel> <seltenheit>` | **5 Karten einer Seltenheit → 1 zufällige der nächsten** (Common→…→Legendary) | alle |
