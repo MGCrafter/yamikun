@@ -104,8 +104,8 @@ def _timestamp(text: Optional[str]) -> Optional[float]:
     return None
 
 
-def _is_oldest_first(entries: list[dict]) -> bool:
-    """Manche Feeds hängen neue Einträge hinten an. Das verrät nur das Datum.
+def _is_oldest_first(entries: list[dict]) -> Optional[bool]:
+    """Manche Feeds hängen neue Einträge hinten an. None, wenn das Datum dazu nichts sagt.
 
     Dafür müssen fast alle Schritte aufwärts gehen und der oberste Eintrag darf nicht der neuere
     sein. Sonst ginge in Feeds, die nach letzter Aktivität sortiert sind, der neueste verloren.
@@ -113,11 +113,14 @@ def _is_oldest_first(entries: list[dict]) -> bool:
     dates = [date for entry in entries[:FEED_WINDOW] if (date := _timestamp(entry["date"])) is not None]
     pairs = list(zip(dates, dates[1:]))
     rising, falling = sum(a < b for a, b in pairs), sum(a > b for a, b in pairs)
-    return rising > 9 * falling and dates[0] < dates[-1]
+    return (rising > 9 * falling and dates[0] < dates[-1]) if rising or falling else None
 
 
-def read_feed(content: bytes) -> tuple[list[dict], bool]:
-    """Alle Einträge, neueste zuerst und jede ID nur einmal, und ob der Feed umgekehrt sortiert war."""
+def read_feed(content: bytes) -> tuple[list[dict], Optional[bool]]:
+    """Alle Einträge, neueste zuerst und jede ID nur einmal, und ob der Feed umgekehrt sortiert war.
+
+    None heißt: Es gibt kein brauchbares Datum, die Reihenfolge ist die des Feeds.
+    """
     entries = parse_feed(content)
     oldest_first = _is_oldest_first(entries)
     if oldest_first:
@@ -226,6 +229,12 @@ class AnnouncerCog(commands.Cog):
                 # war. Ohne diesen Vermerk gälte auch ihr erster Beitrag als alt.
                 self.db.set_feed_known_ids(feed["id"], [])
             return
+        if oldest_first is None and known and 0 < len(every) - len(known) <= MAX_POSTS_PER_POLL:
+            # Ohne Datum hilft nur der Vergleich mit dem letzten Stand: Steht er unverändert oben
+            # und ist nur unten etwas dazugekommen, hängt der Feed Neues hinten an.
+            top = [entry["id"] for entry in every[:len(known)]]
+            if known in (top, top[::-1]):
+                every.reverse()
         entries = every[:FEED_WINDOW]
         ids = [entry["id"] for entry in entries]
         # Ist nicht erkennbar, was neu ist, merkt sich der Bot nur den Stand (known = ids).

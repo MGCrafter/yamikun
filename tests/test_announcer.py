@@ -172,6 +172,26 @@ async def test_pinned_old_entry_does_not_turn_the_order_around(world):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("start", [("1",), ("1", "2", "3")])
+async def test_feed_without_dates_that_grows_at_its_end_announces_new_entries(world, start):
+    await world.add(*start)
+    assert await world.poll(*start) == []
+    assert await world.poll(*start, "4") == ["4"]
+    assert await world.poll(*start, "4") == []
+    world.send.side_effect = http_error(403, discord.Forbidden)
+    await world.poll(*start, "4", "5")
+    world.send.side_effect = None
+    assert await world.poll(*start, "4", "5", "6") == ["5", "6"]
+
+
+@pytest.mark.asyncio
+async def test_feed_without_dates_that_suddenly_shows_its_archive_stays_silent(world):
+    await world.add("c", "b", "a")
+    assert await world.poll("c", "b", "a", *(f"alt{number}" for number in range(10))) == []
+    assert await world.poll("d", "c", "b", "a", *(f"alt{number}" for number in range(9))) == ["d"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("dates", [
     (3, 1, 5, 2, 7, 4), (3, 5), (1, 2, 3), tuple(range(1, 30)),  # nach letzter Aktivität oder Bearbeitung sortiert
 ])
