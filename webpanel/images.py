@@ -69,11 +69,18 @@ class ImageRejected(ValueError):
         self.code = code
 
 
+def disk_is_full(directory: Path, needed: int) -> bool:
+    """True, wenn nach ``needed`` weiteren Bytes zu wenig Platz für die Datenbank bliebe."""
+    if shutil.disk_usage(directory).free - needed >= MIN_FREE_BYTES:
+        return False
+    logger.warning("Der Datenträger ist fast voll, das Panel nimmt keine Bilder mehr an.")
+    return True
+
+
 def _make_directory(directory: Path, needed: int) -> None:
-    """Legt den Ordner an. Wirft, wenn nach ``needed`` Bytes zu wenig Platz für die Datenbank bliebe."""
+    """Legt den Ordner an. Wirft, wenn dort kein Platz für ``needed`` Bytes ist."""
     directory.mkdir(parents=True, exist_ok=True)
-    if shutil.disk_usage(directory).free - needed < MIN_FREE_BYTES:
-        logger.warning("Der Datenträger ist fast voll, das Panel nimmt keine Bilder mehr an.")
+    if disk_is_full(directory, needed):
         raise ImageRejected("disk_full")
 
 

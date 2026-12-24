@@ -19,6 +19,7 @@ import cogs.webpanel as webpanel
 import webpanel.bodies as bodies
 import webpanel.images as images
 from cogs.webpanel import SESSION_COOKIE
+from webpanel import constants
 from webpanel.constants import MIN_FREE_BYTES
 from test_access_control import Role, db, panel, post  # noqa: F401
 from test_webpanel_announce import NEW, OLD, announce, channel, picture, REJECTED  # noqa: F401
@@ -161,7 +162,7 @@ async def test_only_upload_routes_accept_files(panel):
 @pytest.mark.parametrize("packed", [False, True])
 async def test_files_above_the_limit_are_refused_and_not_kept(panel, path, limit, code, packed, monkeypatch):
     opened, original = [], bodies.SpooledTemporaryFile
-    monkeypatch.setattr(bodies, "SpooledTemporaryFile", lambda *args: opened.append(original(*args)) or opened[-1])
+    monkeypatch.setattr(bodies, "SpooledTemporaryFile", lambda *args, **kwargs: opened.append(original(*args, **kwargs)) or opened[-1])
     body = file_part(b"\0" * (limit * MB + 1)) + b"--xx--\r\n"
     headers = {**MULTIPART, "Content-Encoding": "gzip"} if packed else MULTIPART
     assert await raw(panel, f"/api/g/111/{path}", gzip.compress(body, 1) if packed else body, headers) == (400, code)
@@ -562,6 +563,52 @@ async def test_many_uploads_at_once_do_not_use_up_the_reserve(panel, monkeypatch
     ), return_exceptions=True)
     assert len(stored(panel, "welcome")) <= 2
     assert {result.code for result in results if isinstance(result, images.ImageRejected)} == {"disk_full"}
+
+
+@pytest.mark.asyncio
+async def test_unfinished_uploads_do_not_use_up_the_reserve(panel, monkeypatch):
+    """Wer das Ende eines Uploads zurückhält, belegt den Platz, solange er will."""
+    opened, original, release = [], bodies.SpooledTemporaryFile, asyncio.Event()
+
+    def open_file(*args, **kwargs):
+        opened.append(original(*args, **kwargs))
+        return opened[-1]
+
+    def left():
+        """Freier Platz über der Reserve. Bis 2 MB bleibt ein Upload im Speicher."""
+        return 9 * MB - sum(os.fstat(file.fileno()).st_size for file in opened if not file.closed and file._rolled)
+
+    async def held(path, size):
+        async def body():
+            yield file_part(b"\0" * size)[:-2]
+            await release.wait()
+            yield b"\r\n--xx--\r\n"
+        return await raw(panel, path, body(), MULTIPART)
+
+    monkeypatch.setattr(bodies, "SpooledTemporaryFile", open_file)
+    monkeypatch.setattr(images.shutil, "disk_usage", lambda _path: disk(MIN_FREE_BYTES + left()))
+    first = asyncio.create_task(held("/api/g/111/welcome/upload", 4 * MB))
+    try:
+        while left() > 5.5 * MB:
+            await asyncio.sleep(0.01)
+        # Die Antwort muss kommen, bevor der Upload fertig ist.
+        assert await asyncio.wait_for(held("/api/g/111/boost/upload", 6 * MB), 5) == (400, "disk_full")
+        assert opened[1].closed and not first.done() and left() >= 5 * MB
+    finally:
+        release.set()
+        await asyncio.wait([first])
+    assert first.result() == (400, "type")  # der Platz reichte, nur ist es kein Bild
+
+
+@pytest.mark.asyncio
+async def test_uploads_wait_on_the_disk_that_is_checked(panel, monkeypatch):
+    """Der Temp-Ordner des Systems kann winzig sein oder auf einer anderen Platte liegen."""
+    folders, original = [], bodies.SpooledTemporaryFile
+    monkeypatch.setattr(bodies, "SpooledTemporaryFile", lambda *args, **kwargs: folders.append(kwargs.get("dir")) or original(*args, **kwargs))
+    monkeypatch.setattr(images.shutil, "disk_usage", lambda path: disk(
+        10**12 if path in (constants.DATA_DIR, panel.static / "welcome") else 0))
+    assert (await upload(panel, "welcome/upload"))[0] == 200
+    assert folders == [constants.DATA_DIR]
 
 
 # --- Willkommen, Boost und Avatar --------------------------------------------------------------

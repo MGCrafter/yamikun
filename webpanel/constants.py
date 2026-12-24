@@ -43,9 +43,10 @@ EMOJI_MAX = 100  # das längste Server-Emoji <a:name:id> hat 57 Zeichen
 COIN_AMOUNT_MAX = 1_000_000_000
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-# Hochgeladene Karten-Bilder. Über DATA_DIR auf einen persistenten Ordner
-# umlenkbar (z.B. /data in Containern). Lokal: aktuelles Verzeichnis.
-STATIC_DIR = Path(os.environ.get("DATA_DIR", ".")) / "static"
+# Datenbank und hochgeladene Bilder. Auf einen persistenten Ordner umlenkbar
+# (z.B. /data in Containern). Lokal: aktuelles Verzeichnis.
+DATA_DIR = Path(os.environ.get("DATA_DIR", "."))
+STATIC_DIR = DATA_DIR / "static"
 # Mitgelieferte Design-Assets (Logo etc.) — liegen im Repo, immer verfügbar.
 ASSETS_DIR = PROJECT_ROOT / "webassets"
 # Gebautes React-Frontend (Vite). Existiert erst nach `npm run build`.

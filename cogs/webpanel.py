@@ -484,6 +484,7 @@ class WebPanelCog(commands.Cog):
         except BodyRejected as exc:
             code = {
                 "file_size": getattr(handler, "file_size_code", "size"), "text_size": "too_long",
+                "disk_full": "disk_full",
             }.get(exc.code, "bad_request")
             raise self._err(web.HTTPBadRequest, code) from exc
 

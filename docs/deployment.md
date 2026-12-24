@@ -146,6 +146,7 @@ Für den persistenten Speicher pro Discord-Server einplanen:
 
 Datenbank und Kartenbilder kommen dazu. Sind weniger als 200 MB frei, nimmt der Bot
 keine neuen Bilder und Anhänge mehr an, damit er die Datenbank weiter speichern kann.
+Auch laufende Uploads liegen auf diesem Speicher und zählen dabei mit.
 
 Vor größeren Updates ein konsistentes SQLite-Backup erstellen:
 
