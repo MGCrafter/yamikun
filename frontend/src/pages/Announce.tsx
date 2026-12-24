@@ -145,6 +145,11 @@ export default function Announce() {
     clearComposer();
     draft.current?.restore();
     draft.current = null;
+    // Der Channel ist jetzt wieder Pflicht, soll aber nicht sofort als Fehler dastehen.
+    // Ein zu langer Entwurf dagegen schon, sonst bleibt „Senden“ ohne Erklärung aus.
+    v.reset();
+    v.blur("title")();
+    v.blur("content")();
   }
 
   function startEdit(m: SentMessage) {

@@ -159,7 +159,10 @@ export default function ReactionRoles() {
       return rest.length ? rest : [EMPTY_ROW];
     });
     setActiveRow(0);
-    if (done.length) setDoneMessage(messageId.trim());
+    if (done.length) {
+      setDoneMessage(messageId.trim());
+      v.reset(); // Die nächste Nachrichten-ID soll nicht schon beim Tippen als falsch gelten.
+    }
     void reload();
     setBusy(false);
   }

@@ -149,6 +149,7 @@ export default function Tickets() {
     setPanelBusy(true);
     try {
       await api.post(`/api/g/${gid}/tickets/disable`, {});
+      pv.reset(); // Der Channel ist jetzt leer, das soll nicht sofort als Fehler dastehen.
       push("ok", "Ticket-System deaktiviert.");
       reload();
     } catch (err) {
