@@ -17,6 +17,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from cogs.results import answer_click, show_result
+
 logger = logging.getLogger("oaken-tower-bot")
 
 MAX_BET: int = 10000
@@ -113,6 +115,10 @@ class BlackjackView(discord.ui.View):
                 "Das ist nicht dein Blackjack-Spiel.", ephemeral=True
             )
             return False
+        if all(hand.done for hand in self.hands):
+            # Die Runde ist vorbei, die Nachricht aber nicht aktuell: Ergebnis noch einmal zeigen.
+            await self._refresh(interaction)
+            return False
         return True
 
     def _update_buttons(self) -> None:
@@ -145,11 +151,12 @@ class BlackjackView(discord.ui.View):
             self._settle()
             for child in self.children:
                 child.disabled = True
-            await interaction.response.edit_message(embed=self._render_final(), view=self)
+            await answer_click(interaction, self.message, embed=self._render_final(), view=self)
+            # Erst jetzt: Kam das Ergebnis nicht an, zeigt es der nächste Klick oder der Timeout.
             self.stop()
         else:
             self._update_buttons()
-            await interaction.response.edit_message(embed=self._render(), view=self)
+            await answer_click(interaction, self.message, embed=self._render(), view=self)
 
     def _settle(self) -> None:
         if self.finished:
@@ -191,8 +198,7 @@ class BlackjackView(discord.ui.View):
         self.finished = True
 
     async def on_timeout(self) -> None:
-        if self.finished:
-            return
+        timed_out = not self.finished
         for hand in self.hands:
             hand.done = True
         self._settle()
@@ -200,7 +206,7 @@ class BlackjackView(discord.ui.View):
             child.disabled = True
         if self.message:
             try:
-                await self.message.edit(embed=self._render_final(timed_out=True), view=self)
+                await self.message.edit(embed=self._render_final(timed_out=timed_out), view=self)
             except discord.HTTPException:
                 pass
 
@@ -341,7 +347,10 @@ class DuelChallengeView(discord.ui.View):
         return True
 
     async def on_timeout(self) -> None:
-        if self.resolved or self.message is None:
+        if self.resolved:
+            return
+        self.resolved = True
+        if self.message is None:
             return
         for child in self.children:
             child.disabled = True  # type: ignore[attr-defined]
@@ -383,18 +392,22 @@ class DuelChallengeView(discord.ui.View):
             return
         game = DuelGameView(self.cog, self.challenger, self.opponent, self.bet, game_id)
         game.message = self.message
+        # Wer als Zweiter spielt, kennt schon das Ergebnis des anderen und ist im Vorteil.
+        game.current = random.randrange(2)
+        game._advance_to_active()
         # Haben beide direkt 21, gibt es nichts mehr zu spielen.
         over = all(game.done.values())
         if over:
             game._settle()
-        try:
-            await interaction.response.edit_message(
-                content=None, embed=game._render(final=over), view=None if over else game
+            await answer_click(
+                interaction, self.message, content=None, embed=game._render(final=True), view=None
             )
+            return
+        try:
+            await interaction.response.edit_message(content=None, embed=game._render(), view=game)
         except Exception:
-            if not over:
-                self.db.refund_stakes(game_id)
-                await self._show_failed_start()
+            self.db.refund_stakes(game_id)
+            await self._show_failed_start()
             raise
 
     async def _show_failed_start(self) -> None:
@@ -447,6 +460,7 @@ class DuelGameView(discord.ui.View):
         self.done: dict[int, bool] = {p.id: False for p in self.players}
         self.current = 0
         self.finished = False
+        self.replaced = False  # nach einem Timeout spielt eine neue View weiter
         self.winner: discord.Member | None = None
         self.balances: dict[int, int] = {}
         # Wer schon mit 21 startet, ist sofort fertig.
@@ -468,8 +482,12 @@ class DuelGameView(discord.ui.View):
         if interaction.user.id not in (self.players[0].id, self.players[1].id):
             await interaction.response.send_message("Das ist nicht dein Duell.", ephemeral=True)
             return False
-        if self.finished:
+        if self.replaced:
             await interaction.response.defer()
+            return False
+        if all(self.done.values()):
+            # Das Duell ist vorbei, die Nachricht aber nicht aktuell: Ergebnis noch einmal zeigen.
+            await self._after_action(interaction)
             return False
         if interaction.user.id != self._current_player().id:
             await interaction.response.send_message(
@@ -484,14 +502,15 @@ class DuelGameView(discord.ui.View):
             self._settle()
             for child in self.children:
                 child.disabled = True  # type: ignore[attr-defined]
-            await interaction.response.edit_message(embed=self._render(final=True), view=self)
+            await answer_click(interaction, self.message, embed=self._render(final=True), view=self)
+            # Erst jetzt: Kam das Ergebnis nicht an, zeigt es der nächste Klick oder der Timeout.
             self.stop()
             return
         # Nächsten spielbereiten Spieler wählen.
         if self.done[self._current_player().id]:
             self.current = (self.current + 1) % len(self.players)
             self._advance_to_active()
-        await interaction.response.edit_message(embed=self._render(), view=self)
+        await answer_click(interaction, self.message, embed=self._render(), view=self)
 
     def _settle(self) -> None:
         if self.finished:
@@ -532,8 +551,7 @@ class DuelGameView(discord.ui.View):
         self.finished = True
 
     async def on_timeout(self) -> None:
-        if self.finished:
-            return
+        timed_out = not self.finished
         # Nur wer am Zug war, bleibt stehen. Sonst könnte man durch Abwarten gewinnen,
         # ohne dass der andere je ziehen durfte.
         self.done[self._current_player().id] = True
@@ -545,13 +563,13 @@ class DuelGameView(discord.ui.View):
             child.disabled = True  # type: ignore[attr-defined]
         if self.message:
             try:
-                await self.message.edit(embed=self._render(final=True, timed_out=True), view=self)
+                await self.message.edit(embed=self._render(final=True, timed_out=timed_out), view=self)
             except discord.HTTPException:
                 pass
 
     async def _continue_after_timeout(self) -> None:
         """Gibt dem anderen Spieler eine frische View, denn die abgelaufene nimmt keine Klicks an."""
-        self.finished = True
+        self.replaced = True
         game = DuelGameView(self.cog, *self.players, self.bet, self.game_id)
         game.deck, game.hands, game.done = self.deck, self.hands, self.done
         game.current, game.message = self.current, self.message
@@ -661,8 +679,7 @@ class BlackjackCog(commands.Cog):
         # Sofortiger natürlicher Blackjack → direkt abrechnen, keine Buttons.
         if is_blackjack(view.hands[0].cards):
             view._settle()
-            await interaction.response.send_message(embed=view._render_final())
-            view.message = await interaction.original_response()
+            await show_result(interaction, view._render_final())
             return
 
         view._update_buttons()
@@ -710,7 +727,8 @@ class BlackjackCog(commands.Cog):
             title="🃏 Blackjack-Duell",
             description=(
                 f"{interaction.user.mention} fordert {gegner.mention} heraus!\n"
-                f"Einsatz: **{_fmt(einsatz)}** {coin} pro Person · Gewinner kassiert **{_fmt(einsatz * 2)}** {coin}.\n\n"
+                f"Einsatz: **{_fmt(einsatz)}** {coin} pro Person · Gewinner kassiert **{_fmt(einsatz * 2)}** {coin}.\n"
+                "Wer anfängt, wird ausgelost.\n\n"
                 f"{gegner.mention}, nimmst du an?"
             ),
             color=0x7C3AED,
