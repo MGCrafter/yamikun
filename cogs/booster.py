@@ -18,7 +18,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from cogs.gamecards import RARITIES, RARITY_ORDER, rarity_lines
+from cogs.gamecards import NAME_MAX, RARITIES, RARITY_ORDER, game_choices, rarity_lines
 from cogs.pages import send_pages
 from cogs.permissions import require_global_owner
 from cogs.uiembeds import reward_embed, VIOLET
@@ -130,8 +130,7 @@ async def _game_with_cards_autocomplete(interaction: discord.Interaction, curren
     """Spiele, für die es erspielte Karten gibt (nur die lassen sich als Pack kaufen)."""
     db = interaction.client.db  # type: ignore[attr-defined]
     games = sorted({g for _cid, _n, _r, _u, g in db.list_custom_cards(interaction.guild_id) if g})
-    cur = current.lower()
-    return [app_commands.Choice(name=g[:100], value=g) for g in games if cur in g][:25]
+    return game_choices(games, current)
 
 
 async def _owned_game_pack_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
@@ -143,7 +142,7 @@ async def _owned_game_pack_autocomplete(interaction: discord.Interaction, curren
     for pt, n in owned.items():
         if _is_game_pack(pt):
             g = _game_of(pt)
-            if cur in g:
+            if cur in g and len(g) <= NAME_MAX:  # siehe game_choices
                 out.append(app_commands.Choice(name=f"{g} ({n}×)"[:100], value=g))
     return out[:25]
 
@@ -605,7 +604,7 @@ class BoosterCog(commands.Cog):
     @app_commands.describe(name="Kartenname", seltenheit="Seltenheit", bild_url="Bild-URL (Pflicht, http/https)")
     @app_commands.choices(seltenheit=[app_commands.Choice(name=RARITIES[r]["label"], value=r) for r in RARITIES])
     async def add(
-        self, interaction: discord.Interaction, name: str,
+        self, interaction: discord.Interaction, name: app_commands.Range[str, 1, NAME_MAX],
         seltenheit: app_commands.Choice[str], bild_url: str,
     ) -> None:
         if not await require_global_owner(interaction, "Yami-Karten anlegen, sie gelten auf allen Servern"):

@@ -16,6 +16,7 @@ import datetime
 import logging
 import re
 import time
+from collections.abc import Iterable
 
 import discord
 from discord import app_commands
@@ -30,6 +31,7 @@ logger = logging.getLogger("oaken-tower-bot")
 DEFAULT_INTERVAL_MIN = 30  # Minuten pro Karte (Standard für neue Spiele)
 DEFAULT_DAILY_CAP = 12     # max. Karten/Tag (Standard für neue Spiele)
 SETTLE_MINUTES = 10.0
+NAME_MAX = 100             # Karten- und Spielnamen stehen in Discord-Auswahllisten
 
 
 def reward_limits(guild: discord.Guild, interval_min: int, daily_cap: int) -> tuple[int, int]:
@@ -127,9 +129,20 @@ async def _custom_card_autocomplete(interaction: discord.Interaction, current: s
     ][:25]
 
 
+def game_choices(games: Iterable[str], current: str) -> list[app_commands.Choice[str]]:
+    """Vorschläge für Spielnamen.
+
+    Zu lange Namen aus der Zeit vor der Längengrenze fehlen hier und müssen getippt werden.
+    Discord würde sonst die ganze Liste ablehnen.
+    """
+    cur = current.lower()
+    return [
+        app_commands.Choice(name=g, value=g) for g in games if cur in g.lower() and len(g) <= NAME_MAX
+    ][:25]
+
+
 async def _game_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
-    games = interaction.client.db.list_reward_games(interaction.guild_id)  # type: ignore[attr-defined]
-    return [app_commands.Choice(name=g[:100], value=g) for g in games if current.lower() in g][:25]
+    return game_choices(interaction.client.db.list_reward_games(interaction.guild_id), current)  # type: ignore[attr-defined]
 
 
 def _collection_choices(
@@ -643,6 +656,10 @@ class GameCardsCog(commands.Cog):
         await self.bot.wait_until_ready()
 
     async def _credit(self, guild: discord.Guild, member: discord.Member, seconds: float, game: str | None) -> None:
+        # Der Loop rechnet alle SETTLE_MINUTES ab. Liegt viel mehr dazwischen, stand der Rechner
+        # still, und gespielt wurde höchstens eine Runde lang.
+        if seconds > 2 * SETTLE_MINUTES * 60:
+            seconds = SETTLE_MINUTES * 60
         secs = int(seconds)
         if secs <= 0:
             return
@@ -663,7 +680,10 @@ class GameCardsCog(commands.Cog):
             granted += 1
         if granted_today >= daily_cap:
             acc = min(acc, interval - 1)
-        self.db.set_playtime(guild.id, member.id, acc, day, granted_today, game)
+        pack_type = "game:" + (game or "").strip().lower()
+        with self.db.transaction():  # ohne Packs darf auch die Spielzeit nicht verbraucht sein
+            self.db.set_playtime(guild.id, member.id, acc, day, granted_today, game)
+            total = self.db.add_packs(guild.id, member.id, pack_type, granted) if granted else 0
         if granted <= 0:
             return
         # Statt direkter Karte gibt es jetzt Spiel-Booster-Packs, die der User selbst öffnet.
@@ -671,8 +691,6 @@ class GameCardsCog(commands.Cog):
 
         from cogs.uiembeds import reward_embed, LIME
 
-        pack_type = "game:" + (game or "").strip().lower()
-        total = self.db.add_packs(guild.id, member.id, pack_type, granted)
         emote = resolve_booster_emoji(guild, self.db, game or "")
         embed = reward_embed(
             badge="⚡  REWARD FREIGESCHALTET",
@@ -930,10 +948,14 @@ class GameCardsCog(commands.Cog):
     async def addgame(
         self,
         interaction: discord.Interaction,
-        spiel: str,
+        spiel: app_commands.Range[str, 1, NAME_MAX],
         intervall: app_commands.Range[int, 1, 1440] = DEFAULT_INTERVAL_MIN,
         tageslimit: app_commands.Range[int, 1, 100] = DEFAULT_DAILY_CAP,
     ) -> None:
+        spiel = spiel.strip()  # mit Leerzeichen passt der Name nicht zur Discord-Aktivität
+        if not spiel:
+            await interaction.response.send_message("⚠️ Der Spielname darf nicht leer sein.", ephemeral=True)
+            return
         wanted = (intervall, tageslimit)
         intervall, tageslimit = reward_limits(interaction.guild, intervall, tageslimit)
         self.db.add_reward_game(interaction.guild_id, spiel, intervall, tageslimit)
@@ -957,6 +979,7 @@ class GameCardsCog(commands.Cog):
     @app_commands.describe(spiel="Welches Spiel entfernen?")
     @app_commands.autocomplete(spiel=_game_autocomplete)
     async def removegame(self, interaction: discord.Interaction, spiel: str) -> None:
+        spiel = spiel.strip()
         if self.db.remove_reward_game(interaction.guild_id, spiel):
             await interaction.response.send_message(f"🗑️ **{spiel}** entfernt.", ephemeral=True)
         else:
@@ -995,7 +1018,9 @@ class GameCardsCog(commands.Cog):
         alias="Zusätzlicher Discord-Name, z.B. Valorant Tracker",
     )
     @app_commands.autocomplete(spiel=_game_autocomplete)
-    async def addalias(self, interaction: discord.Interaction, spiel: str, alias: str) -> None:
+    async def addalias(
+        self, interaction: discord.Interaction, spiel: str, alias: app_commands.Range[str, 1, NAME_MAX]
+    ) -> None:
         spiel = spiel.strip()
         alias = alias.strip()
         if not spiel or not alias:
@@ -1060,8 +1085,8 @@ class GameCardsCog(commands.Cog):
     async def addcard(
         self,
         interaction: discord.Interaction,
-        spiel: str,
-        name: str,
+        spiel: app_commands.Range[str, 1, NAME_MAX],
+        name: app_commands.Range[str, 1, NAME_MAX],
         seltenheit: app_commands.Choice[str],
         bild_url: str,
     ) -> None:
