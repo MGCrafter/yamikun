@@ -553,10 +553,22 @@ def test_an_old_blocked_word_without_visible_characters_blocks_nobody(store):
     assert saved["blocked_words"] == ["böse"] and settings(saved)["blocked_words"] == ["böse"]
 
 
-def test_a_title_or_custom_command_needs_visible_text(store):
+def test_a_title_needs_visible_text(store):
     assert "sichtbaren" in run(Engine(store, "999"), "!title \u3164\u2800", uid="100")["reply"]
-    with pytest.raises(ValueError):
-        settings({**DEFAULTS, "custom_commands": [custom_command(response="\u3164\ufe0f")]})
+
+
+@pytest.mark.parametrize("text", ["\u2800", "\u3164", "\u3164\ufe0f", "\u2800 \u2800", "\u115f", "\uffa0", "\u034f"])
+def test_a_blank_line_stays_a_valid_reply_and_timer(text):
+    # Ein „!clear“ schickt absichtlich eine leere Zeile. Alte Einträge dieser Art dürfen kein Speichern blockieren.
+    saved = settings({**DEFAULTS, "custom_commands": [custom_command(response=text)], "auto_messages": [auto_message(text=text, name=text)]})
+    assert saved["custom_commands"][0]["response"] == saved["auto_messages"][0]["text"] == text
+
+
+@pytest.mark.parametrize("text", ["\u200b", "\ufeff \u200d", "\u00ad", "\U000e0041", "\u00a0\u3000"])
+def test_a_reply_and_timer_need_some_content(text):
+    for broken in ({"custom_commands": [custom_command(response=text)]}, {"auto_messages": [auto_message(text=text)]}):
+        with pytest.raises(ValueError):
+            settings({**DEFAULTS, **broken})
 
 
 def test_spam_window_expires(store):
