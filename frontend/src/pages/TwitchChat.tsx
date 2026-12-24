@@ -32,6 +32,8 @@ type Data = {
   moderation_log?: { login: string; reason: string; action: string; created: number; outcome: string }[];
   reserved_command_names?: string[];
   diagnostics?: Diagnostics;
+  spotify?: { configured: boolean; connected: boolean; needs_reconnect: boolean; command_conflict: boolean };
+  spotify_authorize_url?: string;
 };
 const ERRORS: Record<string, string> = {
   state: "Die Anmeldung ist abgelaufen oder gehört zu einem anderen Anmeldeversuch. Bitte starte sie in diesem Browser erneut.",
@@ -49,6 +51,10 @@ const ERRORS: Record<string, string> = {
   game_in_progress: "Beende zuerst deine offenen Blackjack-Runden und Duellanfragen.",
   network: "Keine Verbindung zum Server. Prüfe dein Internet und versuche es noch einmal.",
   settings_changed: "Nicht gespeichert: Die Einstellungen wurden inzwischen an anderer Stelle geändert, zum Beispiel in einem zweiten Tab.",
+  spotify_not_configured: "Die Spotify-Anbindung wird noch eingerichtet.",
+  spotify_state: "Die Spotify-Freigabe ist abgelaufen. Starte die Verbindung erneut im selben Browser.",
+  spotify_denied: "Die Spotify-Freigabe wurde abgebrochen.",
+  spotify_unavailable: "Spotify konnte nicht verbunden werden. Bitte versuche es erneut.",
 };
 const STATUS: Record<string, string> = {
   connected: "Im Chat verbunden", connecting: "Verbindung wird aufgebaut", disabled: "Bot ist pausiert",
@@ -155,6 +161,7 @@ export default function TwitchChat() {
       const next = await request(path, data?.csrf, body, savesDraft ? version : undefined);
       revision.current += 1;
       if (path === "logout") { setLoggedOut(true); return; }
+      if (next.spotify_authorize_url) { window.location.assign(next.spotify_authorize_url); return; }
       if (savesDraft) draft.saved(draft.values);
       setData(next);
       setNotice(success);
@@ -173,6 +180,7 @@ export default function TwitchChat() {
 
   const auth = Boolean(data?.authenticated);
   const channel = data?.channel;
+  const spotify = data?.spotify;
   const outdated = !busy && draft.dirty && channel !== undefined && channel.version !== version;
   // Genau diese Eingaben sind schon gespeichert, zum Beispiel weil beim Speichern nur die Antwort verloren ging.
   if (outdated && same(formSettings(), channel.settings)) {
@@ -216,6 +224,7 @@ export default function TwitchChat() {
           </div>}
           {notice && <div className="twitch-feedback" role="status">{notice}</div>}
           {params.get("connected") === "bot" && <div className="twitch-feedback">Botkonto verbunden. Streamer können Yami jetzt hinzufügen.</div>}
+          {params.get("connected") === "spotify" && <div className="twitch-feedback" role="status">Spotify ist verbunden.</div>}
         </div>
 
         {!auth ? <section className="twitch-hero grid items-center gap-12 py-12 lg:grid-cols-[1.15fr_1fr] lg:py-20">
@@ -289,6 +298,17 @@ export default function TwitchChat() {
                 <Section title="Eigene Commands">
                   <TwitchCustomCommands commands={settings.custom_commands ?? []} prefix={prefix} channel={data?.user?.login ?? "dein_channel"} botName={data?.bot_login ?? "Yami"} reserved={data?.reserved_command_names ?? []} onChange={commands => update("custom_commands", commands)} />
                 </Section>
+                {spotify && (spotify.configured || spotify.connected || spotify.needs_reconnect) && <Section title="Spotify">
+                  <p className="mb-4 text-sm text-muted">
+                    Mit <code>{prefix}spotify</code> können Zuschauer den aktuellen Song und die gerade laufende öffentliche Playlist im Chat abrufen, solange Yami im Kanal aktiv ist.
+                  </p>
+                  {spotify.needs_reconnect && <p className="mb-4 text-sm text-muted">Erneuere die Spotify-Freigabe, um den Befehl wieder zu nutzen.</p>}
+                  {spotify.command_conflict && <p className="mb-4 text-sm text-muted">Der Name <code>{prefix}spotify</code> ist bereits belegt. Benenne den eigenen Command oder Alias um, um den Spotify-Befehl zu nutzen.</p>}
+                  <div className="flex flex-wrap gap-3">
+                    {spotify.configured && <button type="button" className="btn-primary" onClick={() => void action("spotify/connect", {}, "")}>{spotify.connected || spotify.needs_reconnect ? "Spotify erneut verbinden" : "Spotify verbinden"}</button>}
+                    {(spotify.connected || spotify.needs_reconnect) && <button type="button" className="btn btn-ghost" onClick={() => void action("spotify/disconnect", {}, "Spotify getrennt.")}>Spotify trennen</button>}
+                  </div>
+                </Section>}
                 <Section title="Automatische Nachrichten">
                   <TwitchAutoMessages messages={settings.auto_messages ?? []} botName={data?.bot_login ?? "Yami"} onChange={messages => update("auto_messages", messages)} />
                 </Section>

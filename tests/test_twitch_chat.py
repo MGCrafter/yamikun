@@ -22,6 +22,13 @@ from cryptography.fernet import Fernet
 from db import Database
 from twitch_chat.commands import Engine
 from twitch_chat.service import SCOPES, Service, TwitchError
+from twitch_chat.spotify import (
+    ACCOUNTS as SPOTIFY_ACCOUNTS,
+    API as SPOTIFY_API,
+    NO_PLAYBACK,
+    SCOPE as SPOTIFY_SCOPE,
+    SpotifyError,
+)
 from twitch_chat.store import DEFAULTS, Store
 from webpanel.twitch_chat import SESSION, STATE, TwitchChatPanel, settings
 
@@ -1517,6 +1524,170 @@ async def test_custom_commands_api_roundtrip_legacy_tabs_and_webhook_delivery(pa
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_spotify_oauth_and_chat_only_use_the_connected_channels_account(panel):
+    panel, client = panel
+    service = panel.service
+    service.spotify.client_id = "spotify-client"
+    service.spotify.client_secret = "spotify-secret"
+    service.http = object()
+    playlist_a, playlist_b = "A" * 22, "B" * 22
+    track_a, track_b = "C" * 22, "D" * 22
+    active_playlist = playlist_a
+    active_track = track_a
+
+    async def spotify_request(http, method, url, **kwargs):
+        assert not panel.store.conn.in_transaction
+        if (method, url) == ("POST", SPOTIFY_ACCOUNTS + "/api/token"):
+            assert kwargs["data"] == {"grant_type": "authorization_code", "code": "test-code",
+                                      "redirect_uri": "https://yamikun.eu/twitch/callback/spotify"}
+            return {"access_token": "spotify-access", "refresh_token": "spotify-refresh", "expires_in": 3600,
+                    "scope": SPOTIFY_SCOPE}
+        assert method == "GET" and kwargs["headers"] == {"Authorization": "Bearer spotify-access"}
+        if url == SPOTIFY_API + "/me/player":
+            return {"is_playing": True, "device": {"is_private_session": False},
+                    "item": {"type": "track", "id": active_track, "is_local": False},
+                    "context": {"type": "playlist", "uri": "spotify:playlist:" + active_playlist}}
+        assert url == SPOTIFY_API + "/playlists/" + active_playlist
+        assert kwargs["params"] == {"fields": "public"}
+        return {"public": True}
+
+    service.spotify.request = AsyncMock(side_effect=spotify_request)
+    service.api = AsyncMock(return_value={"data": [{"is_sent": True}]})
+    login_session(panel, client)
+    initial = await (await client.get("/api/twitch/me")).json()
+    headers = {"X-CSRF-Token": "csrf"}
+    assert (await client.post("/api/twitch/spotify/connect")).status == 403
+    response = await client.post("/api/twitch/spotify/connect", headers=headers)
+    auth = urlsplit((await response.json())["spotify_authorize_url"])
+    assert auth.netloc == "accounts.spotify.com"
+    query = parse_qs(auth.query)
+    assert query["scope"] == [SPOTIFY_SCOPE]
+    callback = "/twitch/callback/spotify?state=" + query["state"][0] + "&code=test-code"
+
+    login_session(panel, client, "200")
+    response = await client.get(callback, allow_redirects=False)
+    assert response.headers["Location"] == "/twitch?error=spotify_state"
+    service.spotify.request.assert_not_awaited()
+    login_session(panel, client, "100")
+    response = await client.get(callback, allow_redirects=False)
+    assert response.headers["Location"] == "/twitch?connected=spotify"
+    response = await client.get(callback, allow_redirects=False)
+    assert response.headers["Location"] == "/twitch?error=spotify_state"
+    dashboard = await (await client.get("/api/twitch/me")).json()
+    assert dashboard["spotify"]["connected"] is True
+    assert dashboard["channel"]["version"] == initial["channel"]["version"]
+    assert "spotify-access" not in json.dumps(dashboard)
+    saved_credentials = panel.store.conn.execute("SELECT credentials FROM twitch_chat_spotify").fetchone()[0]
+    assert "spotify-refresh" not in saved_credentials
+
+    panel.store.configure("100", True, {**DEFAULTS, "prefix": "?"})
+    updated = await (await client.get("/api/twitch/me")).json()
+    assert updated["channel"]["version"] != initial["channel"]["version"]
+    assert run(service.engine, "!spotify", cid="200", now=time.time(), message_id="other-channel") == {}
+    playback_changes = ((playlist_a, track_a), (playlist_a, track_b), (playlist_b, track_a))
+    for index, (active_playlist, active_track) in enumerate(playback_changes):
+        run(service.engine, "?spotify", uid=str(10 + index), now=time.time(), message_id=f"spotify-{index}")
+        await deliver_stream_event(service)
+        message = service.api.await_args.kwargs["json"]["message"]
+        assert message.endswith(
+            f"Song: https://open.spotify.com/track/{active_track}"
+            f" | Playlist: https://open.spotify.com/playlist/{active_playlist}"
+        )
+        # Skip the normal send spacing so both viewer requests fit in this test.
+        with panel.store.conn:
+            panel.store.conn.execute("DELETE FROM twitch_chat_dispatch")
+
+    assert (await client.post("/api/twitch/spotify/disconnect")).status == 403
+    response = await client.post("/api/twitch/spotify/disconnect", headers=headers)
+    disconnected = await response.json()
+    assert disconnected["spotify"]["connected"] is False
+    assert disconnected["channel"]["version"] == updated["channel"]["version"]
+    assert disconnected["channel"]["settings"]["prefix"] == "?"
+    assert run(service.engine, "?spotify", now=time.time(), uid="90", message_id="disconnected") == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("private,playing,context_type,public,shows_song", [
+    (True, True, "playlist", True, False),
+    (False, False, "playlist", True, False),
+    (False, True, "album", True, True),
+    (False, True, "playlist", False, True),
+    (False, True, "playlist", SpotifyError(429), True),
+    (False, True, "playlist", TimeoutError(), True),
+])
+async def test_spotify_shares_current_song_only_when_playback_is_visible(store, configured, private, playing,
+                                                                       context_type, public, shows_song):
+    spotify = Service(store.conn, "https://yamikun.eu").spotify
+    track_id = "T" * 22
+    spotify.request = AsyncMock(side_effect=[
+        {"is_playing": playing, "device": {"is_private_session": private},
+         "item": {"type": "track", "is_local": False, "id": track_id},
+         "context": {"type": context_type, "uri": "spotify:playlist:" + "C" * 22}},
+        {"public": public} if isinstance(public, bool) else public,
+    ])
+    message = await spotify.playback(object(), "access")
+    assert message == (f"🎵 Spotify · Song: https://open.spotify.com/track/{track_id}" if shows_song else NO_PLAYBACK)
+    assert spotify.request.await_count == (2 if playing and not private and context_type == "playlist" else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("item", [
+    None,
+    {"type": "episode", "id": "T" * 22},
+    {"type": "track", "is_local": True, "id": "T" * 22},
+    {"type": "track", "id": "https://example.com/"},
+])
+async def test_spotify_only_links_catalog_songs(store, configured, item):
+    spotify = Service(store.conn, "https://yamikun.eu").spotify
+    spotify.request = AsyncMock(return_value={
+        "is_playing": True, "device": {"is_private_session": False}, "item": item, "context": None,
+    })
+    assert await spotify.playback(object(), "access") == NO_PLAYBACK
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_existing_custom_spotify_alias_takes_precedence(store, enabled):
+    with store.conn:
+        store.conn.execute("INSERT INTO twitch_chat_spotify VALUES(?,?,?)", ("100", "link", "encrypted"))
+    command = custom_command(aliases=["spotify"], enabled=enabled)
+    store.configure("100", True, {**DEFAULTS, "custom_commands": [command]})
+    result = run(Engine(store, "999"), "!spotify")
+    if enabled:
+        assert result["custom_command_id"] == command["id"]
+    else:
+        assert result == {}
+
+
+@pytest.mark.asyncio
+async def test_spotify_refresh_persists_replacement_credentials_and_cancels_on_disconnect(store, configured):
+    service = Service(store.conn, "https://yamikun.eu")
+    service.http = object()
+    spotify = service.spotify
+    spotify.client_id, spotify.client_secret = "client", "secret"
+    credentials = service.encrypt({"access_token": "old-access", "refresh_token": "old-refresh", "expires_at": 0})
+    with store.conn:
+        store.conn.execute("INSERT INTO twitch_chat_spotify VALUES(?,?,?)", ("100", "link", credentials))
+    spotify.request = AsyncMock(side_effect=[
+        {"access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 3600}, {},
+    ])
+    assert await spotify.playback_reply(service.http, "100", "link") == NO_PLAYBACK
+    assert spotify.request.await_args_list[0].kwargs["data"]["refresh_token"] == "old-refresh"
+    assert spotify.request.await_args_list[1].kwargs["headers"]["Authorization"] == "Bearer new-access"
+    assert service.decrypt(store.conn.execute("SELECT credentials FROM twitch_chat_spotify").fetchone()[0])["refresh_token"] == "new-refresh"
+
+    async def disconnect_in_flight(*args):
+        with store.conn:
+            store.conn.execute("DELETE FROM twitch_chat_spotify WHERE channel_id='100'")
+        return "Noch wartender Link"
+
+    spotify.playback_reply = disconnect_in_flight
+    service.api = AsyncMock()
+    run(service.engine, "!spotify", now=time.time())
+    await deliver_stream_event(service)
+    service.api.assert_not_awaited()
 
 
 def test_fair_queue_prioritizes_commands_and_keeps_channel_order_after_restart(store):

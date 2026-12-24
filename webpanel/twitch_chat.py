@@ -19,6 +19,7 @@ from twitch_chat.commands import COMMANDS, normalize_text
 from twitch_chat.custom import BUILTIN_NAMES, has_content, validate_commands
 from twitch_chat.overlays import CHAT_MESSAGE, subscription_channel
 from twitch_chat.service import OAUTH, SCOPES, Service, TwitchError
+from twitch_chat.spotify import COMMAND as SPOTIFY_COMMAND, DESCRIPTION as SPOTIFY_DESCRIPTION, SpotifyError, custom_command_uses_spotify
 from twitch_chat.store import DEFAULTS
 from webpanel.overlays import OverlayPanel, outdated, read_json, settings_version
 
@@ -96,6 +97,9 @@ class TwitchChatPanel:
             web.get("/api/twitch/me", self.me), web.post("/api/twitch/settings", self.save),
             web.post("/api/twitch/logout", self.logout),
             web.post("/api/twitch/discord-link", self.discord_link),
+            web.post("/api/twitch/spotify/connect", self.spotify_connect),
+            web.post("/api/twitch/spotify/disconnect", self.spotify_disconnect),
+            web.get("/twitch/callback/spotify", self.spotify_callback, allow_head=False),
         ])
         self.overlays.register(app)
 
@@ -183,7 +187,87 @@ class TwitchChatPanel:
                                         "coins": self.service.engine.balance(uid, uid)} if link else None,
                        "discord_session": {"id": str(discord["user_id"]), "name": discord["username"]} if discord else None,
                        **dashboard})
+        if uid != self.service.bot_id and result["channel"]:
+            spotify = self.store.conn.execute("SELECT credentials <> '' FROM twitch_chat_spotify WHERE channel_id=?", (uid,)).fetchone()
+            commands = result["channel"]["settings"]["custom_commands"]
+            conflict = custom_command_uses_spotify(commands)
+            result["spotify"] = {
+                "configured": self.service.spotify.configured,
+                "connected": bool(spotify and spotify[0]),
+                "needs_reconnect": bool(spotify and not spotify[0]),
+                "command_conflict": conflict,
+            }
+            if spotify and not conflict:
+                result["commands"].append({"usage": SPOTIFY_COMMAND, "description": SPOTIFY_DESCRIPTION})
         return web.json_response(result)
+
+    async def spotify_connect(self, request):
+        sess = self.session(request, mutate=True)
+        uid = sess["user_id"]
+        if uid == self.service.bot_id or not self.store.channel(uid):
+            return error(403, "unauthorized")
+        spotify = self.service.spotify
+        if not spotify.configured or self.service.http is None:
+            return error(503, "spotify_not_configured")
+        state = secrets.token_urlsafe(32)
+        with self.store.conn:
+            self.store.conn.execute("INSERT OR REPLACE INTO twitch_chat_spotify_oauth VALUES(?,?,?,?)",
+                                    (uid, self.store.digest(state), sess["token_hash"], time.time() + 600))
+        return web.json_response({"spotify_authorize_url": spotify.authorize_url(state)},
+                                 headers={"Cache-Control": "no-store"})
+
+    async def spotify_callback(self, request):
+        def redirect(query):
+            return web.HTTPFound("/twitch?" + query,
+                                 headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+        try:
+            sess = self.session(request)
+        except web.HTTPUnauthorized:
+            return redirect("error=spotify_state")
+        state = request.query.get("state")
+        if not state:
+            return redirect("error=spotify_state")
+        uid, session_hash = sess["user_id"], sess["token_hash"]
+        state_hash = self.store.digest(state)
+        claimed = "redeeming:" + state_hash
+        with self.store.conn:
+            started = self.store.conn.execute("""UPDATE twitch_chat_spotify_oauth SET state_hash=?
+                WHERE channel_id=? AND state_hash=? AND session_hash=? AND expires>?""",
+                (claimed, uid, state_hash, session_hash, time.time())).rowcount
+        if not started:
+            return redirect("error=spotify_state")
+
+        spotify = self.service.spotify
+        code = request.query.get("code")
+        credentials = None
+        failure = "spotify_denied"
+        if not request.query.get("error") and code:
+            failure = "spotify_not_configured"
+            if spotify.configured and self.service.http is not None:
+                try:
+                    credentials = await spotify.exchange(self.service.http, code)
+                except (SpotifyError, aiohttp.ClientError, TimeoutError, ValueError):
+                    failure = "spotify_unavailable"
+        with self.store.conn:
+            # A newer connect, logout or disconnect during exchange invalidates this result.
+            if not self.store.conn.execute("""DELETE FROM twitch_chat_spotify_oauth
+                WHERE channel_id=? AND state_hash=? AND session_hash=? AND expires>?
+                AND EXISTS (SELECT 1 FROM twitch_chat_sessions WHERE token_hash=? AND expires>?)""",
+                (uid, claimed, session_hash, time.time(), session_hash, time.time())).rowcount:
+                return redirect("error=spotify_state")
+            if credentials:
+                self.store.conn.execute("INSERT OR REPLACE INTO twitch_chat_spotify VALUES(?,?,?)",
+                                        (uid, state_hash, credentials))
+        return redirect("connected=spotify" if credentials else "error=" + failure)
+
+    async def spotify_disconnect(self, request):
+        sess = self.session(request, mutate=True)
+        uid = sess["user_id"]
+        with self.store.conn:
+            self.store.conn.execute("DELETE FROM twitch_chat_spotify_oauth WHERE channel_id=?", (uid,))
+            self.store.conn.execute("DELETE FROM twitch_chat_spotify WHERE channel_id=?", (uid,))
+        return await self.me(request)
 
     async def save(self, request):
         uid = self.session(request, mutate=True)["user_id"]

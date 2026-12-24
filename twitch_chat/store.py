@@ -57,6 +57,13 @@ class Store:
             CREATE TABLE IF NOT EXISTS twitch_chat_oauth (
                 state_hash TEXT PRIMARY KEY, role TEXT NOT NULL, expires REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS twitch_chat_spotify (
+                channel_id TEXT PRIMARY KEY, link_id TEXT NOT NULL, credentials TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS twitch_chat_spotify_oauth (
+                channel_id TEXT PRIMARY KEY, state_hash TEXT NOT NULL, session_hash TEXT NOT NULL,
+                expires REAL NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS twitch_chat_events (
                 id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, payload TEXT NOT NULL,
                 created REAL NOT NULL, processed INTEGER NOT NULL DEFAULT 0,
@@ -191,6 +198,10 @@ class Store:
 
     def channels(self) -> list[dict]:
         return [self.channel(r[0]) for r in self.conn.execute("SELECT user_id FROM twitch_chat_channels")]
+
+    def spotify_link_id(self, uid: str) -> str | None:
+        row = self.conn.execute("SELECT link_id FROM twitch_chat_spotify WHERE channel_id=?", (uid,)).fetchone()
+        return row[0] if row else None
 
     def status(self, uid: str, status: str, error: str = ""):
         with self.conn:
@@ -390,6 +401,7 @@ class Store:
         with self.conn:
             self.conn.execute("DELETE FROM twitch_chat_sessions WHERE expires<?", (now,))
             self.conn.execute("DELETE FROM twitch_chat_oauth WHERE expires<?", (now,))
+            self.conn.execute("DELETE FROM twitch_chat_spotify_oauth WHERE expires<?", (now,))
             self.conn.execute("DELETE FROM twitch_chat_link_codes WHERE expires<=?", (now,))
             self.conn.execute("DELETE FROM twitch_chat_command_cooldowns WHERE until<?", (now,))
             self.conn.execute("DELETE FROM twitch_chat_events WHERE created<? AND delivered=1", (now - 86400,))

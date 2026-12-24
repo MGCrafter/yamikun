@@ -264,6 +264,34 @@ sollte der aktuelle Stand auf Twitch geprüft werden.
 
 Referenz: [Twitch Modify Channel Information](https://dev.twitch.tv/docs/api/reference/#modify-channel-information).
 
+## Aktueller Spotify-Song und Playlist
+
+Mit `!spotify` postet Yami einen Link zum gerade laufenden Song und, wenn
+eine öffentliche Playlist läuft, den Link zur Playlist. Die Songseite auf
+Spotify zeigt Titel und Interpret. Bei Wiedergabe aus einem Album erscheint
+der Songlink ebenfalls. Während einer Pause oder einer Spotify-Privatsitzung
+erscheint kein Link. Yami fragt den Wiedergabestand bei jedem Aufruf ab und
+verwendet das Kanalpräfix sowie den normalen Command-Cooldown.
+
+1. Im [Spotify Developer Dashboard](https://developer.spotify.com/dashboard)
+   eine App mit Web API einrichten. Die App-Inhaberin oder der App-Inhaber
+   benötigt Spotify Premium. Im Personal-Tarif weitere Spotify-Konten, die
+   eine Wiedergabe teilen sollen, in **User Management** freigeben.
+2. Als Spotify-Redirect-URI exakt `https://yamikun.eu/twitch/callback/spotify`
+   eintragen (bei eigener Domain `<WEB_BASE_URL>/twitch/callback/spotify`).
+   `SPOTIFY_CLIENT_ID` und `SPOTIFY_CLIENT_SECRET` in der Serverumgebung setzen.
+3. Im [Yami-Twitch-Dashboard](https://yamikun.eu/twitch) als Streamer unter
+   **Spotify** auf **Spotify verbinden** klicken und die einmalige
+   Lesefreigabe für die Wiedergabe erteilen.
+
+Solange Yami im Kanal aktiv bleibt, funktioniert der Befehl auch außerhalb
+eines Livestreams. **Spotify trennen** löscht die Zugangsdaten bei Yami. Ein
+bereits vorhandener eigener Command oder Alias mit dem Namen `spotify` behält
+seine Funktion, bis er umbenannt oder entfernt wird.
+
+Referenzen: [Spotify-Zugriffstarife](https://developer.spotify.com/personal/documentation/web-api/concepts/access-tiers)
+und [Spotify-Wiedergabestatus](https://developer.spotify.com/personal/documentation/web-api/reference/get-information-about-the-users-current-playback).
+
 ## Eigene Commands
 
 Im Twitch-Dashboard unter **Eigene Commands → Command hinzufügen** lassen sich

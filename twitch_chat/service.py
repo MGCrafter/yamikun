@@ -17,6 +17,7 @@ import aiohttp
 from cryptography.fernet import Fernet, InvalidToken
 
 from twitch_chat.commands import Engine
+from twitch_chat.spotify import Spotify, custom_command_uses_spotify
 from twitch_chat.overlays import (
     ALERTS, ALERT_TYPES, CHAT_MESSAGE, OVERLAY_SCOPES, OverlayStore, badge_images, event_condition,
     event_types, subscription_channel,
@@ -95,6 +96,7 @@ class Service:
             self.fernet = Fernet(os.environ.get("TWITCH_TOKEN_KEY", "").encode())
         except (ValueError, TypeError):
             pass
+        self.spotify = Spotify(conn, self.base_url, self.fernet)
         self.engine = Engine(self.store, self.bot_id)
         self.http: aiohttp.ClientSession | None = None
         self.tasks: list[asyncio.Task] = []
@@ -626,7 +628,7 @@ class Service:
                 logger.exception("Twitch-Chat: Unerwarteter Fehler bei Autonachrichten.")
             await asyncio.sleep(15)
 
-    def stream_command_active(self, row) -> bool:
+    def command_active(self, row) -> bool:
         channel = self.store.channel(row["channel_id"])
         current = self.store.conn.execute("SELECT delivered FROM twitch_chat_events WHERE id=?", (row["id"],)).fetchone()
         return bool(channel and channel["enabled"] and current and not current[0] and time.time() - row["created"] < 120)
@@ -658,7 +660,7 @@ class Service:
                     return f"Kategorie nicht eindeutig. Bitte genauer angeben: {suggestions}"
                 body, reply = {"game_id": category["id"]}, f"Kategorie geändert: {category['name']}"
             # Category lookup may yield while the channel is paused or the event expires.
-            if not self.stream_command_active(row):
+            if not self.command_active(row):
                 return None
             # Mark the write before the network await. If the worker stops while
             # Twitch applies it, a restart sends this hint instead of replaying it.
@@ -782,13 +784,21 @@ class Service:
                 event = json.loads(row["payload"])
                 if not moderation and result.get("stream_update"):
                     reply = await self.stream_reply(row, result["stream_update"])
-                    if reply is None or not self.stream_command_active(row):
+                    if reply is None or not self.command_active(row):
                         self.store.finish(row["id"], "expired" if time.time() - row["created"] >= 120 else "cancelled")
                         return
                     result = {"reply": f"@{event['chatter_user_login']} {reply}"[:500]}
                     # Persist the resolved reply before sending. A chat retry must never
                     # apply an older stream change again after a newer command.
                     await self.record(lambda: self.store.save_result(row["id"], result))
+                spotify_link = result.get("spotify_link_id")
+                if not moderation and spotify_link:
+                    reply = await self.spotify.playback_reply(self.http, cid, spotify_link)
+                    if (reply is None or not self.command_active(row) or self.store.spotify_link_id(cid) != spotify_link
+                            or custom_command_uses_spotify(self.store.channel(cid)["settings"]["custom_commands"])):
+                        self.store.finish(row["id"], "expired" if time.time() - row["created"] >= 120 else "cancelled")
+                        return
+                    result["reply"] = f"@{event['chatter_user_login']} {reply}"
                 if not moderation:
                     self.store.dispatch_attempt(cid, False, time.time(), row["id"])
                 attempted_delivery = True

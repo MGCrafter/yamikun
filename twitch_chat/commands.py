@@ -18,6 +18,7 @@ from cogs.slots import PAYOUTS, DISPLAY, BASE_COPY
 from cogs.social import friend_level
 from twitch_chat.store import Store, storage_error
 from twitch_chat.custom import BUILTIN_NAMES, MODERATOR_BADGES, permitted, render_response
+from twitch_chat.spotify import COMMAND as SPOTIFY_COMMAND, custom_command_uses_spotify
 from twitch_chat.text import has_link, normalize_text, visible_text
 
 logger = logging.getLogger("oaken-tower-bot")
@@ -188,10 +189,14 @@ class Engine:
                             custom = next((c for c in cfg["custom_commands"] if c["enabled"] and command not in {"link", *STREAM_COMMANDS}
                                            and parts[0].lower() in [c["name"], *c["aliases"]]
                                            and permitted(c, event)), None)
+                            spotify_link = None
+                            if command == SPOTIFY_COMMAND and not custom_command_uses_spotify(cfg["custom_commands"]):
+                                spotify_link = self.store.spotify_link_id(cid)
                             # Resolve open hands even if the channel disabled the gambling module.
                             last = self.db.execute("SELECT command_at FROM twitch_chat_wallets WHERE channel_id=? AND user_id=?", (cid, uid)).fetchone()[0]
                             ready = (self.custom_ready(cid, uid, custom, now) if custom else
-                                     command in BUILTIN_NAMES and now - last >= (1 if command in HAND_ACTIONS else cfg["command_cooldown"]))
+                                     (command in BUILTIN_NAMES or spotify_link)
+                                     and now - last >= (1 if command in HAND_ACTIONS else cfg["command_cooldown"]))
                             if ready and not self.store.reply_capacity(cid, now):
                                 outcome = "overloaded"
                             elif ready:
@@ -207,12 +212,17 @@ class Engine:
                                         value = message[len(cfg["prefix"]):].split(maxsplit=1)
                                         stream_update = self.stream_command(command, value[1] if len(value) > 1 else "", event)
                                         reply = ""
+                                    elif spotify_link:
+                                        reply = ""
                                     else:
                                         reply = (daily_reward if command == "daily" and daily_reward else
                                                  self.command(cid, uid, command, parts[1:], cfg, now))
                                         if command == "help":
                                             if permitted({"user_level": "moderator"}, event):
                                                 reply += f" | Mods: {cfg['prefix']}title, {cfg['prefix']}game"
+                                            if (not custom_command_uses_spotify(cfg["custom_commands"])
+                                                    and self.store.spotify_link_id(cid)):
+                                                reply += f" | Spotify: {cfg['prefix']}{SPOTIFY_COMMAND}"
                                             names = [cfg["prefix"] + c["name"] for c in cfg["custom_commands"] if c["enabled"] and permitted(c, event)]
                                             if names:
                                                 reply += " | Eigene: " + ", ".join(names)
@@ -222,7 +232,7 @@ class Engine:
                                 # Kein finally: Ein Speicherfehler kann den Savepoint schon verworfen haben,
                                 # und der Folgefehler würde ihn verdecken. Zurückgerollt wird außen.
                                 self.db.execute("RELEASE command")
-                                if reply or stream_update:
+                                if reply or stream_update or spotify_link:
                                     if custom:
                                         result = {"reply": reply, "custom_command_id": custom["id"]}
                                     else:
@@ -230,6 +240,8 @@ class Engine:
                                         result = {"reply": f"@{event['chatter_user_login']} {reply}"[:500]}
                                         if stream_update:
                                             result["stream_update"] = stream_update
+                                        if spotify_link:
+                                            result["spotify_link_id"] = spotify_link
             self.db.execute("UPDATE twitch_chat_events SET processed=1,result=?,payload=?,delivered=?,outcome=?,person=? WHERE id=?",
                             (json.dumps(result), json.dumps(event) if result else "{}", int(not result), "" if result else outcome,
                              uid if "moderate" in result else "", row["id"]))
