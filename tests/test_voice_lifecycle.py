@@ -437,6 +437,61 @@ async def test_rejoining_again_and_again_does_not_flood_discord(db, clock):
 
 
 @pytest.mark.asyncio
+async def test_leaving_the_lobby_early_does_not_slow_down_the_next_person(db, clock):
+    server = Server(db)
+
+    async def create_and_leave(*args, **kwargs):
+        created = await server._create(*args, **kwargs)
+        server.join(OWNER, None)
+        return created
+    server.http.create_channel.side_effect = create_and_leave
+    server.http.edit_member.side_effect = http_error(400)  # nicht mehr in einem Voice-Channel
+    for _ in range(5):
+        await server.enter_lobby()
+        clock.value += 1
+    assert server.temporary() == []
+    server.http.create_channel.side_effect, server.http.edit_member.side_effect = server._create, server._move
+    await server.enter_lobby(GUEST)
+    assert server.guild.get_member(GUEST).voice.channel.id == server.temporary()[0]
+
+
+@pytest.mark.asyncio
+async def test_early_leaver_in_the_lobby_check_does_not_lengthen_the_pause(db, clock):
+    server = Server(db)
+
+    async def leave(*_args, **_kwargs):
+        server.join(OWNER, None)
+        raise http_error(400)
+    server.http.edit_member.side_effect = leave
+    for _ in range(3):
+        server.join(OWNER, LOBBY)
+        await server.check_lobby()
+        clock.value += voicemaster.LOBBY_CHECK_SECONDS
+    server.http.edit_member.side_effect = server._move
+    server.join(GUEST, LOBBY)
+    await server.check_lobby()
+    assert server.guild.get_member(GUEST).voice.channel.id == server.temporary()[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rejoin", [False, True])
+async def test_hopping_in_and_out_does_not_hide_that_creation_fails(db, clock, rejoin):
+    server = Server(db)
+
+    async def leave_and_fail(*_args, **_kwargs):
+        server.join(OWNER, None)
+        if rejoin:
+            await server.enter_lobby()
+            server.join(OWNER, None)
+        raise http_error(403, discord.Forbidden)
+    server.http.create_channel.side_effect = leave_and_fail
+    for _ in range(100):  # 20 Sekunden lang
+        await server.enter_lobby()
+        clock.value += 0.2
+    assert server.http.create_channel.await_count <= 6
+
+
+@pytest.mark.asyncio
 async def test_second_try_right_after_one_failure_is_immediate(db, clock):
     server = Server(db)
     server.http.create_channel.side_effect = http_error(503)

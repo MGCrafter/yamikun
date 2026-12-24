@@ -360,9 +360,10 @@ class VoiceMasterCog(commands.Cog):
         failures, last = self._join_failures.get(guild_id, (0, 0.0))
         if failures >= MAX_QUICK_JOINS and time.monotonic() - last < JOIN_PAUSE:
             return  # Wer dann noch in der Lobby sitzt, ist beim nächsten Versuch von lobby_loop dran.
-        if await self._create_for_member(member, lobby, config):
+        created = await self._create_for_member(member, lobby, config)
+        if created:
             self._creation_works(guild_id)
-        else:
+        elif created is False:
             now = time.monotonic()
             self._join_failures[guild_id] = (self._join_failures.get(guild_id, (0, 0.0))[0] + 1, now)
             self._lobby_retry.setdefault(guild_id, (now + LOBBY_CHECK_SECONDS, LOBBY_CHECK_SECONDS))
@@ -377,13 +378,15 @@ class VoiceMasterCog(commands.Cog):
         lobby: discord.abc.Connectable,
         config: dict,
         channel: discord.VoiceChannel | None = None,
-    ) -> bool:
+    ) -> bool | None:
         """Erstellt einen Channel (oder nimmt ``channel``) und verschiebt das Mitglied hinein.
 
-        False, wenn das gescheitert ist und ein neuer Versuch nötig wird.
+        False, wenn das gescheitert ist und ein neuer Versuch nötig wird. None, wenn sich
+        nicht sagen lässt, ob das Erstellen auf diesem Server klappt: Es läuft noch ein
+        Versuch, oder das Mitglied hat die Lobby vor dem Verschieben verlassen.
         """
         if member.id in self._creation_locks:
-            return True
+            return None
         self._creation_locks.add(member.id)
         try:
             if channel is None:
@@ -400,9 +403,11 @@ class VoiceMasterCog(commands.Cog):
             await member.move_to(channel, reason="Yami Join-to-Create")
         except Exception as exc:  # noqa: BLE001 - auch ein nicht gespeicherter Channel muss wieder weg
             logger.warning("Join-to-Create für %s fehlgeschlagen: %r", member.id, exc)
-            if channel is not None:
-                await self._delete_temp_channel(channel, "Join-to-Create fehlgeschlagen")
-            return False
+            if channel is None:
+                return False
+            left = member not in lobby.members
+            await self._delete_temp_channel(channel, "Join-to-Create fehlgeschlagen")
+            return None if left else False
         finally:
             # Vor Steuerpult und Audit freigeben: Wer sofort zurück in die Lobby geht,
             # soll wieder einen Channel bekommen.
@@ -439,7 +444,8 @@ class VoiceMasterCog(commands.Cog):
             task.add_done_callback(lambda _task, gid=guild.id: self._lobby_tasks.pop(gid, None))
 
     async def _serve_lobby(self, lobby: discord.VoiceChannel, config: dict) -> None:
-        guild, failed = lobby.guild, False
+        guild = lobby.guild
+        results = set()
         for member in lobby.members:
             if member.bot or member not in lobby.members or member.id in self._creation_locks:
                 continue
@@ -451,12 +457,11 @@ class VoiceMasterCog(commands.Cog):
             unused = next(
                 (c for c in channels if isinstance(c, discord.VoiceChannel) and all(m.bot for m in c.members)), None
             )
-            if not await self._create_for_member(member, lobby, config, unused):
-                failed = True
-        if failed:
+            results.add(await self._create_for_member(member, lobby, config, unused))
+        if False in results:
             pause = min(self._lobby_retry.get(guild.id, (0.0, LOBBY_CHECK_SECONDS / 2))[1] * 2, LOBBY_RETRY_MAX)
             self._lobby_retry[guild.id] = (time.monotonic() + pause, pause)
-        else:
+        elif True in results:
             self._creation_works(guild.id)
 
     @staticmethod
