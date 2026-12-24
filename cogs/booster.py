@@ -230,8 +230,9 @@ class RevealView(discord.ui.View):
         self.godpack = godpack
         self.summary = summary
         self.idx = 0
+        self.done = False  # die Übersicht ist offen oder unterwegs
         # Bearbeitet die Nachricht nach dem Timeout. Der Zugang gilt nur 15 Minuten, deshalb
-        # kommt er vom letzten Klick und nicht vom Öffnen.
+        # kommt er vom letzten beantworteten Klick und nicht vom Öffnen.
         self.edit: Callable[..., Awaitable[object]] | None = None
         # „Übersicht"-Button nur bei mehreren Karten + vorhandener Zusammenfassung.
         if summary is None:
@@ -265,11 +266,15 @@ class RevealView(discord.ui.View):
         if interaction.user.id != self.opener_id:
             await interaction.response.send_message("Das ist nicht dein Pack. 😉", ephemeral=True)
             return False
-        if self.is_finished():  # der Klick wartete schon, als die Übersicht aufging
+        if self.done or self.is_finished():  # der Klick wartete schon, als die Übersicht aufging
             await interaction.response.defer()
             return False
-        self.edit = interaction.edit_original_response
         return True
+
+    async def _show(self, interaction: discord.Interaction, embed: discord.Embed) -> None:
+        await interaction.response.edit_message(embed=embed, view=self)
+        # Erst jetzt: Ohne angekommene Antwort hat dieser Klick keinen Zugang zur Nachricht.
+        self.edit = interaction.edit_original_response
 
     async def on_timeout(self) -> None:
         for child in self.children:
@@ -287,14 +292,22 @@ class RevealView(discord.ui.View):
         if self.idx >= len(self.cards) - 1:
             button.disabled = True
             button.label = "Fertig ✓"
-        await interaction.response.edit_message(embed=self.embed(), view=self)
+        await self._show(interaction, self.embed())
 
     @discord.ui.button(label="⏭ Übersicht", style=discord.ButtonStyle.secondary)
     async def _skip(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
-        self.stop()
+        self.done = True
         for child in self.children:
             child.disabled = True  # type: ignore[attr-defined]
-        await interaction.response.edit_message(embed=self.summary, view=self)
+        try:
+            await self._show(interaction, self.summary)
+        except Exception:
+            # Die Nachricht zeigt noch die Karte, also muss der nächste Klick wieder gehen.
+            self.done = False
+            self._skip.disabled = False
+            self._next.disabled = self.idx >= len(self.cards) - 1
+            raise
+        self.stop()
 
 
 class BoosterCog(commands.Cog):

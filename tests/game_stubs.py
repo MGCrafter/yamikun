@@ -123,6 +123,8 @@ class Interaction:
         return Message(self.log)
 
     async def edit_original_response(self, **kwargs) -> None:
+        if self.error is not None:  # ohne angekommene Antwort gibt es nichts zu bearbeiten
+            raise self.error
         self.log.append(kwargs)
 
     @property

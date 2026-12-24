@@ -133,6 +133,48 @@ async def test_queued_click_does_not_replace_the_overview(db, shop):
     assert [entry["embed"] for entry in log] == [view.summary]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("position", ["first", "last"])
+async def test_overview_opens_on_the_second_try_when_discord_fails_once(db, shop, position):
+    _cog, bot, member = shop
+    db.add_packs(0, 1, "standard", 2)
+    view = (await _open(shop, "yami", 2)).last["view"]
+    listen(view)
+    if position == "last":
+        view.idx = len(view.cards) - 2
+        await click(view._next, Interaction(member, bot))
+    log: list[dict] = []
+
+    # Ein „Weiter", das während der gescheiterten Antwort wartet, darf nichts verstellen.
+    await click_all(
+        (view._skip, Interaction(member, bot, log=log, error=http_error())),
+        (view._next, Interaction(member, bot, log=log)),
+    )
+    assert view._next.disabled is (position == "last") and not view._skip.disabled
+    await click(view._skip, Interaction(member, bot, log=log))
+
+    assert log[-1]["embed"] is view.summary
+    assert all(child.disabled for child in view.children) and view.is_finished()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("button", ["_next", "_skip"])
+async def test_pack_buttons_are_disabled_after_a_failed_last_click(db, shop, button):
+    _cog, bot, member = shop
+    db.add_packs(0, 1, "standard", 2)
+    opened = await _open(shop, "yami", 2)
+    view = opened.last["view"]
+    listen(view)
+    await click(getattr(view, button), Interaction(member, bot, error=http_error()))
+
+    view._dispatch_timeout()
+    await asyncio.sleep(0.01)
+
+    # Der gescheiterte Klick gibt keinen Zugang zur Nachricht, der vorherige schon.
+    assert len(opened.log) == 2 and opened.last["view"] is view
+    assert all(child.disabled for child in view.children)
+
+
 # --- Öffnen und Kaufen als eine Transaktion ---------------------------------------
 
 
