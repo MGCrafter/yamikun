@@ -762,12 +762,15 @@ class Database:
 
         Gibt es den richtigen Namen schon, bleibt dessen Eintrag.
         """
+        # SQLs TRIM kennt nur das normale Leerzeichen. Commands und Panel entfernen wie strip()
+        # auch geschützte und Tabs. Bliebe so ein Name stehen, könnte ihn niemand löschen.
+        self.conn.create_function("STRIP", 1, lambda text: text and text.strip())
         for table, *columns in (
             ("reward_games", "game"), ("reward_game_aliases", "alias", "game"),
             ("custom_cards", "game"), ("fav_game_cards", "game"),
         ):
-            values = ", ".join(f"{column} = TRIM({column})" for column in columns)
-            untrimmed = " OR ".join(f"{column} != TRIM({column})" for column in columns)
+            values = ", ".join(f"{column} = STRIP({column})" for column in columns)
+            untrimmed = " OR ".join(f"{column} != STRIP({column})" for column in columns)
             self.conn.execute(f"UPDATE OR IGNORE {table} SET {values} WHERE {untrimmed}")
             if table != "custom_cards":  # dort gehört der Spielname nicht zum Schlüssel
                 self.conn.execute(f"DELETE FROM {table} WHERE {untrimmed}")

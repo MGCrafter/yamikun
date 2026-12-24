@@ -1,3 +1,5 @@
+import pytest
+
 from cogs.gamecards import _collection_choices
 from db import Database
 from game_stubs import Bot, Guild, Interaction, Member
@@ -114,24 +116,25 @@ def test_long_card_ids_are_shortened_everywhere(tmp_path):
     assert seen[0] == seen[1]
 
 
-def test_spaces_around_old_game_names_are_removed(tmp_path):
+@pytest.mark.parametrize('space', [' ', '\u00a0', '\t', '\r\n', '\u2003\u3000'])
+def test_spaces_around_old_game_names_are_removed(tmp_path, space):
     path = str(tmp_path / 'bot.db')
     db = Database(path)
     db.conn.executemany(
         'INSERT INTO reward_games (guild_id,game,interval_min,booster_emoji) VALUES (?,?,?,?)',
-        [(111, 'minecraft ', 45, 'mc'), (222, 'minecraft ', 45, None), (222, 'minecraft', 60, None), (222, ' ', 30, None)],
+        [(111, f'minecraft{space}', 45, 'mc'), (222, f'minecraft{space}', 45, None), (222, 'minecraft', 60, None), (222, space, 30, None)],
     )
     db.conn.executemany(
         'INSERT INTO reward_game_aliases (guild_id,alias,game) VALUES (?,?,?)',
-        [(111, 'mc launcher', 'minecraft '), (222, 'mc ', 'minecraft '), (222, 'mc', 'minecraft')],
+        [(111, 'mc launcher', f'minecraft{space}'), (222, f'{space}mc{space}', f'minecraft{space}'), (222, 'mc', 'minecraft')],
     )
     db.conn.executemany(
         'INSERT INTO custom_cards (guild_id,card_id,name,rarity,game) VALUES (0,?,?,?,?)',
-        [('a', 'Creeper', 'common', 'minecraft '), ('b', 'Steve', 'common', 'minecraft')],
+        [('a', 'Creeper', 'common', f'minecraft{space}'), ('b', 'Steve', 'common', 'minecraft')],
     )
     db.conn.executemany(
         'INSERT INTO fav_game_cards VALUES (0,?,?,?)',
-        [(42, 'minecraft ', 'a'), (43, 'minecraft ', 'a'), (43, 'minecraft', 'b')],
+        [(42, f'minecraft{space}', 'a'), (43, f'minecraft{space}', 'a'), (43, 'minecraft', 'b')],
     )
     db.conn.commit()
     db.close()
