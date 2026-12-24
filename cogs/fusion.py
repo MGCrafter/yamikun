@@ -50,14 +50,17 @@ def _plan_and_target(catalog: dict, owned: dict[str, int], from_rarity: str):
     target_pool = [cid for cid, (_n, r, _u) in catalog.items() if r == to_rarity]
     if not target_pool:
         return None, "no_target"
+    # Erst Duplikate verbrauchen (häufigste zuerst), dann einzelne Karten. So verschwindet
+    # keine Karte unnötig aus der Sammlung.
+    src.sort(key=lambda cid: owned[cid], reverse=True)
     plan: dict[str, int] = {}
     remaining = FUSE_COST
-    for cid in src:
-        if remaining <= 0:
-            break
-        take = min(remaining, owned[cid])
-        plan[cid] = take
-        remaining -= take
+    for keep in (1, 0):
+        for cid in src:
+            take = min(remaining, owned[cid] - keep - plan.get(cid, 0))
+            if take > 0:
+                plan[cid] = plan.get(cid, 0) + take
+                remaining -= take
     return (plan, target_pool, to_rarity), None
 
 
@@ -133,7 +136,7 @@ async def _owned_game_autocomplete(interaction: discord.Interaction, current: st
         if g and current.lower() in g.lower()
     })
     _ = catalog  # nur zur Klarheit
-    return [app_commands.Choice(name=g, value=g) for g in games][:25]
+    return [app_commands.Choice(name=g[:100], value=g) for g in games][:25]
 
 
 def _game_of_card(db, guild_id: int, card_id: str) -> str | None:

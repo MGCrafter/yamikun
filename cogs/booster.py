@@ -17,7 +17,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from cogs.gamecards import RARITIES, RARITY_ORDER
+from cogs.gamecards import RARITIES, RARITY_ORDER, rarity_lines
+from cogs.pages import send_pages
 from cogs.permissions import require_global_owner
 from cogs.uiembeds import reward_embed, VIOLET
 
@@ -117,7 +118,7 @@ async def _server_card_autocomplete(interaction: discord.Interaction, current: s
     cur = current.lower()
     cards = interaction.client.db.list_server_cards(interaction.guild_id)  # type: ignore[attr-defined]
     return [
-        app_commands.Choice(name=f"{RARITIES[rarity]['emoji']} {name}", value=cid)
+        app_commands.Choice(name=f"{RARITIES[rarity]['emoji']} {name}"[:100], value=cid)
         for cid, name, rarity, _ in cards
         if cur in name.lower()
     ][:25]
@@ -128,7 +129,7 @@ async def _game_with_cards_autocomplete(interaction: discord.Interaction, curren
     db = interaction.client.db  # type: ignore[attr-defined]
     games = sorted({g for _cid, _n, _r, _u, g in db.list_custom_cards(interaction.guild_id) if g})
     cur = current.lower()
-    return [app_commands.Choice(name=g, value=g) for g in games if cur in g][:25]
+    return [app_commands.Choice(name=g[:100], value=g) for g in games if cur in g][:25]
 
 
 async def _owned_game_pack_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
@@ -141,7 +142,7 @@ async def _owned_game_pack_autocomplete(interaction: discord.Interaction, curren
         if _is_game_pack(pt):
             g = _game_of(pt)
             if cur in g:
-                out.append(app_commands.Choice(name=f"{g} ({n}×)", value=g))
+                out.append(app_commands.Choice(name=f"{g} ({n}×)"[:100], value=g))
     return out[:25]
 
 
@@ -534,21 +535,14 @@ class BoosterCog(commands.Cog):
             )
             return
         catalog = _catalog(self.db, interaction.guild_id)
-        lines = []
-        for rar in RARITY_ORDER:
-            owned = [(cid, coll[cid]) for cid in coll if catalog.get(cid, ("", "common", None))[1] == rar]
-            if owned:
-                r = RARITIES[rar]
-                items = ", ".join(f"{catalog.get(cid, (cid, '', None))[0]} ×{c}" for cid, c in owned)
-                lines.append(f"{r['emoji']} **{r['label']}**: {items}")
+        by_rar: dict[str, list[str]] = {}
+        for cid, count in coll.items():
+            name, rarity, _url = catalog.get(cid, (cid, "common", None))
+            by_rar.setdefault(rarity, []).append(f"{name} ×{count}")
         total = sum(coll.values())
-        embed = discord.Embed(
-            title=f"🎴 Yami-Sammlung von {target.display_name}",
-            description="\n".join(lines) or "_leer_",
-            color=0x7C3AED,
-        )
+        embed = discord.Embed(title=f"🎴 Yami-Sammlung von {target.display_name}", color=0x7C3AED)
         embed.set_footer(text=f"{len(coll)}/{len(catalog)} verschiedene · {total} Karten gesamt")
-        await interaction.response.send_message(embed=embed)
+        await send_pages(interaction, embed, rarity_lines(by_rar))
 
     @booster.command(name="card", description="Zeigt eine Yami-Karte.")
     @app_commands.describe(karte="Welche Karte?")
@@ -583,13 +577,20 @@ class BoosterCog(commands.Cog):
     ) -> None:
         if not await require_global_owner(interaction, "Yami-Karten anlegen, sie gelten auf allen Servern"):
             return
-        card_id = _slug(name)
-        if card_id is None:
+        name = name.strip()
+        base_id = _slug(name)
+        if base_id is None:
             await interaction.response.send_message("⚠️ Ungültiger Name.", ephemeral=True)
             return
         if not bild_url.startswith(("http://", "https://")):
             await interaction.response.send_message(
                 "⚠️ Die Bild-URL muss mit http(s):// beginnen.", ephemeral=True
+            )
+            return
+        card_id = self.db.new_server_card_id(base_id, name)
+        if card_id is None:
+            await interaction.response.send_message(
+                f"⚠️ Die Yami-Karte **{name}** gibt es schon.", ephemeral=True
             )
             return
         self.db.add_server_card(interaction.guild_id, card_id, name, seltenheit.value, bild_url)
@@ -621,12 +622,8 @@ class BoosterCog(commands.Cog):
         by_rar: dict[str, list[str]] = {}
         for _cid, name, rarity, _url in cards:
             by_rar.setdefault(rarity, []).append(name)
-        lines = [
-            f"{RARITIES[r]['emoji']} **{RARITIES[r]['label']}**: " + ", ".join(by_rar[r])
-            for r in RARITY_ORDER if r in by_rar
-        ]
-        embed = discord.Embed(title="🎴 Yami-Karten", description="\n".join(lines), color=0x7C3AED)
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        embed = discord.Embed(title="🎴 Yami-Karten", color=0x7C3AED)
+        await send_pages(interaction, embed, rarity_lines(by_rar), ephemeral=True)
 
 
 async def setup(bot: commands.Bot) -> None:

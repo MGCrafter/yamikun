@@ -29,6 +29,7 @@ VOICE_XP: int = 5                    # XP pro Minute in Voice
 COINS_PER_LEVEL: int = 100           # Coins beim Level-Up = COINS_PER_LEVEL · neues Level
 COIN_EMOJI_NAME: str = "YamiToken"   # Custom-Emoji-Name für die Währung
 COIN_FALLBACK: str = "🪙"
+MESSAGE_LIMIT: int = 2000            # maximale Länge einer Discord-Nachricht
 
 
 def xp_needed(level: int) -> int:
@@ -137,11 +138,11 @@ class LevelingCog(commands.Cog):
 
         custom = (cfg["message"] or "").strip()
         if custom:
-            text = render_levelup(custom, member, new_level, coins_gained, guild.name)
+            text = render_levelup(custom, member, new_level, coins_gained, guild.name)[:MESSAGE_LIMIT]
             try:
                 await channel.send(content=text, allowed_mentions=mentions)
-            except discord.Forbidden:
-                logger.warning("Keine Berechtigung für Level-Up-Meldung in Channel %s.", channel_id)
+            except discord.HTTPException as exc:
+                logger.warning("Level-Up-Meldung in Channel %s fehlgeschlagen: %s", channel_id, exc)
             return
 
         coin = self.coin(guild)
@@ -164,8 +165,8 @@ class LevelingCog(commands.Cog):
             await channel.send(
                 content=member.mention if ping else None, embed=embed, allowed_mentions=mentions,
             )
-        except discord.Forbidden:
-            logger.warning("Keine Berechtigung für Level-Up-Meldung in Channel %s.", channel_id)
+        except discord.HTTPException as exc:
+            logger.warning("Level-Up-Meldung in Channel %s fehlgeschlagen: %s", channel_id, exc)
 
     # --- XP aus Nachrichten ---------------------------------------------------
 
@@ -207,7 +208,11 @@ class LevelingCog(commands.Cog):
                     state = member.voice
                     if state and (state.self_deaf or state.deaf):
                         continue  # taub gestellt → nicht „aktiv"
-                    await self._award_xp(guild, member, VOICE_XP)
+                    try:
+                        await self._award_xp(guild, member, VOICE_XP)
+                    except Exception:  # noqa: BLE001
+                        # Ein Fehler würde sonst den Loop für alle Server beenden.
+                        logger.exception("Voice-XP für User %s fehlgeschlagen.", member.id)
 
     @voice_xp_loop.before_loop
     async def _before_voice_loop(self) -> None:
@@ -291,11 +296,19 @@ class LevelingCog(commands.Cog):
     )
     async def level_message(self, interaction: discord.Interaction, text: str = "") -> None:
         msg = text.strip() or None
+        preview = render_levelup(msg or "", interaction.user, 5, 500, interaction.guild.name)
+        if len(preview) > MESSAGE_LIMIT:
+            await interaction.response.send_message(
+                f"⚠️ Der Text ist zu lang. Mit ausgefüllten Platzhaltern sind höchstens "
+                f"**{MESSAGE_LIMIT}** Zeichen möglich (deiner: {len(preview)}).",
+                ephemeral=True,
+            )
+            return
         self.db.set_levelup_message(interaction.guild_id, msg)
         if msg:
-            preview = render_levelup(msg, interaction.user, 5, 500, interaction.guild.name)
+            intro = "✅ Eigener Level-Up-Text gesetzt. Vorschau:\n>>> "
             await interaction.response.send_message(
-                f"✅ Eigener Level-Up-Text gesetzt. Vorschau:\n>>> {preview}",
+                intro + preview[:MESSAGE_LIMIT - len(intro)],
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
             )
         else:

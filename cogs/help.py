@@ -16,7 +16,7 @@ CATEGORIES: dict[str, dict] = {
             ("/coinflip <head/tail> <einsatz>", "Münzwurf — bei richtigem Tipp Einsatz verdoppelt (48 %)."),
             ("/blackjack <einsatz>", "Blackjack gegen den Dealer (Hit/Stand/Double/Split, BJ 3:2)."),
             ("/blackjackduel @gegner <einsatz>", "1v1-Blackjack: Beide setzen denselben Betrag, wer die höhere Hand hat, gewinnt."),
-            ("/slots <einsatz>", "3-Walzen-Slot, nur drei Gleiche gewinnen (Jackpot 🪙 ×100)."),
+            ("/slots <einsatz>", "3-Walzen-Slot, nur drei Gleiche gewinnen (Jackpot 🪙 ×60)."),
             ("/roulette <einsatz> <art> [zahl]", "Europäisches Roulette: Rot/Schwarz, Dutzend, Spalte, Einzelzahl (×2–×36)."),
         ],
     },
@@ -74,7 +74,7 @@ CATEGORIES: dict[str, dict] = {
         "commands": [
             ("/gamecards [user]", "Deine erspielten Sammelkarten (serverübergreifend)."),
             ("/gamecard <karte>", "Zeigt eine einzelne erspielte Karte (Bild & Seltenheit)."),
-            ("/trade @user [karte] [tokens]", "Karten tauschen — oder mit Coins kaufen/draufzahlen."),
+            ("/trade @user [karte] [tokens] [wunschkarte]", "Karten tauschen — oder mit Coins kaufen/draufzahlen."),
             ("/discard <karte> [anzahl]", "Karten aus deiner Sammlung entfernen."),
             ("/rewardserver", "Wähle, auf welchem Server du Karten-Drop-Meldungen bekommst (bei mehreren Servern)."),
             ("/fuse cards <spiel> <seltenheit>", "5 Karten einer Seltenheit → 1 der nächsten (bis Legendary)."),

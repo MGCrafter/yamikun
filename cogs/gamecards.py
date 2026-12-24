@@ -21,6 +21,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from cogs.pages import send_pages, split_text
 from cogs.permissions import require_global_owner
 
 logger = logging.getLogger("oaken-tower-bot")
@@ -71,6 +72,25 @@ def _slug(game: str, name: str) -> str | None:
     return f"custom_{g}_{n}" if n else None
 
 
+def rarity_lines(by_rarity: dict[str, list[str]]) -> list[str]:
+    """Kartennamen je Seltenheit; sehr viele Karten verteilen sich auf mehrere Zeilen."""
+    return [
+        f"{RARITIES[r]['emoji']} **{RARITIES[r]['label']}**: {names}"
+        for r in RARITY_ORDER if r in by_rarity
+        for names in split_text(by_rarity[r], 1000, ", ")
+    ]
+
+
+def _find_owned(
+    catalog: dict[str, tuple[str, str, str | None]], collection: dict[str, int], query: str
+) -> str | None:
+    """Findet eine Karte der Sammlung per ID oder Name, auch wenn ihre Definition gelöscht wurde."""
+    if query in collection:
+        return query
+    wanted = query.lower()
+    return next((cid for cid in collection if cid in catalog and catalog[cid][0].lower() == wanted), None)
+
+
 def _today() -> str:
     return datetime.date.today().isoformat()
 
@@ -79,7 +99,7 @@ async def _card_autocomplete(interaction: discord.Interaction, current: str) -> 
     catalog = build_full_catalog(interaction.client.db, interaction.guild_id)  # type: ignore[attr-defined]
     cur = current.lower()
     return [
-        app_commands.Choice(name=f"{RARITIES[rarity]['emoji']} {name}", value=cid)
+        app_commands.Choice(name=f"{RARITIES[rarity]['emoji']} {name}"[:100], value=cid)
         for cid, (name, rarity, _) in catalog.items()
         if cur in name.lower()
     ][:25]
@@ -89,7 +109,7 @@ async def _custom_card_autocomplete(interaction: discord.Interaction, current: s
     cur = current.lower()
     cards = interaction.client.db.list_custom_cards(interaction.guild_id)  # type: ignore[attr-defined]
     return [
-        app_commands.Choice(name=f"{name} ({game or '—'})", value=cid)
+        app_commands.Choice(name=f"{name} ({game or '—'})"[:100], value=cid)
         for cid, name, _rar, _url, game in cards
         if cur in name.lower()
     ][:25]
@@ -97,12 +117,14 @@ async def _custom_card_autocomplete(interaction: discord.Interaction, current: s
 
 async def _game_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
     games = interaction.client.db.list_reward_games(interaction.guild_id)  # type: ignore[attr-defined]
-    return [app_commands.Choice(name=g, value=g) for g in games if current.lower() in g][:25]
+    return [app_commands.Choice(name=g[:100], value=g) for g in games if current.lower() in g][:25]
 
 
-async def _owned_card_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+def _collection_choices(
+    interaction: discord.Interaction, user_id: int, current: str
+) -> list[app_commands.Choice[str]]:
     db = interaction.client.db  # type: ignore[attr-defined]
-    collection = db.get_collection(interaction.guild_id, interaction.user.id)
+    collection = db.get_collection(interaction.guild_id, user_id)
     catalog = build_full_catalog(db, interaction.guild_id)
     cur = current.lower()
     out: list[app_commands.Choice[str]] = []
@@ -110,9 +132,19 @@ async def _owned_card_autocomplete(interaction: discord.Interaction, current: st
         name, rarity, _ = catalog.get(cid, (cid, "common", None))
         if cur in name.lower():
             out.append(
-                app_commands.Choice(name=f"{RARITIES[rarity]['emoji']} {name} ×{count}", value=cid)
+                app_commands.Choice(name=f"{RARITIES[rarity]['emoji']} {name} ×{count}"[:100], value=cid)
             )
     return out[:25]
+
+
+async def _owned_card_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+    return _collection_choices(interaction, interaction.user.id, current)
+
+
+async def _partner_card_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+    """Karten des Mitglieds, das im selben Command schon ausgewählt ist."""
+    partner = interaction.namespace.user
+    return _collection_choices(interaction, partner.id, current) if partner else []
 
 
 class CardPaginator(discord.ui.View):
@@ -141,7 +173,8 @@ class CardPaginator(discord.ui.View):
 
     def embed(self) -> discord.Embed:
         name, rarity, url, game, count = self.cards[self.index]
-        embed = self.cog._embed_for(name, rarity, url, owned=count)
+        label = "In deiner Sammlung" if self.owner.id == self.viewer_id else "Anzahl"
+        embed = self.cog._embed_for(name, rarity, url, owned=count, owned_label=label)
         embed.set_author(name=f"Sammlung von {self.owner.display_name}")
         embed.set_footer(
             text=f"{game or '—'} · Karte {self.index + 1}/{len(self.cards)}"
@@ -209,13 +242,16 @@ class TradeView(discord.ui.View):
         catalog: dict[str, tuple[str, str, str | None]],
         partner_options: list[discord.SelectOption],
         coins: int = 0,
+        partner_card: str | None = None,
+        note: str | None = None,
     ) -> None:
         super().__init__(timeout=120)
         self.cog = cog
         self.initiator = initiator
         self.partner = partner
         self.initiator_card = initiator_card
-        self.partner_card: str | None = None
+        self.partner_card = partner_card
+        self.note = note
         self.catalog = catalog
         self.coins = coins  # Coins, die der Initiator zusätzlich an den Partner zahlt
         self.confirmed: set[int] = set()
@@ -253,6 +289,8 @@ class TradeView(discord.ui.View):
             ),
             color=0x7C3AED,
         )
+        if self.note:
+            embed.set_footer(text=self.note)
         return embed
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -334,16 +372,14 @@ class ConfirmDiscardView(discord.ui.View):
         user_id: int,
         card_id: str,
         card_name: str,
-        amount: int | None,
-        owned: int,
+        amount: int,
     ) -> None:
         super().__init__(timeout=60)
         self.cog = cog
         self.user_id = user_id
         self.card_id = card_id
         self.card_name = card_name
-        self.amount = amount  # None = alle Exemplare
-        self.owned = owned
+        self.amount = amount
         self.message: discord.Message | None = None
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -363,10 +399,11 @@ class ConfirmDiscardView(discord.ui.View):
 
     @discord.ui.button(label="Entfernen", emoji="🗑️", style=discord.ButtonStyle.danger)
     async def confirm(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
-        remaining = self.cog.db.remove_card(
-            interaction.guild_id, self.user_id, self.card_id, self.amount
-        )
-        removed = self.owned - remaining
+        self.stop()  # ein zweiter Klick darf nicht noch einmal entfernen
+        db = self.cog.db
+        owned = db.get_collection(interaction.guild_id, self.user_id).get(self.card_id, 0)
+        remaining = db.remove_card(interaction.guild_id, self.user_id, self.card_id, self.amount)
+        removed = owned - remaining
         for child in self.children:
             child.disabled = True  # type: ignore[attr-defined]
         rest = f" Verbleibend: **{remaining}×**." if remaining else ""
@@ -377,6 +414,7 @@ class ConfirmDiscardView(discord.ui.View):
 
     @discord.ui.button(label="Abbrechen", emoji="↩️", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        self.stop()
         for child in self.children:
             child.disabled = True  # type: ignore[attr-defined]
         await interaction.response.edit_message(content="↩️ Abgebrochen.", embed=None, view=self)
@@ -458,12 +496,15 @@ class GameCardsCog(commands.Cog):
                 return str(emoji)
         return COIN_FALLBACK
 
-    def _embed_for(self, name: str, rarity: str, image_url: str | None, *, owned: int | None = None, prefix: str = "") -> discord.Embed:
+    def _embed_for(
+        self, name: str, rarity: str, image_url: str | None, *, owned: int | None = None,
+        prefix: str = "", owned_label: str = "In deiner Sammlung",
+    ) -> discord.Embed:
         r = RARITIES.get(rarity, RARITIES["common"])
         embed = discord.Embed(
             title=f"{prefix}{r['emoji']} {name}".strip(),
             description=f"Seltenheit: **{r['label']}**"
-            + (f"\nIn deiner Sammlung: **{owned}×**" if owned is not None else ""),
+            + (f"\n{owned_label}: **{owned}×**" if owned is not None else ""),
             color=r["color"],
         )
         if image_url:
@@ -509,39 +550,52 @@ class GameCardsCog(commands.Cog):
                 return member
         return None
 
+    def _track(self, member: discord.Member, now: float) -> None:
+        """Ersetzt den gemerkten Stand durch das, was der User gerade spielt."""
+        self.active.pop(member.id, None)
+        info = self._tracked_game(member)  # (game, config_guild) oder None
+        if info is not None:
+            self.active[member.id] = (now, info[0], info[1].id)
+
     @commands.Cog.listener()
     async def on_presence_update(self, before: discord.Member, after: discord.Member) -> None:
         if after.bot:
             return
-        info = self._tracked_game(after)  # (game, config_guild) oder None
         now = time.time()
-        uid = after.id
-        if uid in self.active:
-            start, game, gid = self.active[uid]
-            new_game = info[0] if info else None
-            if new_game != game:  # gestoppt oder Spiel gewechselt
-                del self.active[uid]
-                guild = self.bot.get_guild(gid) or after.guild
-                await self._credit(guild, after, now - start, game)
-                if info is not None:
-                    self.active[uid] = (now, info[0], info[1].id)
-        elif info is not None:
-            self.active[uid] = (now, info[0], info[1].id)
+        previous = self.active.get(after.id)
+        # Den neuen Stand vor dem Gutschreiben merken: _credit wartet auf Discord, und
+        # weitere Events desselben Users dürfen die Zeit nicht doppelt zählen.
+        self._track(after, now)
+        if previous is None:
+            return
+        current = self.active.get(after.id)
+        if current is not None and current[1] == previous[1]:
+            self.active[after.id] = previous  # dasselbe Spiel, die Zeit läuft weiter
+            return
+        start, game, gid = previous
+        await self._credit(self.bot.get_guild(gid) or after.guild, after, now - start, game)
 
     @tasks.loop(minutes=SETTLE_MINUTES)
     async def settle_loop(self) -> None:
-        now = time.time()
         for uid in list(self.active):
-            start, game, gid = self.active.get(uid, (now, "", 0))
+            entry = self.active.pop(uid, None)
             member = self._find_member(uid)
-            self.active.pop(uid, None)
-            if member is None:
+            if entry is None or member is None:
                 continue
-            guild = self.bot.get_guild(gid) or member.guild
-            await self._credit(guild, member, now - start, game)
-            info = self._tracked_game(member)
-            if info is not None:
-                self.active[uid] = (now, info[0], info[1].id)
+            start, game, gid = entry
+            now = time.time()
+            self._track(member, now)
+            try:
+                await self._credit(self.bot.get_guild(gid) or member.guild, member, now - start, game)
+            except Exception:  # noqa: BLE001
+                # Ein Fehler würde sonst den Loop für alle beenden.
+                logger.exception("Spielzeit von User %s konnte nicht gutgeschrieben werden.", uid)
+        # Wer schon vor dem Bot-Start oder vor `/gamereward addgame` gespielt hat, löst
+        # kein Presence-Event aus. Seine Zeit zählt ab jetzt.
+        for guild in self.bot.guilds:
+            for member in guild.members:
+                if not member.bot and member.id not in self.active:
+                    self._track(member, time.time())
 
     @settle_loop.before_loop
     async def _before_settle(self) -> None:
@@ -601,7 +655,7 @@ class GameCardsCog(commands.Cog):
             try:
                 await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
                 return
-            except discord.Forbidden:
+            except discord.HTTPException:
                 pass  # fällt auf DM zurück
         try:
             await member.send(embed=embed)
@@ -670,20 +724,18 @@ class GameCardsCog(commands.Cog):
         anzahl: app_commands.Range[int, 1, 100000] | None = None,
     ) -> None:
         catalog = build_full_catalog(self.db, interaction.guild_id)
-        card_id = karte if karte in catalog else next(
-            (cid for cid, (name, _, _) in catalog.items() if name.lower() == karte.lower()), None
-        )
-        owned = self.db.get_collection(interaction.guild_id, interaction.user.id).get(card_id, 0) if card_id else 0
-        if card_id is None or owned < 1:
+        collection = self.db.get_collection(interaction.guild_id, interaction.user.id)
+        card_id = _find_owned(catalog, collection, karte)
+        if card_id is None:
             await interaction.response.send_message(
                 "⚠️ Diese Karte besitzt du nicht.", ephemeral=True
             )
             return
-        name, rarity, url = catalog[card_id]
+        name, rarity, url = catalog.get(card_id, (card_id, "common", None))
+        owned = collection[card_id]
         amount = owned if anzahl is None else min(anzahl, owned)
         view = ConfirmDiscardView(
-            self, user_id=interaction.user.id, card_id=card_id, card_name=name,
-            amount=None if anzahl is None else amount, owned=owned,
+            self, user_id=interaction.user.id, card_id=card_id, card_name=name, amount=amount,
         )
         await interaction.response.send_message(
             content=f"⚠️ Wirklich **{amount}× {name}** aus deiner Sammlung entfernen? "
@@ -702,14 +754,16 @@ class GameCardsCog(commands.Cog):
         user="Mit wem möchtest du handeln?",
         karte="Optional: welche deiner Karten bietest du an?",
         tokens="Optional: wie viele Coins legst du drauf / bietest du für den Kauf?",
+        wunschkarte="Optional: welche Karte möchtest du haben? (wähle zuerst das Mitglied)",
     )
-    @app_commands.autocomplete(karte=_owned_card_autocomplete)
+    @app_commands.autocomplete(karte=_owned_card_autocomplete, wunschkarte=_partner_card_autocomplete)
     async def trade(
         self,
         interaction: discord.Interaction,
         user: discord.Member,
         karte: str | None = None,
         tokens: app_commands.Range[int, 0, 1_000_000_000] = 0,
+        wunschkarte: str | None = None,
     ) -> None:
         if user.bot or user.id == interaction.user.id:
             await interaction.response.send_message(
@@ -724,10 +778,9 @@ class GameCardsCog(commands.Cog):
         catalog = build_full_catalog(self.db, interaction.guild_id)
         card_id: str | None = None
         if karte is not None:
-            card_id = karte if karte in catalog else next(
-                (cid for cid, (name, _, _) in catalog.items() if name.lower() == karte.lower()), None
-            )
-            if card_id is None or self.db.get_collection(interaction.guild_id, interaction.user.id).get(card_id, 0) < 1:
+            own_collection = self.db.get_collection(interaction.guild_id, interaction.user.id)
+            card_id = _find_owned(catalog, own_collection, karte)
+            if card_id is None:
                 await interaction.response.send_message(
                     "⚠️ Diese Karte besitzt du nicht.", ephemeral=True
                 )
@@ -747,17 +800,33 @@ class GameCardsCog(commands.Cog):
                 f"⚠️ {user.display_name} hat noch keine Karten zum Handeln.", ephemeral=True
             )
             return
+        wanted: str | None = None
+        if wunschkarte is not None:
+            wanted = _find_owned(catalog, partner_collection, wunschkarte)
+            if wanted is None:
+                await interaction.response.send_message(
+                    f"⚠️ {user.display_name} besitzt diese Karte nicht.", ephemeral=True
+                )
+                return
         options: list[discord.SelectOption] = []
-        for cid, count in partner_collection.items():
+        # Die Wunschkarte steht vorn, damit sie unter den höchstens 25 Einträgen ist.
+        for cid, count in sorted(partner_collection.items(), key=lambda item: item[0] != wanted):
             name, rarity, _ = catalog.get(cid, (cid, "common", None))
             options.append(discord.SelectOption(
                 label=name[:100], value=cid, emoji=RARITIES[rarity]["emoji"],
                 description=f"{RARITIES[rarity]['label']} · {count}× im Besitz",
             ))
-        options = options[:25]
+        note = None
+        if len(options) > 25:
+            note = (
+                f"Die Auswahl zeigt 25 von {len(options)} Karten. "
+                "Für eine andere starte /trade mit „wunschkarte“."
+            )
+            options = options[:25]
         view = TradeView(
             self, initiator=interaction.user, partner=user,
             initiator_card=card_id, catalog=catalog, partner_options=options, coins=tokens,
+            partner_card=wanted, note=note,
         )
         verb = "kaufen" if card_id is None else "handeln"
         await interaction.response.send_message(
@@ -954,8 +1023,9 @@ class GameCardsCog(commands.Cog):
     ) -> None:
         if not await require_global_owner(interaction, "Karten anlegen, sie gelten auf allen Servern"):
             return
-        card_id = _slug(spiel, name)
-        if card_id is None:
+        spiel, name = spiel.strip(), name.strip()
+        base_id = _slug(spiel, name)
+        if base_id is None:
             await interaction.response.send_message(
                 "⚠️ Ungültiger Name (mindestens ein Buchstabe/Ziffer nötig).", ephemeral=True
             )
@@ -963,6 +1033,12 @@ class GameCardsCog(commands.Cog):
         if not bild_url.startswith(("http://", "https://")):
             await interaction.response.send_message(
                 "⚠️ Die Bild-URL muss mit http(s):// beginnen.", ephemeral=True
+            )
+            return
+        card_id = self.db.new_custom_card_id(base_id, name, spiel)
+        if card_id is None:
+            await interaction.response.send_message(
+                f"⚠️ Die Karte **{name}** gibt es für **{spiel}** schon.", ephemeral=True
             )
             return
         self.db.add_custom_card(interaction.guild_id, card_id, name, seltenheit.value, bild_url, spiel)
@@ -982,8 +1058,7 @@ class GameCardsCog(commands.Cog):
             await interaction.response.send_message("🗑️ Eigene Karte entfernt.", ephemeral=True)
         else:
             await interaction.response.send_message(
-                "⚠️ Diese eigene Karte gibt es nicht (Standard-Karten lassen sich nicht entfernen).",
-                ephemeral=True,
+                "⚠️ Diese Karte gibt es nicht.", ephemeral=True
             )
 
     @gamereward.command(
@@ -1035,7 +1110,7 @@ class GameCardsCog(commands.Cog):
         cards = self.db.list_custom_cards_for_game(interaction.guild_id, spiel)
         if not cards:
             await interaction.response.send_message(
-                f"**{spiel}** hat noch keine eigenen Karten — es droppen die Standard-Karten. "
+                f"**{spiel}** hat noch keine Karten, deshalb droppt dort nichts. "
                 f"Anlegen mit `/gamereward addcard spiel:{spiel} …`.",
                 ephemeral=True,
             )
@@ -1043,14 +1118,8 @@ class GameCardsCog(commands.Cog):
         by_rar: dict[str, list[str]] = {}
         for _cid, name, rarity, _url in cards:
             by_rar.setdefault(rarity, []).append(name)
-        lines = [
-            f"{RARITIES[r]['emoji']} **{RARITIES[r]['label']}**: " + ", ".join(by_rar[r])
-            for r in RARITY_ORDER if r in by_rar
-        ]
-        embed = discord.Embed(
-            title=f"🎴 Karten von {spiel}", description="\n".join(lines), color=0x7C3AED
-        )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        embed = discord.Embed(title=f"🎴 Karten von {spiel}", color=0x7C3AED)
+        await send_pages(interaction, embed, rarity_lines(by_rar), ephemeral=True)
 
 
 async def setup(bot: commands.Bot) -> None:

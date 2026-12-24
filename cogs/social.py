@@ -12,6 +12,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from cogs.pages import send_pages
+
 logger = logging.getLogger("oaken-tower-bot")
 
 FXP_PER_LEVEL = 100
@@ -41,13 +43,23 @@ def friend_request_embed(requester: discord.abc.User, target: discord.abc.User) 
     return embed
 
 
-class FriendRequestView(discord.ui.View):
-    def __init__(self, db, guild_id: int, requester_id: int, target_id: int) -> None:
-        super().__init__(timeout=86_400)
-        self.db = db
-        self.guild_id = guild_id
+class FriendAcceptButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"friend:accept:(?P<requester>\d+):(?P<target>\d+)",
+):
+    """Annehmen-Button, der über seine custom_id auch nach einem Bot-Neustart funktioniert."""
+
+    def __init__(self, requester_id: int, target_id: int) -> None:
+        super().__init__(discord.ui.Button(
+            label="Freundschaft annehmen", emoji="🤝", style=discord.ButtonStyle.success,
+            custom_id=f"friend:accept:{requester_id}:{target_id}",
+        ))
         self.requester_id = requester_id
         self.target_id = target_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item, match, /):
+        return cls(int(match["requester"]), int(match["target"]))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id == self.target_id:
@@ -57,17 +69,15 @@ class FriendRequestView(discord.ui.View):
         )
         return False
 
-    @discord.ui.button(label="Freundschaft annehmen", emoji="🤝", style=discord.ButtonStyle.success)
-    async def accept_button(
-        self, interaction: discord.Interaction, button: discord.ui.Button
-    ) -> None:
-        if not self.db.accept_friend(self.guild_id, self.target_id, self.requester_id):
+    async def callback(self, interaction: discord.Interaction) -> None:
+        db = interaction.client.db  # type: ignore[attr-defined]
+        if not db.accept_friend(interaction.guild_id, self.target_id, self.requester_id):
             await interaction.response.send_message(
                 "Diese Freundschaftsanfrage ist nicht mehr offen.", ephemeral=True
             )
             return
-        button.disabled = True
-        button.label = "Freundschaft angenommen"
+        self.item.disabled = True
+        self.item.label = "Freundschaft angenommen"
         embed = discord.Embed(
             title="Freundschaft geschlossen",
             description=(
@@ -77,8 +87,15 @@ class FriendRequestView(discord.ui.View):
             color=0x22C55E,
         )
         embed.set_footer(text="Yamikun bewahrt diese Verbindung serverübergreifend auf.")
-        await interaction.response.edit_message(embed=embed, view=self)
-        self.stop()
+        await interaction.response.edit_message(embed=embed, view=self.view)
+
+
+class FriendRequestView(discord.ui.View):
+    def __init__(self, requester_id: int, target_id: int) -> None:
+        # Ohne Timeout und ohne stop(): Entfernt discord.py die View, meldet es auch den
+        # dynamischen Button für alle anderen Anfragen ab.
+        super().__init__(timeout=None)
+        self.add_item(FriendAcceptButton(requester_id, target_id))
 
 
 class SocialCog(commands.Cog):
@@ -116,19 +133,16 @@ class SocialCog(commands.Cog):
                 f"🤝 {interaction.user.mention} und {user.mention} sind jetzt **befreundet**!"
             )
         else:  # requested
-            view = FriendRequestView(
-                self.db, interaction.guild_id, interaction.user.id, user.id
-            )
             await interaction.response.send_message(
                 content=user.mention,
                 embed=friend_request_embed(interaction.user, user),
-                view=view,
+                view=FriendRequestView(interaction.user.id, user.id),
                 allowed_mentions=discord.AllowedMentions(users=True),
             )
 
     @friend.command(name="accept", description="Nimm eine Freundschaftsanfrage an.")
     @app_commands.describe(user="Von wem?")
-    async def accept(self, interaction: discord.Interaction, user: discord.Member) -> None:
+    async def accept(self, interaction: discord.Interaction, user: discord.User) -> None:
         if self.db.accept_friend(interaction.guild_id, interaction.user.id, user.id):
             await interaction.response.send_message(
                 f"🤝 {interaction.user.mention} und {user.mention} sind jetzt **befreundet**!"
@@ -140,7 +154,7 @@ class SocialCog(commands.Cog):
 
     @friend.command(name="remove", description="Entferne eine Freundschaft oder Anfrage.")
     @app_commands.describe(user="Wen?")
-    async def remove(self, interaction: discord.Interaction, user: discord.Member) -> None:
+    async def remove(self, interaction: discord.Interaction, user: discord.User) -> None:
         if self.db.remove_friend(interaction.guild_id, interaction.user.id, user.id):
             await interaction.response.send_message(
                 f"💔 {user.mention} wurde aus deiner Freundesliste entfernt.", ephemeral=True
@@ -181,10 +195,9 @@ class SocialCog(commands.Cog):
             lines.append(f"**{i}.** {name} — Friendship-Level **{friend_level(xp)}** ({xp} FXP)")
         embed = discord.Embed(
             title=f"👥 Globale Freunde von {target.display_name}",
-            description="\n".join(lines),
             color=0x7C3AED,
         )
-        await interaction.response.send_message(embed=embed)
+        await send_pages(interaction, embed, lines)
 
     @friend.command(name="level", description="Zeigt euer Friendship-Level mit jemandem.")
     @app_commands.describe(user="Mit wem?")
@@ -205,4 +218,5 @@ class SocialCog(commands.Cog):
 
 
 async def setup(bot: commands.Bot) -> None:
+    bot.add_dynamic_items(FriendAcceptButton)
     await bot.add_cog(SocialCog(bot))

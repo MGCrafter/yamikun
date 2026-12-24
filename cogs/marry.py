@@ -45,11 +45,27 @@ class ProposalView(discord.ui.View):
             return False
         return True
 
+    async def _decide(self, interaction: discord.Interaction) -> bool:
+        """Legt die Antwort fest; False, wenn schon geantwortet wurde.
+
+        Das GIF lädt einige Sekunden. Ohne Sperre würde ein zweiter Klick in der
+        Zwischenzeit die Antwort überschreiben.
+        """
+        if self.done:
+            await interaction.response.defer()
+            return False
+        self.done = True
+        for child in self.children:
+            child.disabled = True
+        self.stop()
+        return True
+
     @discord.ui.button(label="Ja, ich will!", style=discord.ButtonStyle.success, emoji="💍")
     async def yes(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        self.done = True
+        if not await self._decide(interaction):
+            return
         self.cog.db.add_marriage(interaction.guild_id, self.proposer.id, self.target.id, time.time())
-        await interaction.response.defer()
+        await interaction.response.edit_message(view=self)
         gif = await self.cog._fetch_gif(MARRY_GIF_CATEGORY)
         embed = discord.Embed(
             title="💖 Eine Hochzeit! 🎉",
@@ -58,17 +74,15 @@ class ProposalView(discord.ui.View):
         )
         if gif:
             embed.set_image(url=f"attachment://{gif.filename}")
-        for child in self.children:
-            child.disabled = True
         await interaction.edit_original_response(
             content=None, embed=embed, view=self, attachments=[gif] if gif else []
         )
-        self.stop()
 
     @discord.ui.button(label="Nein…", style=discord.ButtonStyle.secondary, emoji="💔")
     async def no(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        self.done = True
-        await interaction.response.defer()
+        if not await self._decide(interaction):
+            return
+        await interaction.response.edit_message(view=self)
         gif = await self.cog._fetch_gif(REJECT_GIF_CATEGORY)
         embed = discord.Embed(
             description=f"💔 {self.target.mention} hat den Antrag von {self.proposer.mention} (vorerst) abgelehnt.",
@@ -76,12 +90,9 @@ class ProposalView(discord.ui.View):
         )
         if gif:
             embed.set_image(url=f"attachment://{gif.filename}")
-        for child in self.children:
-            child.disabled = True
         await interaction.edit_original_response(
             content=None, embed=embed, view=self, attachments=[gif] if gif else []
         )
-        self.stop()
 
     async def on_timeout(self) -> None:
         if self.done or self.message is None:
@@ -168,7 +179,7 @@ class MarryCog(commands.Cog):
     @app_commands.command(name="divorce", description="Lass dich von jemandem scheiden.")
     @app_commands.guild_only()
     @app_commands.describe(user="Von wem?")
-    async def divorce(self, interaction: discord.Interaction, user: discord.Member) -> None:
+    async def divorce(self, interaction: discord.Interaction, user: discord.User) -> None:
         if self.db.remove_marriage(interaction.guild_id, interaction.user.id, user.id):
             await interaction.response.defer()
             gif = await self._fetch_gif(REJECT_GIF_CATEGORY)

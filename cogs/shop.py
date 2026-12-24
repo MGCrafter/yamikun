@@ -16,6 +16,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from cogs.pages import FIELD_LIMIT, split_text
+
 logger = logging.getLogger("oaken-tower-bot")
 
 COIN_EMOJI_NAME = "YamiToken"
@@ -28,6 +30,7 @@ LUCK_PRICE = 20000
 LUCK_CHARGES = 5
 XP_PRICE = 10000
 XP_DURATION = 3600  # Sekunden (1 Stunde)
+MAX_SHOP_GAMES = 30  # mehr Spiel-Booster passen nicht in ein Embed (6000 Zeichen)
 
 
 def _fmt(n: int) -> str:
@@ -93,20 +96,20 @@ class ShopCog(commands.Cog):
             g for _cid, _n, _r, _u, g in self.db.list_custom_cards(interaction.guild_id) if g
         })
         if games:
-            game_lines = "\n".join(
+            game_lines = [
                 f"{resolve_booster_emoji(interaction.guild, self.db, g)} **{g}** — "
                 f"{_fmt(GAMECARD_PACK['price'])} {coin} ({GAMECARD_PACK['cards']} Karten)"
-                for g in games
+                for g in games[:MAX_SHOP_GAMES]
+            ]
+            if len(games) > MAX_SHOP_GAMES:
+                game_lines.append(f"… und {len(games) - MAX_SHOP_GAMES} weitere Spiele")
+            game_lines.append(
+                "Kaufen mit `/booster buygame spiel:<Spiel>`, öffnen mit `/booster opengame`.\n"
+                "_Oder einfach durchs Spielen erspielen!_"
             )
-            embed.add_field(
-                name=f"{booster_emote} Spiel-Booster (pro Spiel)",
-                value=(
-                    f"{game_lines}\n"
-                    f"Kaufen mit `/booster buygame spiel:<Spiel>`, öffnen mit `/booster opengame`.\n"
-                    f"_Oder einfach durchs Spielen erspielen!_"
-                ),
-                inline=False,
-            )
+            for i, value in enumerate(split_text(game_lines, FIELD_LIMIT)):
+                name = f"{booster_emote} Spiel-Booster (pro Spiel)" if i == 0 else "\u200b"
+                embed.add_field(name=name, value=value, inline=False)
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(name="buy", description="Kaufe ein Item aus dem Shop.")
