@@ -64,6 +64,7 @@ from webpanel.constants import (
     COIN_AMOUNT_MAX,
     EMBED_DESC_MAX,
     EMBED_TITLE_MAX,
+    EMOJI_MAX,
     FRONTEND_DIST,
     GAME_REQUEST_COOLDOWN,
     IMAGE_MIME as _IMAGE_MIME,
@@ -86,6 +87,7 @@ from webpanel.helpers import (
     color_for_rarity as _color,
     discord_avatar as _discord_avatar,
     is_http_url as _is_http_url,
+    is_panel_page as _is_panel_page,
     local_static_url as _local_static_url,
     rarities_meta as _rarities_meta,
     rarity_label as _rarity_label,
@@ -123,6 +125,7 @@ GAME_BOOSTER_SHARD_COST = 400
 
 # Was discord.py wirft, wenn Discord ablehnt oder gerade nicht erreichbar ist.
 _DISCORD_ERRORS = (discord.HTTPException, aiohttp.ClientError, asyncio.TimeoutError)
+_OAUTH_TIMEOUT = aiohttp.ClientTimeout(total=15)
 
 
 def _game_pack_type(game: str) -> str:
@@ -645,6 +648,14 @@ class WebPanelCog(commands.Cog):
         """True nur für echte http(s)-URLs (blockt javascript:/data:/file:)."""
         return _is_http_url(url)
 
+    def _image_url(self, request: web.Request, data: dict) -> str | None:
+        """Bildadresse aus dem Feld ``url``, None = Bild entfernen."""
+        url = self._field(data, "url") or None
+        hosts = {urllib.parse.urlsplit(self.base_url).hostname or "", request.url.host or ""}
+        if url is not None and (not self._is_http_url(url) or _is_panel_page(url, hosts)):
+            raise self._err(web.HTTPBadRequest, "bad_url")
+        return url
+
     def _can_edit_cards(self, sess: dict) -> bool:
         """Karten gelten auf allen Servern, deshalb dürfen sie nur globale Owner ändern."""
         return sess["user_id"] in self.owner_ids
@@ -658,24 +669,29 @@ class WebPanelCog(commands.Cog):
         if sess["user_id"] not in self.owner_ids:
             raise self._err(web.HTTPForbidden, "global_owner_only")
 
-    async def _admin_guilds(self, user_id: int) -> dict[int, str]:
-        """Server, auf denen der Bot ist UND der User manage_guild hat."""
-        admin, _member = await self._user_guilds(user_id)
-        return admin
+    async def _user_guilds(self, user_id: int) -> tuple[dict[int, str], dict[int, str], bool]:
+        """In einem Durchlauf: (Admin-Guilds mit manage_guild, alle geteilten Guilds, vollständig).
 
-    async def _user_guilds(self, user_id: int) -> tuple[dict[int, str], dict[int, str]]:
-        """In einem Durchlauf: (Admin-Guilds mit manage_guild, alle geteilten Guilds)."""
+        Unvollständig ist die Antwort, wenn Discord zu einem Server gerade nichts sagt.
+        """
         admin: dict[int, str] = {}
         member: dict[int, str] = {}
+        complete = True
         for guild in self.bot.guilds:
+            if guild.unavailable:
+                complete = False
+                continue
             try:
                 m = guild.get_member(user_id) or await guild.fetch_member(user_id)
-            except (discord.NotFound, discord.HTTPException):
+            except discord.NotFound:
+                continue
+            except _DISCORD_ERRORS:
+                complete = False
                 continue
             member[guild.id] = guild.name
             if m.guild_permissions.manage_guild or guild.owner_id == user_id:
                 admin[guild.id] = guild.name
-        return admin, member
+        return admin, member, complete
 
     def _uname(self, uid: int) -> str:
         user = self.bot.get_user(uid)
@@ -729,27 +745,36 @@ class WebPanelCog(commands.Cog):
             "code": code,
             "redirect_uri": self.redirect_uri,
         }
-        async with self._http.post(
-            f"{API_BASE}/oauth2/token", data=data,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-        ) as r:
-            if r.status != 200:
-                raise web.HTTPFound("/?error=token")
-            token = (await r.json())["access_token"]
-        async with self._http.get(
-            f"{API_BASE}/users/@me", headers={"Authorization": f"Bearer {token}"}
-        ) as r:
-            if r.status != 200:
-                raise web.HTTPFound("/?error=profile")
-            user = await r.json()
+        try:
+            async with self._http.post(
+                f"{API_BASE}/oauth2/token", data=data, timeout=_OAUTH_TIMEOUT,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            ) as r:
+                if r.status != 200:
+                    raise web.HTTPFound("/?error=token")
+                token = (await r.json())["access_token"]
+            async with self._http.get(
+                f"{API_BASE}/users/@me", timeout=_OAUTH_TIMEOUT,
+                headers={"Authorization": f"Bearer {token}"},
+            ) as r:
+                if r.status != 200:
+                    raise web.HTTPFound("/?error=profile")
+                user = await r.json()
+            user_id, username = int(user["id"]), user.get("global_name") or user["username"]
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, TypeError) as exc:
+            logger.warning("Login: Discord nicht erreichbar oder unerwartete Antwort: %r", exc)
+            raise web.HTTPFound("/?error=discord_down")
 
-        user_id = int(user["id"])
-        admin_guilds, member_guilds = await self._user_guilds(user_id)
+        admin_guilds, member_guilds, complete = await self._user_guilds(user_id)
         if not member_guilds and not return_to_twitch:
-            # Auf keinem gemeinsamen Server -> zurück zur Landing-Page mit Hinweis.
-            raise web.HTTPFound("/?error=no_access")
+            # Zurück zur Landing-Page mit Hinweis. „Kein gemeinsamer Server“ stimmt nur, wenn der
+            # Bot alle Server kennt und Discord zu jedem eine Antwort gegeben hat.
+            if not self.bot.is_ready():
+                raise web.HTTPFound("/?error=bot_starting")
+            raise web.HTTPFound("/?error=no_access" if complete else "/?error=discord_down")
+        self._end_session(request)  # sonst bliebe die alte bis zu 8 Stunden gültig
         sess_token = self._new_session(
-            user_id, user.get("global_name") or user["username"], admin_guilds, member_guilds,
+            user_id, username, admin_guilds, member_guilds,
             avatar=_discord_avatar(user_id, user.get("avatar")),
         )
         resp = web.HTTPFound("/twitch" if return_to_twitch else "/app")
@@ -761,11 +786,21 @@ class WebPanelCog(commands.Cog):
         )
         return resp
 
-    async def h_logout(self, request: web.Request) -> web.StreamResponse:
+    def _end_session(self, request: web.Request) -> None:
         token = request.cookies.get(SESSION_COOKIE)
         if token:
             self._sessions.pop(token, None)
             self.db.delete_web_session(token)
+
+    async def h_logout(self, request: web.Request) -> web.StreamResponse:
+        # Nur echte Seitenaufrufe zählen. Als Bild eingebunden würde die Adresse sonst jeden
+        # abmelden, der die Seite öffnet. Ältere Browser und Seiten ohne HTTPS schicken
+        # Sec-Fetch-Dest nicht, verraten Bilder aber über Accept.
+        accept = request.headers.get("Accept", "")
+        fallback = "image" if "image/" in accept and "text/html" not in accept else "document"
+        if request.headers.get("Sec-Fetch-Dest", fallback) != "document":
+            raise self._err(web.HTTPForbidden, "forbidden")
+        self._end_session(request)
         resp = web.HTTPFound("/")
         resp.del_cookie(SESSION_COOKIE)
         return resp
@@ -974,6 +1009,9 @@ class WebPanelCog(commands.Cog):
         # Leerer Spielname ist ein echter Fehler, kein stilles "ok".
         self._require_fields(data, "game")
         self._require_len(game, NAME_MAX)
+        # Das Emoji steht im Titel der Booster, zu lang käme die Nachricht nie an.
+        emoji = self._field(data, "emoji").strip(":").strip()
+        self._require_len(emoji, EMOJI_MAX)
 
         def _intval(key: str, default: int, lo: int, hi: int) -> int:
             try:
@@ -988,7 +1026,6 @@ class WebPanelCog(commands.Cog):
             interval, cap = reward_limits(guild, interval, cap)
         self.db.add_reward_game(gid, game, interval, cap)
         # Booster-Emote separat setzen (add_reward_game lässt es unangetastet).
-        emoji = self._field(data, "emoji").strip(":").strip()
         self.db.set_reward_game_emoji(gid, game, emoji or None)
         return web.json_response({"ok": True})
 
@@ -1577,10 +1614,7 @@ class WebPanelCog(commands.Cog):
         sess, gid = self._require_guild_api(request)
         data = await self._json(request)
         self._check_csrf(sess, request, data)
-        url = self._field(data, "url") or None
-        # Nur echte http(s)-URLs zulassen (blockt javascript:/data:/file:).
-        if url is not None and not self._is_http_url(url):
-            raise self._err(web.HTTPBadRequest, "bad_url")
+        url = self._image_url(request, data)
         if url is not None:
             await self._check_message_image(sess, gid, self.db.get_welcome(gid), url)
         async with self._image_locks[gid, "welcome"]:
@@ -1647,10 +1681,7 @@ class WebPanelCog(commands.Cog):
         sess, gid = self._require_guild_api(request)
         data = await self._json(request)
         self._check_csrf(sess, request, data)
-        url = self._field(data, "url") or None
-        # Nur echte http(s)-URLs zulassen (blockt javascript:/data:/file:).
-        if url is not None and not self._is_http_url(url):
-            raise self._err(web.HTTPBadRequest, "bad_url")
+        url = self._image_url(request, data)
         if url is not None:
             await self._check_message_image(sess, gid, self.db.get_boost(gid), url)
         async with self._image_locks[gid, "boost"]:

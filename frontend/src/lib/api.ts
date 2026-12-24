@@ -210,6 +210,7 @@ export const UPLOAD_ERRORS: Record<string, string> = {
   delete_failed: "Discord hat die Nachricht gerade nicht gelöscht. Versuche es gleich noch einmal.",
   delete_forbidden: "Yami kommt nicht mehr an die Nachricht. Gib dem Bot im Channel „Kanal anzeigen“ und „Nachrichtenverlauf anzeigen“ und versuche es noch einmal.",
   channel_hidden: "Diesen Channel kannst du selbst nicht sehen, deshalb nutzt Yami ihn auch nicht für dich.",
+  discord_down: "Discord antwortet gerade nicht. Versuche es in ein paar Minuten noch einmal.",
 };
 
 export function errText(e: unknown): string {

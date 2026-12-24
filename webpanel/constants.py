@@ -36,6 +36,7 @@ EMBED_TITLE_MAX = 256
 EMBED_DESC_MAX = 4096
 NICK_MAX = 32
 NAME_MAX = 100  # Karten- und Spielnamen stehen in Discord-Auswahllisten
+EMOJI_MAX = 100  # das längste Server-Emoji <a:name:id> hat 57 Zeichen
 COIN_AMOUNT_MAX = 1_000_000_000
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
