@@ -217,6 +217,9 @@ Split und Double erfordern zusätzliches Guthaben.
 
 Andere Personen müssen zuvor im Chat geschrieben haben, damit ihre stabile
 Twitch-ID bekannt ist. Namen allein werden nicht als dauerhafte Identität genutzt.
+Übernimmt jemand einen frei gewordenen Twitch-Namen, gehört er in diesem Channel ab
+der ersten Nachricht der neuen Person. Die frühere erscheint bis zu ihrer nächsten
+Nachricht als „name (früher)“; Coins und Freundschaften bleiben bei ihr.
 Alle Beträge sind virtuelle Coins ohne Echtgeldkäufe oder Auszahlung.
 
 ## Streamtitel und Kategorie per Chat
@@ -228,7 +231,7 @@ Alle Beträge sind virtuelle Coins ohne Echtgeldkäufe oder Auszahlung.
 | `!game` / `!kategorie` | Aktuelle Kategorie anzeigen |
 | `!game Just Chatting` / `!kategorie Minecraft` | Spiel bzw. Kategorie ändern |
 
-Änderungen dürfen ausschließlich Twitch-Moderatoren des jeweiligen Channels und
+Änderungen dürfen ausschließlich Twitch-Moderatoren (auch Lead-Moderatoren) des jeweiligen Channels und
 der Streamer selbst ausführen. Zuschauer, VIPs und Abonnenten können den aktuellen
 Stand abfragen. `!spiel` und `!category` sind weitere Aliasse für `!game`.
 Es gilt das im Dashboard eingestellte Präfix und der normale Command-Cooldown.
