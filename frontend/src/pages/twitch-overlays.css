@@ -114,6 +114,9 @@
 .studio-editor fieldset { min-width: 0; }
 .studio-editor-head { position: sticky; z-index: 1; top: 0; background: var(--surface); border-radius: .9rem .9rem 0 0; }
 .studio-editor-head > div:first-child { display: grid; gap: .35rem; }
+.studio-editor-head:has(.studio-outdated) { flex-wrap: wrap; }
+.studio-outdated { flex-basis: 100%; padding: .65rem .75rem; border: 1px solid var(--r-mythic); border-radius: .4rem; background: var(--surface-2); font-size: .88rem; }
+.studio-page .studio-outdated .btn { margin-top: .4rem; white-space: normal; text-align: left; }
 .studio-editor-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: .25rem; }
 .studio-editor-actions .btn { padding-inline: .5rem; }
 .studio-permission { padding: .65rem .75rem; border-radius: .4rem; background: var(--surface-2); color: var(--muted); font-size: .88rem; }

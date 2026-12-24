@@ -20,11 +20,13 @@ from twitch_chat.custom import BUILTIN_NAMES, has_content, validate_commands
 from twitch_chat.overlays import CHAT_MESSAGE, subscription_channel
 from twitch_chat.service import OAUTH, SCOPES, Service, TwitchError
 from twitch_chat.store import DEFAULTS
-from webpanel.overlays import OverlayPanel
+from webpanel.overlays import OverlayPanel, outdated, read_json, settings_version
 
 SESSION = "yami_twitch_session"
 STATE = "yami_twitch_state"
 TTL = 7 * 86400
+# Room for every list at its maximum length in four-byte characters.
+MAX_SETTINGS_BYTES = 320_000
 
 
 def error(status: int, code: str):
@@ -172,35 +174,44 @@ class TwitchChatPanel:
         account = self.store.account(uid)
         link = self.store.conn.execute("SELECT discord_id,discord_name FROM twitch_chat_links WHERE twitch_id=?", (uid,)).fetchone()
         discord = self.panel._session(request)
+        dashboard = self.store.dashboard(uid)
+        dashboard["channel"]["version"] = settings_version(uid, dashboard["channel"]["settings"])
         result.update({"authenticated": True, "csrf": sess["csrf"],
                        "can_setup_bot": uid == self.service.bot_id,
                        "user": {"id": uid, "login": account["login"], "display_name": account["display_name"]},
                        "discord_link": {"id": str(link[0]), "name": link[1],
                                         "coins": self.service.engine.balance(uid, uid)} if link else None,
                        "discord_session": {"id": str(discord["user_id"]), "name": discord["username"]} if discord else None,
-                       **self.store.dashboard(uid)})
+                       **dashboard})
         return web.json_response(result)
 
     async def save(self, request):
-        sess = self.session(request, mutate=True)
+        uid = self.session(request, mutate=True)["user_id"]
         try:
-            data = await request.json()
-            if not isinstance(data, dict) or set(data) != {"enabled", "settings"} or type(data["enabled"]) is not bool:
+            data = await read_json(request, MAX_SETTINGS_BYTES)
+            if not isinstance(data, dict) or not data or not set(data) <= {"enabled", "settings"}:
                 raise ValueError("fields")
-            raw_settings = data["settings"]
-            if isinstance(raw_settings, dict):
-                current = self.store.channel(sess["user_id"])["settings"]
-                raw_settings = {**raw_settings, **{key: current[key] for key in ("auto_messages", "custom_commands") if key not in raw_settings}}
-            cfg = settings(raw_settings)
+            channel = self.store.channel(uid)
+            # What the page does not send stays as it is: saving must not wake a bot that was
+            # paused in another tab, and pausing must not bring back that tab's old settings.
+            enabled, cfg = data.get("enabled", channel["enabled"]), channel["settings"]
+            if type(enabled) is not bool:
+                raise ValueError("enabled")
+            if "settings" in data:
+                raw_settings = data["settings"]
+                if isinstance(raw_settings, dict):
+                    raw_settings = {**raw_settings, **{key: cfg[key] for key in ("auto_messages", "custom_commands") if key not in raw_settings}}
+                cfg = settings(raw_settings)
         except (ValueError, TypeError):
             return error(400, "invalid_settings")
-        if data["enabled"] and (self.service.missing or not self.store.account(self.service.bot_id, "bot")):
+        if "settings" in data and outdated(request, uid, channel["settings"], cfg):
+            return error(409, "settings_changed")
+        if enabled and (self.service.missing or not self.store.account(self.service.bot_id, "bot")):
             return error(409, "bot_not_ready")
-        uid = sess["user_id"]
-        if not data["enabled"]:
+        if not enabled:
             # Settle open hands and return pending invitations before detaching.
             self.service.engine.expire_games(channel_id=uid)
-        self.store.configure(uid, data["enabled"], cfg)
+        self.store.configure(uid, enabled, cfg)
         self.service.wakeup.set()
         return await self.me(request)
 
@@ -216,7 +227,7 @@ class TwitchChatPanel:
         sess = self.session(request, mutate=True)
         uid = sess["user_id"]
         try:
-            data = await request.json()
+            data = await read_json(request, 512)
             if not isinstance(data, dict) or set(data) != {"linked"} or type(data["linked"]) is not bool:
                 raise ValueError()
         except (ValueError, TypeError):

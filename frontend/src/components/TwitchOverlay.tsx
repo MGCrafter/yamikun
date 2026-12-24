@@ -30,11 +30,12 @@ export function AlertOverlay({ value, settings, previewDesign, animate = true, e
   const meta = events[value.kind];
   const design = previewDesign ?? alertDesign(settings, value);
   if (!design) return null;
-  const text = design.title.replace(/\{(name|amount|reward)\}/g, (_, field: string) => {
-    if (field === "name") return value.name;
-    if (field === "amount") return formatNumber.format(value.amount);
-    return value.kind === "reward" ? value.reward : "";
-  });
+  const fields: Record<string, string> = {
+    "{name}": value.name, "{amount}": formatNumber.format(value.amount), "{reward}": value.kind === "reward" ? value.reward : "",
+  };
+  // <bdi> keeps names out of dir="auto": the streamer's own words decide the text direction.
+  const text = design.title.split(/(\{(?:name|amount|reward)\})/).map((part, index) =>
+    index % 2 ? <bdi key={index}>{fields[part]}</bdi> : part);
   const image = safeImage(design.image);
   return (
     <Frame settings={settings}>
@@ -45,7 +46,7 @@ export function AlertOverlay({ value, settings, previewDesign, animate = true, e
         </span>
         <div className="ov-alert-copy">
           <div className="ov-event-label">{value.test ? "Test · " : ""}{meta.label}</div>
-          <div className="ov-alert-title">{text}</div>
+          <div className="ov-alert-title" dir="auto">{text}</div>
         </div>
       </div>
     </Frame>
@@ -65,13 +66,14 @@ export function ChatOverlay({ messages, settings }: { messages: Chat[]; settings
                   <img key={`${index}:${badge.url}`} className="ov-chat-badge" src={badge.url} referrerPolicy="no-referrer" alt={badge.title}
                     onError={event => { event.currentTarget.hidden = true; }} />
                 ))}
-                <strong style={settings.name_colors && message.color ? { color: message.color } : undefined}>{message.name}</strong>
+                <strong dir="auto" style={settings.name_colors && message.color ? { color: message.color } : undefined}>{message.name}</strong>
               </span>
               {settings.message_layout !== "block" && " "}
-              <span className="ov-chat-text">
+              {/* dir="auto" puts punctuation on the right side. A reply starts with an @name, which says nothing about its language. */}
+              <span className="ov-chat-text" dir="auto">
                 {message.parts.map((part, index) => part.emote ?
                   <img key={index} className="ov-emote" src={`https://static-cdn.jtvnw.net/emoticons/v2/${part.emote}/static/dark/2.0`} referrerPolicy="no-referrer" alt={part.text} /> :
-                  <span key={index}>{part.text}</span>)}
+                  /^\s*@\S+\s*$/.test(part.text) ? <bdi key={index}>{part.text}</bdi> : <span key={index}>{part.text}</span>)}
               </span>
             </div>
           </div>
@@ -89,7 +91,7 @@ export function ActivityOverlay({ items, settings }: { items: Alert[]; settings:
         {items.slice(0, settings.limit).map(item => (
           <div key={item.id} className="ov-activity-row ov-enter">
             <span className="ov-activity-symbol" aria-hidden="true">{events[item.kind].symbol}</span>
-            <div className="ov-activity-copy"><div className="ov-event-label">{events[item.kind].label}</div><strong>{item.name}</strong></div>
+            <div className="ov-activity-copy"><div className="ov-event-label">{events[item.kind].label}</div><strong dir="auto">{item.name}</strong></div>
             {item.amount > 1 && <span className="ov-activity-amount">{formatNumber.format(item.amount)}</span>}
           </div>
         ))}

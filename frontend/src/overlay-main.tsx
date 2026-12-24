@@ -1,17 +1,25 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ActivityOverlay, AlertOverlay, ChatOverlay } from "./components/TwitchOverlay";
-import { alertAudio, alertDesign, playAlertSound, sources, type Alert, type Feed, type Source } from "./lib/overlays";
+import { alertAudio, alertDesign, playAlertSound, sources, type Alert, type AlertSettings, type Feed, type Source } from "./lib/overlays";
 import "./overlay-page.css";
 
+const ALERT_TTL = 90;
+// Bounds the memory in a long burst. Whoever already waits is shown; only new arrivals are dropped.
+const MAX_QUEUE = 100;
+
 function enqueue(queue: Alert[], events: Alert[]) {
-  const [current, ...pending] = queue;
+  const arrivals = events.filter(item => !item.test).slice(0, Math.max(0, MAX_QUEUE - queue.length));
   const latestTest = [...events].reverse().find(item => item.test);
-  if (latestTest) {
-    const regular = [...pending, ...events].filter(item => !item.test).slice(-9);
-    return current && !current.test ? [current, latestTest, ...regular] : [latestTest, ...regular];
-  }
-  return [...(current ? [current] : []), ...[...pending, ...events].slice(-10)];
+  if (!latestTest) return [...queue, ...arrivals];
+  const [current, ...pending] = queue;
+  return [...(current && !current.test ? [current] : []), latestTest, ...pending.filter(item => !item.test), ...arrivals];
+}
+
+// Switching off an event also ends its waiting alerts, for example during a wave of fake follows.
+function wanted(settings: AlertSettings, item: Alert) {
+  const design = alertDesign(settings, item);
+  return item.test ? !!design : !!design?.enabled;
 }
 
 function BrowserSource({ source, accessKey }: { source: Source; accessKey: string }) {
@@ -65,8 +73,11 @@ function BrowserSource({ source, accessKey }: { source: Source; accessKey: strin
             setOffset(next.server_time - localNow);
             setFeed(next);
             if (!next.settings.enabled) setQueue([]);
-            if (next.source === "alerts" && next.settings.enabled && next.events.length) {
-              setQueue(previous => enqueue(previous, next.events));
+            if (next.source === "alerts" && next.settings.enabled) {
+              // The age counts on arrival. Long alerts may keep the queue waiting for longer than that.
+              const { settings, events, server_time } = next;
+              const fresh = events.filter(item => server_time - item.created <= ALERT_TTL);
+              setQueue(previous => enqueue(previous.filter(item => wanted(settings, item)), fresh));
             }
           }
         } else {
@@ -104,19 +115,13 @@ function BrowserSource({ source, accessKey }: { source: Source; accessKey: strin
   useEffect(() => {
     setExiting(false);
     if (!active || duration === undefined) return;
-    if (Date.now() / 1000 + offset - active.created > 90) {
-      setQueue(previous => previous.slice(1));
-      return;
-    }
     const fade = window.setTimeout(() => setExiting(true), duration * 1000 - 220);
     const remove = window.setTimeout(() => setQueue(previous => previous.slice(1)), duration * 1000);
     return () => { window.clearTimeout(fade); window.clearTimeout(remove); };
-    // Offset is sampled when each alert begins. Feed updates must not restart its timer.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, duration]);
 
   useEffect(() => {
-    if (!active || !alertConfig || Date.now() / 1000 + offset - active.created > 90) return;
+    if (!active || !alertConfig) return;
     const design = alertDesign(alertConfig, active);
     const audio = active.test_audio ?? (design ? alertAudio(alertConfig, design) : undefined);
     if (!audio) return;

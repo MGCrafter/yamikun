@@ -108,7 +108,7 @@ export function alertAudio(settings: AlertSettings, design: AlertDesign): AlertA
   return { mode, clip: mode === "clip" ? design.clip : "", volume: settings.volume };
 }
 
-export async function playAlertSound({ mode, clip, volume }: AlertAudio, duration: number, signal: AbortSignal, key?: string) {
+export async function playAlertSound({ mode, clip, volume }: AlertAudio, duration: number, signal: AbortSignal, key?: string, upload?: Blob) {
   if (mode !== "clip") {
     alertSound(mode, volume, signal);
     return;
@@ -116,13 +116,13 @@ export async function playAlertSound({ mode, clip, volume }: AlertAudio, duratio
   if (volume === 0 || !window.AudioContext) return;
   const context = audio ??= new AudioContext();
   const ready = context.state === "running" ? Promise.resolve(true) : context.resume().then(() => true, () => false);
-  const response = await fetch(`/api/overlay/sounds/${encodeURIComponent(clip)}`, {
+  const source = upload ?? await fetch(`/api/overlay/sounds/${encodeURIComponent(clip)}`, {
     signal, cache: "no-store",
     credentials: key ? "omit" : "same-origin",
     headers: key ? { Authorization: `Bearer ${key}` } : undefined,
   });
-  if (!response.ok) throw new Error("sound_missing");
-  const buffer = await context.decodeAudioData(await response.arrayBuffer());
+  if (source instanceof Response && !source.ok) throw new Error("sound_missing");
+  const buffer = await context.decodeAudioData(await source.arrayBuffer());
   if (signal.aborted || !(await ready) || signal.aborted) return;
   const track = context.createBufferSource();
   const gain = context.createGain();

@@ -105,6 +105,10 @@ Im Twitch-Dashboard **OBS-Overlays** öffnen und die gewünschte Quelle auswähl
   **Ton testen** spielt die aktuelle Auswahl im Editor ab. Nach dem Speichern
   übernimmt OBS die Auswahl. `{name}` steht für den Anzeigenamen, `{amount}` für
   die jeweilige Anzahl, etwa verschenkte Abos, Monate oder Raid-Zuschauer.
+  Pro Kanal ist Platz für 16 MB und 64 Sounds. Hochgeladene Sounds, die kein
+  Alert mehr verwendet, werden bei Platzmangel automatisch entfernt.
+  Mehrere Alerts laufen nacheinander, bis zu 100 warten in der geöffneten Quelle.
+  Schaltest du ein Ereignis aus, entfallen auch seine wartenden Alerts.
 - **Chatbox** mit Twitch-Emotes, optionalen Namensfarben und Twitch-Abzeichen
   sowie einstellbarer Nachrichtenanzahl und Anzeigedauer. Unter
   **Chatbox → Nachrichtenlayout** zeigt **Blöcke** den Namen über dem Text.
@@ -115,7 +119,8 @@ Im Twitch-Dashboard **OBS-Overlays** öffnen und die gewünschte Quelle auswähl
   Löschungen, Timeouts und Chat-Clears. Wenn Yami AutoMod aktiv ist, blendet
   sie nur Nachrichten ein, die diese Prüfung passieren.
 - **Letzte Aktivitäten** mit eigener Auswahl der Ereignisse. Die Liste zeigt
-  den Verlauf aus der Zeit, in der eine passende Quelle aktiv war.
+  den Verlauf aus der Zeit, in der eine passende Quelle aktiv war. Einträge, die
+  nicht mehr vollständig in die Quelle passen, werden ausgeblendet.
 
 1. Quelle aktivieren, Gestaltung einstellen und **Speichern** wählen. Über
    **Live-Vorschau** und **Vergrößern** lässt sich das Design mit Beispieldaten
@@ -129,6 +134,11 @@ Im Twitch-Dashboard **OBS-Overlays** öffnen und die gewünschte Quelle auswähl
 3. Für Alerts **Test an OBS senden** wählen, während die Browser-Quelle offen
    ist. Der Test spielt den gerade im Editor ausgewählten Ton. Speichere den
    Ton für echte Twitch-Ereignisse. Die Quelle bleibt zwischen Alerts transparent.
+
+Hast du die Seite mehrfach offen, übernimmt sie Änderungen aus anderen Tabs
+von selbst, solange du dort nichts geändert hast. Beruhen deine Eingaben auf
+einem älteren Stand, lehnt Yami das Speichern ab und bietet an, den aktuellen
+Stand zu laden. Das gilt auch für die Einstellungen im Twitch-Dashboard.
 
 Für **Kanalpunkte** im Twitch-Creator-Dashboard zuerst eine eigene Belohnung
 anlegen. In Yami unter **Alerts → Kanalpunkte** einmal die Twitch-Freigabe

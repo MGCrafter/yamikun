@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import asyncio
+import gzip
 import hmac
 import json
 import random
@@ -914,6 +915,115 @@ async def test_api_auth_csrf_owner_isolation_and_secret_redaction(panel):
     assert response.status == 200
     assert panel.store.channel("100")["settings"]["prefix"] == "?"
     assert panel.store.channel("200")["settings"]["prefix"] == "!"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,body", [
+    ("settings", {"enabled": False, "settings": {**DEFAULTS, "prefix": "?"}}), ("discord-link", {"linked": True}),
+])
+async def test_small_compressed_requests_that_unpack_to_large_bodies_change_nothing(panel, path, body):
+    panel, client = panel
+    login_session(panel, client)
+    panel.panel._session = lambda _: {"user_id": 123, "username": "Luna"}
+    raw = json.dumps(body).encode() + b" " * 700_000
+    response = await client.post("/api/twitch/" + path, data=gzip.compress(raw), headers={
+        "X-CSRF-Token": "csrf", "Content-Type": "application/json", "Content-Encoding": "gzip"})
+    assert response.status == 400
+    assert (await response.json())["error"] == "invalid_settings"
+    assert panel.store.channel("100")["settings"]["prefix"] == "!"
+    assert not panel.store.conn.execute("SELECT 1 FROM twitch_chat_links").fetchone()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["settings", "discord-link", "overlays/chat", "overlays/alerts/test"])
+@pytest.mark.parametrize("body,charset", [(b"[" * 500, "punycode"), (b"[" * 500, "unknown"), (b'{"a":' + b"[" * 100_000, "utf-8")])
+async def test_broken_json_bodies_are_client_errors(panel, path, body, charset):
+    panel, client = panel
+    login_session(panel, client)
+    response = await client.post("/api/twitch/" + path, data=body, headers={
+        "X-CSRF-Token": "csrf", "Content-Type": "application/json; charset=" + charset})
+    assert response.status == 400
+    assert (await response.json())["error"] in {"invalid_settings", "invalid_overlay"}
+
+
+@pytest.mark.asyncio
+async def test_the_largest_valid_settings_still_fit(panel):
+    panel, client = panel
+    login_session(panel, client)
+    text = "\U0001f98a"
+    cfg = {
+        **DEFAULTS, "blocked_words": [f"{index:03}" + text * 77 for index in range(100)],
+        "auto_messages": [auto_message(id=f"{index:064}", name=text * 60, text=text * 500) for index in range(20)],
+        "custom_commands": [custom_command(id=f"{index:064}", name=f"{index:025}", response=text * 500,
+                                           aliases=[f"a{index:02}{alias:022}" for alias in range(5)]) for index in range(50)],
+    }
+    body = json.dumps({"enabled": False, "settings": cfg}, ensure_ascii=False).encode()
+    response = await client.post("/api/twitch/settings", data=body, headers={"X-CSRF-Token": "csrf"})
+    assert response.status == 200
+    assert panel.store.channel("100")["settings"] == cfg
+
+
+@pytest.mark.asyncio
+async def test_settings_based_on_an_outdated_page_are_refused(panel):
+    panel, client = panel
+    login_session(panel, client)
+    panel.store.save_account("999", "bot", "yami", "Yami", "encrypted")
+    headers = {"X-CSRF-Token": "csrf"}
+    stale = (await (await client.get("/api/twitch/me")).json())["channel"]
+
+    async def save(version, **body):
+        response = await client.post("/api/twitch/settings", json=body, headers={**headers, "X-Settings-Version": version})
+        return response.status, await response.json()
+
+    with_command = {**DEFAULTS, "custom_commands": [custom_command()]}
+    status, first = await save(stale["version"], settings=with_command)
+    assert status == 200 and first["channel"]["version"] != stale["version"]
+    before = tuple(panel.store.conn.execute("SELECT * FROM twitch_chat_channels WHERE user_id='100'").fetchone())
+    status, refused = await save(stale["version"], settings={**DEFAULTS, "command_cooldown": 9})
+    assert (status, refused) == (409, {"error": "settings_changed"})
+    assert tuple(panel.store.conn.execute("SELECT * FROM twitch_chat_channels WHERE user_id='100'").fetchone()) == before
+    # The answer to the first save got lost: sending the same input again overwrites nothing.
+    untrimmed = {**DEFAULTS, "custom_commands": [custom_command(response=f" {custom_command()['response']} ")]}
+    for repeated in (with_command, untrimmed):
+        status, again = await save(stale["version"], enabled=True, settings=repeated)
+        assert status == 200 and again["channel"]["version"] == first["channel"]["version"]
+    assert again["channel"]["enabled"] is True
+    status, _ = await save(first["channel"]["version"], settings={**with_command, "command_cooldown": 9})
+    assert status == 200
+    # Two tabs saving at the same moment: only one of them can be based on the stored state.
+    version = (await (await client.get("/api/twitch/me")).json())["channel"]["version"]
+    results = await asyncio.gather(*(save(version, settings={**with_command, "max_bet": bet}) for bet in (10, 20)))
+    assert sorted(status for status, _ in results) == [200, 409]
+    # The same settings in another channel are not the same page.
+    login_session(panel, client, "200")
+    assert (await (await client.get("/api/twitch/me")).json())["channel"]["version"] != stale["version"]
+
+
+@pytest.mark.asyncio
+async def test_pausing_and_saving_do_not_undo_each_other(panel):
+    panel, client = panel
+    login_session(panel, client)
+    panel.store.save_account("999", "bot", "yami", "Yami", "encrypted")
+    headers = {"X-CSRF-Token": "csrf"}
+    panel.store.configure("100", True, dict(DEFAULTS))
+    opened = (await (await client.get("/api/twitch/me")).json())["channel"]
+    with panel.store.conn:
+        # A name that became a standard command later must not keep the bot in the chat.
+        panel.store.conn.execute("UPDATE twitch_chat_channels SET settings=? WHERE user_id='100'",
+                                 (json.dumps({**DEFAULTS, "custom_commands": [custom_command(name="hug")]}),))
+    paused = await client.post("/api/twitch/settings", json={"enabled": False}, headers=headers)
+    assert paused.status == 200
+    assert panel.store.channel("100")["enabled"] is False
+    assert panel.store.channel("100")["settings"]["custom_commands"][0]["name"] == "hug"
+
+    panel.store.configure("100", False, dict(DEFAULTS))
+    saved = await client.post("/api/twitch/settings", json={"settings": {**DEFAULTS, "prefix": "?"}},
+                              headers={**headers, "X-Settings-Version": opened["version"]})
+    assert saved.status == 200
+    channel = panel.store.channel("100")
+    assert channel["enabled"] is False and channel["settings"]["prefix"] == "?"
+    for body in ({}, {"enabled": 1}, {"enabled": None, "settings": dict(DEFAULTS)}, []):
+        assert (await client.post("/api/twitch/settings", json=body, headers=headers)).status == 400
 
 
 @pytest.mark.asyncio
