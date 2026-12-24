@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import io
 from types import SimpleNamespace
 from typing import Any, cast
 
 import discord
 import pytest
+from discord.app_commands.transformers import MemberTransformer
 
 from cogs.marry import ABANDONED_GIF_CATEGORIES, ProposalView
+from game_stubs import Bot, Guild, Interaction, Member, click, db, listen  # noqa: F401
 
 
 class FakeCog:
@@ -50,3 +53,42 @@ async def test_expired_proposal_uses_alter_message_and_random_gif_category():
     assert embed.image.url == "attachment://abandoned.gif"
     assert len(message.edit_kwargs["attachments"]) == 1
     assert all(button.disabled for button in view.children)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first, second, married, text", [
+    ("yes", "no", True, "verheiratet"),
+    ("no", "yes", False, "abgelehnt"),
+])
+async def test_only_the_first_answer_counts_while_the_gif_loads(db, first, second, married, text):
+    guild = Guild()
+    proposer, target = Member(1, guild), Member(2, guild)
+
+    class SlowCog:
+        def __init__(self) -> None:
+            self.db = db
+
+        async def _fetch_gif(self, category: str) -> None:
+            await asyncio.sleep(0.02)
+
+    view = ProposalView(cast(Any, SlowCog()), cast(Any, proposer), cast(Any, target))
+    listen(view)
+    log: list[dict] = []
+    clicks = [
+        await click(getattr(view, name), Interaction(target, Bot(db, guild), log=log), wait=False)
+        for name in (first, second)
+    ]
+    await asyncio.gather(*clicks)
+
+    assert db.are_married(guild.id, 1, 2) is married
+    assert text in log[-1]["embed"].description
+    # Schon die erste Antwort zeigt die Buttons gesperrt, noch bevor das GIF da ist.
+    assert "embed" not in log[0] and all(button.disabled for button in log[0]["view"].children)
+    assert len(log) == 2
+
+
+def test_divorce_also_accepts_people_who_left_the_server():
+    from cogs.marry import MarryCog
+
+    annotation = MarryCog.divorce._params["user"]._annotation
+    assert not isinstance(annotation, MemberTransformer)
