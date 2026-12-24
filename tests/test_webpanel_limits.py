@@ -6,6 +6,7 @@ import gzip
 import json
 import os
 import time
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -18,7 +19,9 @@ import cogs.webpanel as webpanel
 import webpanel.bodies as bodies
 import webpanel.images as images
 from cogs.webpanel import SESSION_COOKIE
-from test_access_control import db, panel, post  # noqa: F401
+from webpanel import constants
+from webpanel.constants import MIN_FREE_BYTES
+from test_access_control import Role, db, panel, post  # noqa: F401
 from test_webpanel_announce import NEW, OLD, announce, channel, picture, REJECTED  # noqa: F401
 from test_webpanel_requests import FORMS, json_routes
 
@@ -159,7 +162,7 @@ async def test_only_upload_routes_accept_files(panel):
 @pytest.mark.parametrize("packed", [False, True])
 async def test_files_above_the_limit_are_refused_and_not_kept(panel, path, limit, code, packed, monkeypatch):
     opened, original = [], bodies.SpooledTemporaryFile
-    monkeypatch.setattr(bodies, "SpooledTemporaryFile", lambda *args: opened.append(original(*args)) or opened[-1])
+    monkeypatch.setattr(bodies, "SpooledTemporaryFile", lambda *args, **kwargs: opened.append(original(*args, **kwargs)) or opened[-1])
     body = file_part(b"\0" * (limit * MB + 1)) + b"--xx--\r\n"
     headers = {**MULTIPART, "Content-Encoding": "gzip"} if packed else MULTIPART
     assert await raw(panel, f"/api/g/111/{path}", gzip.compress(body, 1) if packed else body, headers) == (400, code)
@@ -406,6 +409,206 @@ async def test_prepared_images_of_one_server_do_not_stop_other_uploads(panel, ch
     results, pause = await longest_pause(asyncio.gather(*slow))
     assert [(status, body["error"]) for status, body in results] == [(400, "image_size"), (400, "size")]
     assert pause < 1 and stored(panel) == [] and stored(panel, "welcome") == []
+
+
+# --- Rechte, die verloren gehen, während die Anfrage im Bot wartet ----------------------------------
+
+async def lose(panel, channel, change):
+    if change == "kicked":
+        panel.guild.members.clear()
+    elif change == "demoted":
+        panel.member.guild_permissions = discord.Permissions()
+    elif change == "logout":
+        await panel.client.get("/logout", allow_redirects=False)
+    else:
+        channel.permissions_for.return_value = discord.Permissions(view_channel=True)
+    return 401 if change == "logout" else 403
+
+
+@pytest.fixture
+def published(panel, channel, monkeypatch):
+    """Alles, was es schon gibt und was eine abgelehnte Anfrage nicht verändern darf."""
+    panel.bot.http = SimpleNamespace(request=AsyncMock())
+    db, message = panel.cog.db, channel.fetch_message.return_value
+    db.set_welcome(111, True, 8, "Hallo")
+    db.set_boost(111, True, 8, "Danke", True)
+
+    def state():
+        files = sorted(str(file) for file in panel.static.rglob("*") if file.is_file())
+        rows = [db.get_welcome(111), db.get_boost(111), db.get_bot_profile(111), [dict(row) for row in db.list_announcements(111)]]
+        calls = channel.send, message.edit, message.delete, panel.bot.http.request
+        return files, rows, [call.await_count for call in calls]
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,change", [
+    (path, change) for path in ("welcome/upload", "boost/upload", "botprofile/avatar", "announce/send", "announce/edit")
+    for change in ("kicked", "demoted", "logout", "channel") if (path, change) != ("botprofile/avatar", "channel")
+])
+async def test_permissions_count_until_the_image_is_published(panel, channel, published, monkeypatch, path, change):
+    """Die Bildprüfung kann lange dauern, vor allem hinter anderen Bildern desselben Servers."""
+    fields = {"channel_id": "8", "content": "Letzter Gruß"} if path == "announce/send" else {}
+    if path == "announce/edit":
+        fields = {"id": str((await announce(panel, content="Alt", image=OLD))[1]["id"]), "content": "Letzter Gruß"}
+    before, checked, release, store = published(), asyncio.Event(), asyncio.Event(), webpanel.store_original
+
+    async def slow(*args):
+        stored_path = await store(*args)
+        checked.set()
+        await release.wait()
+        return stored_path
+
+    monkeypatch.setattr(webpanel, "store_original", slow)
+    form = FormData(fields)
+    form.add_field("image", NEW, filename="bild.png")
+    task = asyncio.create_task(panel.client.post(f"/api/g/111/{path}", data=form, headers=panel.client.csrf))
+    await asyncio.wait_for(checked.wait(), 10)
+    expected = await lose(panel, channel, change)
+    release.set()
+    assert (await task).status == expected
+    assert published() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["welcome/image", "boost/image", "botprofile/avatar/remove", "announce/edit", "announce/delete"])
+@pytest.mark.parametrize("change", ["kicked", "demoted", "logout"])
+async def test_permissions_count_after_waiting_for_another_change(panel, channel, published, path, change):
+    message_id = (await announce(panel, content="Alt"))[1]["id"]
+    lock = panel.cog._announcement_lock(111, message_id) if path.startswith("announce") else \
+        panel.cog._image_locks[111, {"welcome/image": "welcome", "boost/image": "boost"}.get(path, "botavatar")]
+    before = published()
+    async with lock:
+        task = asyncio.create_task(
+            announce(panel, "edit", id=message_id, content="Letzter Gruß") if path == "announce/edit"
+            else post(panel, path, {"url": "https://bilder.test/x.png", "id": message_id, "delete_message": True}))
+        await asyncio.sleep(0.1)
+        expected = await lose(panel, channel, change)
+    assert (await task)[0] == expected
+    assert published() == before
+
+
+@pytest.mark.asyncio
+async def test_a_role_is_only_pinged_if_the_right_to_do_so_is_still_there(panel, channel, monkeypatch):
+    role = Role(61, 5)
+    panel.guild.roles.append(role)
+    store = webpanel.store_original
+
+    async def slow(*args):
+        channel.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages=True)
+        return await store(*args)
+
+    monkeypatch.setattr(webpanel, "store_original", slow)
+    may_ping = channel.permissions_for.return_value
+    assert (await announce(panel, content="Hi", ping_roles="61", image=OLD))[1]["error"] == "ping_forbidden"
+    assert channel.send.await_count == 0 and stored(panel) == []
+    channel.permissions_for.return_value = may_ping
+    assert (await announce(panel, content="Hi <@&61>", image=OLD))[0] == 200
+    assert not channel.send.await_args.kwargs["allowed_mentions"].roles
+
+
+# --- Platz auf der Festplatte --------------------------------------------------------------------
+
+def disk(free):
+    return SimpleNamespace(total=10**12, used=0, free=free)
+
+
+CARD = {"name": "Karte", "rarity": "common", "game": "Spiel"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,fields", [
+    ("welcome/upload", {}), ("boost/upload", {}), ("botprofile/avatar", {}), ("announce/send", {"channel_id": "8"}),
+    ("announce/edit", {"content": "Neu"}), ("cards/add", CARD), ("yami/add", CARD),
+])
+async def test_uploads_leave_space_for_the_database(panel, channel, monkeypatch, path, fields):
+    """Datenbank und Bilder liegen auf derselben Platte. Ist sie voll, speichert der Bot für niemanden mehr."""
+    panel.bot.http = SimpleNamespace(request=AsyncMock())
+    if path == "announce/edit":
+        fields = {**fields, "id": str((await announce(panel, content="Alt"))[1]["id"])}
+    files = lambda: [file for file in panel.static.rglob("*") if file.is_file()]
+
+    async def send():
+        form = FormData({**fields})
+        form.add_field("image", OLD, filename="bild.png")
+        response = await panel.client.post(f"/api/g/111/{path}", data=form, headers=panel.client.csrf)
+        return response.status, (await response.json()).get("error")
+
+    before = files(), channel.send.await_count
+    monkeypatch.setattr(images.shutil, "disk_usage", lambda _path: disk(MIN_FREE_BYTES + len(OLD) - 1))
+    assert await send() == (400, "disk_full")
+    assert (files(), channel.send.await_count) == before
+    monkeypatch.setattr(images.shutil, "disk_usage", lambda _path: disk(MIN_FREE_BYTES + len(OLD)))
+    assert await send() == (200, None)
+    assert len(files()) == 1
+
+
+@pytest.mark.asyncio
+async def test_many_uploads_at_once_do_not_use_up_the_reserve(panel, monkeypatch):
+    """Zwei gleichzeitige Uploads fängt die Reserve ab, beliebig viele nicht."""
+    folder = panel.static / "welcome"
+    folder.mkdir()
+    copy = images.shutil.copyfileobj
+
+    def slow(source, target):
+        time.sleep(0.1)
+        copy(source, target)
+        target.flush()
+
+    monkeypatch.setattr(images.shutil, "copyfileobj", slow)
+    monkeypatch.setattr(images.shutil, "disk_usage", lambda _path: disk(
+        MIN_FREE_BYTES + len(OLD) - sum(file.stat().st_size for file in folder.iterdir())))
+    results = await asyncio.gather(*(
+        images.store_original(BytesIO(OLD), folder, f"{server}-aa", panel.cog._check_slots) for server in range(5)
+    ), return_exceptions=True)
+    assert len(stored(panel, "welcome")) <= 2
+    assert {result.code for result in results if isinstance(result, images.ImageRejected)} == {"disk_full"}
+
+
+@pytest.mark.asyncio
+async def test_unfinished_uploads_do_not_use_up_the_reserve(panel, monkeypatch):
+    """Wer das Ende eines Uploads zurückhält, belegt den Platz, solange er will."""
+    opened, original, release = [], bodies.SpooledTemporaryFile, asyncio.Event()
+
+    def open_file(*args, **kwargs):
+        opened.append(original(*args, **kwargs))
+        return opened[-1]
+
+    def left():
+        """Freier Platz über der Reserve. Bis 2 MB bleibt ein Upload im Speicher."""
+        return 9 * MB - sum(os.fstat(file.fileno()).st_size for file in opened if not file.closed and file._rolled)
+
+    async def held(path, size):
+        async def body():
+            yield file_part(b"\0" * size)[:-2]
+            await release.wait()
+            yield b"\r\n--xx--\r\n"
+        return await raw(panel, path, body(), MULTIPART)
+
+    monkeypatch.setattr(bodies, "SpooledTemporaryFile", open_file)
+    monkeypatch.setattr(images.shutil, "disk_usage", lambda _path: disk(MIN_FREE_BYTES + left()))
+    first = asyncio.create_task(held("/api/g/111/welcome/upload", 4 * MB))
+    try:
+        while left() > 5.5 * MB:
+            await asyncio.sleep(0.01)
+        # Die Antwort muss kommen, bevor der Upload fertig ist.
+        assert await asyncio.wait_for(held("/api/g/111/boost/upload", 6 * MB), 5) == (400, "disk_full")
+        assert opened[1].closed and not first.done() and left() >= 5 * MB
+    finally:
+        release.set()
+        await asyncio.wait([first])
+    assert first.result() == (400, "type")  # der Platz reichte, nur ist es kein Bild
+
+
+@pytest.mark.asyncio
+async def test_uploads_wait_on_the_disk_that_is_checked(panel, monkeypatch):
+    """Der Temp-Ordner des Systems kann winzig sein oder auf einer anderen Platte liegen."""
+    folders, original = [], bodies.SpooledTemporaryFile
+    monkeypatch.setattr(bodies, "SpooledTemporaryFile", lambda *args, **kwargs: folders.append(kwargs.get("dir")) or original(*args, **kwargs))
+    monkeypatch.setattr(images.shutil, "disk_usage", lambda path: disk(
+        10**12 if path in (constants.DATA_DIR, panel.static / "welcome") else 0))
+    assert (await upload(panel, "welcome/upload"))[0] == 200
+    assert folders == [constants.DATA_DIR]
 
 
 # --- Willkommen, Boost und Avatar --------------------------------------------------------------

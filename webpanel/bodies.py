@@ -15,6 +15,9 @@ from aiohttp import BodyPartReader, web
 from aiohttp.helpers import parse_mimetype
 from aiohttp.http import HttpProcessingError
 
+from webpanel.constants import DATA_DIR
+from webpanel.images import disk_is_full
+
 # Alles außer Bildern: JSON und Textfelder. Discord nimmt höchstens 4096 Zeichen je Text an,
 # lange Rollen- und Channel-Listen brauchen ein paar Kilobyte.
 MAX_TEXT_BYTES = 256 * 1024
@@ -32,7 +35,7 @@ FORM = web.RequestKey("form", dict) if hasattr(web, "RequestKey") else "form"
 
 
 class BodyRejected(ValueError):
-    """Anfrage nicht lesbar. ``code``: "file_size", "text_size" oder "malformed"."""
+    """Anfrage nicht lesbar. ``code``: "file_size", "text_size", "disk_full" oder "malformed"."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -105,7 +108,9 @@ async def _read_form(request: web.Request, max_file_bytes: int) -> dict:
             ):
                 raise BodyRejected("malformed")
             if part.filename:
-                file = SpooledTemporaryFile(_FILE_IN_MEMORY)
+                # Der Temp-Ordner des Systems ist je nach Container winzig oder liegt auf derselben
+                # Platte wie die Datenbank. Im Datenordner ist klar, wessen Platz zu prüfen ist.
+                file = SpooledTemporaryFile(_FILE_IN_MEMORY, dir=DATA_DIR)
                 # Gleich eintragen, damit die Datei auch nach einem Abbruch geschlossen wird.
                 form[part.name] = web.FileField(
                     part.name, part.filename, file, "application/octet-stream", part.headers,
@@ -147,9 +152,19 @@ async def _copy_file(part: BodyPartReader, file, max_bytes: int) -> int:
         size += len(chunk)
         if size > max_bytes:
             raise BodyRejected("file_size")
-        await asyncio.to_thread(file.write, chunk)
+        # Bis zu dieser Grenze liegt alles im Speicher und kommt dann auf einmal auf die Platte.
+        in_memory = size - len(chunk) <= _FILE_IN_MEMORY
+        await asyncio.to_thread(_write_chunk, file, chunk, size if in_memory else len(chunk))
     file.seek(0)
     return size
+
+
+def _write_chunk(file, chunk: bytes, needed: int) -> None:
+    # Prüfen und schreiben im selben Thread: So kommen sich nur wenige Uploads in die Quere,
+    # egal wie viele offen sind.
+    if disk_is_full(DATA_DIR, needed):
+        raise BodyRejected("disk_full")
+    file.write(chunk)
 
 
 async def _read_text(part: BodyPartReader, max_bytes: int) -> bytearray:

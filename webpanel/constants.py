@@ -24,6 +24,9 @@ MAX_UPLOAD = 70 * 1024 * 1024  # 70 MB
 ANNOUNCE_IMAGE_MAX = 50 * 1024 * 1024
 ANNOUNCE_STORAGE_MAX = 500 * 1024 * 1024  # alle Nachrichtenbilder eines Servers zusammen
 AVATAR_MAX = 10 * 1024 * 1024  # mehr nimmt Discord nicht an
+# So viel bleibt auf dem Datenträger frei, denn dort liegt auch die Datenbank. Gilt für Bilder
+# aus dem Panel und für Ticket-Anhänge.
+MIN_FREE_BYTES = 200 * 1024 * 1024
 MAX_PARALLEL_UPLOADS = 3  # je Person
 # Mindestabstand zwischen zwei Spiel-Anfragen desselben Users (Sekunden).
 # Verhindert, dass jemand die WebOwner mit DMs/API-Calls flutet (token-sparsam).
@@ -40,9 +43,10 @@ EMOJI_MAX = 100  # das längste Server-Emoji <a:name:id> hat 57 Zeichen
 COIN_AMOUNT_MAX = 1_000_000_000
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-# Hochgeladene Karten-Bilder. Über DATA_DIR auf einen persistenten Ordner
-# umlenkbar (z.B. /data in Containern). Lokal: aktuelles Verzeichnis.
-STATIC_DIR = Path(os.environ.get("DATA_DIR", ".")) / "static"
+# Datenbank und hochgeladene Bilder. Auf einen persistenten Ordner umlenkbar
+# (z.B. /data in Containern). Lokal: aktuelles Verzeichnis.
+DATA_DIR = Path(os.environ.get("DATA_DIR", "."))
+STATIC_DIR = DATA_DIR / "static"
 # Mitgelieferte Design-Assets (Logo etc.) — liegen im Repo, immer verfügbar.
 ASSETS_DIR = PROJECT_ROOT / "webassets"
 # Gebautes React-Frontend (Vite). Existiert erst nach `npm run build`.

@@ -30,6 +30,10 @@ ROLE_ERRORS = {
 }
 
 
+class ChannelForbidden(Exception):
+    """Der Aufrufer dürfte diesen Channel selbst nicht so ändern."""
+
+
 def guild_permissions_required(**permissions: bool):
     """Wie ``checks.has_permissions``, zählt aber nur die Rechte auf dem ganzen Server.
 
@@ -57,6 +61,38 @@ async def require_global_owner(interaction: discord.Interaction, action: str) ->
     if interaction.user.id in global_owner_ids():
         return True
     await interaction.response.send_message(f"⛔ Nur globale Owner dürfen {action}.", ephemeral=True)
+    return False
+
+
+def may_write(member: discord.Member, channel: discord.abc.GuildChannel | discord.Thread) -> bool:
+    """True, wenn das Mitglied den Channel oder Thread selbst sieht und dort schreiben darf."""
+    permissions = channel.permissions_for(member)
+    may_send = (
+        permissions.send_messages_in_threads if isinstance(channel, discord.Thread)
+        else permissions.send_messages
+    )
+    return permissions.view_channel and may_send
+
+
+def may_manage(member: discord.Member, channel: discord.abc.GuildChannel) -> bool:
+    """True, wenn das Mitglied den Channel selbst sieht und ihn ändern und löschen darf."""
+    permissions = channel.permissions_for(member)
+    return permissions.view_channel and permissions.manage_channels
+
+
+async def require_writable(
+    interaction: discord.Interaction, channel: discord.abc.GuildChannel | discord.Thread
+) -> bool:
+    """Lehnt den Command ab, wenn der Aufrufer im Ziel selbst nicht schreiben darf.
+
+    Gilt für alle Commands, die festlegen, wo oder was der Bot schreibt. Abschalten geht ohne.
+    """
+    if may_write(interaction.user, channel):  # type: ignore[arg-type]
+        return True
+    await interaction.response.send_message(
+        f"⛔ In {channel.mention} darfst du selbst nicht schreiben, deshalb schreibe ich dort auch nicht für dich.",
+        ephemeral=True,
+    )
     return False
 
 

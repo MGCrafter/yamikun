@@ -20,7 +20,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from cogs.permissions import guild_permissions_required
+from cogs.permissions import ChannelForbidden, guild_permissions_required, may_manage
 
 logger = logging.getLogger("oaken-tower-bot")
 
@@ -704,6 +704,7 @@ class VoiceMasterCog(commands.Cog):
         self,
         guild: discord.Guild,
         *,
+        actor: discord.Member,
         actor_label: str,
         category_id: int | None = None,
         lobby_id: int | None = None,
@@ -713,7 +714,8 @@ class VoiceMasterCog(commands.Cog):
         """Nutzt eine vorhandene Lobby oder erstellt eine neue und aktiviert Join-to-Create.
 
         ``create_lobby`` erstellt immer eine neue; die bisherige Lobby bleibt als
-        normaler Channel stehen.
+        normaler Channel stehen. Wirft ChannelForbidden, wenn ``actor`` einen Channel
+        ändern will, den er selbst nicht verwalten darf. Was schon eingerichtet ist, bleibt erlaubt.
         """
         config = self.db.get_voice_config(guild.id)
         if create_lobby:
@@ -739,6 +741,25 @@ class VoiceMasterCog(commands.Cog):
             category = lobby.category
         if not isinstance(category, discord.CategoryChannel):
             category = discord.utils.get(guild.categories, name=DEFAULT_CATEGORY_NAME)
+
+        has_lobby = isinstance(lobby, discord.VoiceChannel)
+        new_lobby = has_lobby and lobby.id != config["lobby_id"]
+        # Ist die gespeicherte Kategorie oder Lobby verschwunden, sorgt der Bot nur für Ersatz.
+        found_category = (
+            has_lobby and not new_lobby and category_id is None
+            and guild.get_channel(config["category_id"] or 0) is None
+        )
+        new_category = category is not None and category.id != config["category_id"] and not found_category
+        second_lobby = create_lobby and guild.get_channel(config["lobby_id"] or 0) is not None
+        changed = []
+        if has_lobby and (new_lobby or new_category or lobby_name not in (None, lobby.name)):
+            changed.append(lobby)
+        moved_in = new_lobby and lobby.category != category
+        if category is not None and (new_category or second_lobby or moved_in):
+            changed.append(category)
+        if not all(may_manage(actor, channel) for channel in changed):
+            raise ChannelForbidden
+
         if category is None:
             category = await guild.create_category(
                 DEFAULT_CATEGORY_NAME, reason=f"Voice-System eingerichtet durch {actor_label}"
@@ -787,13 +808,22 @@ class VoiceMasterCog(commands.Cog):
         if guild is None:
             return
         await interaction.response.defer(ephemeral=True)
-        _category, configured_lobby = await self.ensure_voice_setup(
-            guild,
-            actor_label=str(interaction.user),
-            category_id=kategorie.id if kategorie else None,
-            lobby_id=lobby.id if lobby else None,
-            lobby_name=str(lobby_name) if lobby_name is not None else None,
-        )
+        try:
+            _category, configured_lobby = await self.ensure_voice_setup(
+                guild,
+                actor=interaction.user,  # type: ignore[arg-type]
+                actor_label=str(interaction.user),
+                category_id=kategorie.id if kategorie else None,
+                lobby_id=lobby.id if lobby else None,
+                lobby_name=str(lobby_name) if lobby_name is not None else None,
+            )
+        except ChannelForbidden:
+            await interaction.followup.send(
+                "⛔ Diese Lobby oder Kategorie darfst du selbst nicht verwalten, deshalb ändere ich dort "
+                "auch nichts für dich.",
+                ephemeral=True,
+            )
+            return
         await interaction.followup.send(
             f"✅ Join-to-Create ist aktiv: {configured_lobby.mention}\n"
             "Wer den Channel betritt, bekommt automatisch einen persönlichen Voice-Channel.",
@@ -817,6 +847,12 @@ class VoiceMasterCog(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         text = "✅ Join-to-Create wurde deaktiviert."
         if lobby_loeschen and isinstance(lobby, discord.VoiceChannel):
+            if not may_manage(interaction.user, lobby):  # type: ignore[arg-type]
+                await interaction.followup.send(
+                    f"{text}\n⛔ Die Lobby {lobby.mention} bleibt stehen, denn löschen darfst du selbst nicht.",
+                    ephemeral=True,
+                )
+                return
             try:
                 await lobby.delete(reason=f"Voice-System deaktiviert durch {interaction.user}")
             except discord.NotFound:

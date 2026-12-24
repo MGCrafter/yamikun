@@ -23,6 +23,8 @@ from typing import BinaryIO, TypeVar
 
 from PIL import Image, ImageOps, ImageSequence
 
+from webpanel.constants import MIN_FREE_BYTES
+
 logger = logging.getLogger("oaken-tower-bot")
 
 
@@ -60,11 +62,26 @@ _WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="card-image")
 
 
 class ImageRejected(ValueError):
-    """Bild unbrauchbar. ``code`` ist der Fehlercode fürs Panel: "size" oder "type"."""
+    """Bild nicht gespeichert. ``code`` ist der Fehlercode fürs Panel: "size", "type" oder "disk_full"."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+def disk_is_full(directory: Path, needed: int) -> bool:
+    """True, wenn nach ``needed`` weiteren Bytes zu wenig Platz für die Datenbank bliebe."""
+    if shutil.disk_usage(directory).free - needed >= MIN_FREE_BYTES:
+        return False
+    logger.warning("Der Datenträger ist fast voll, das Panel nimmt keine Bilder mehr an.")
+    return True
+
+
+def _make_directory(directory: Path, needed: int) -> None:
+    """Legt den Ordner an. Wirft, wenn dort kein Platz für ``needed`` Bytes ist."""
+    directory.mkdir(parents=True, exist_ok=True)
+    if disk_is_full(directory, needed):
+        raise ImageRejected("disk_full")
 
 
 async def run_image_job(job: Callable[..., _T], *args) -> _T:
@@ -172,10 +189,10 @@ def _write_optimized_webp(raw: bytes, dest: Path) -> None:
 def save_card_upload(raw: bytes, ext: str, directory: Path, stem: str) -> Path:
     """Validiert und speichert ein Kartenbild als Discord-freundliches WebP.
 
-    Wirft ImageRejected, wenn das Bild defekt oder zu groß ist.
+    Wirft ImageRejected, wenn das Bild defekt oder zu groß ist oder der Platz ausgeht.
     """
     del ext  # Der echte Bildtyp wird von Pillow erkannt, nicht vom Dateinamen.
-    directory.mkdir(parents=True, exist_ok=True)
+    _make_directory(directory, len(raw))
     dest = directory / f"{stem}.webp"
     _write_optimized_webp(raw, dest)
     return dest
@@ -209,18 +226,19 @@ async def store_original(source: BinaryIO, directory: Path, stem: str, slots: as
     """Speichert ein Bild unverändert und liefert den Pfad mit der Endung des echten Formats.
 
     Unter dem endgültigen Namen gibt es die Datei erst, wenn sie vollständig und geprüft ist.
-    Wirft ImageRejected, wenn sie kein lesbares Bild ist.
+    Wirft ImageRejected, wenn sie kein lesbares Bild ist oder der Platz ausgeht.
     """
     temp = directory / f"{stem}.tmp"
 
     def copy() -> None:
-        directory.mkdir(parents=True, exist_ok=True)
+        _make_directory(directory, source.seek(0, os.SEEK_END))
+        source.seek(0)
         with temp.open("wb") as target:
             shutil.copyfileobj(source, target)
 
     try:
-        await asyncio.to_thread(copy)
-        async with slots:
+        async with slots:  # auch beim Kopieren, sonst zählen viele gleichzeitig denselben freien Platz
+            await asyncio.to_thread(copy)
             extension = await _check_original(temp)
         return temp.replace(temp.with_suffix(extension))
     finally:

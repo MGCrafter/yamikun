@@ -139,10 +139,12 @@ Reaction Roles, Auto-Rollen und die LFG-Rolle kann nur einrichten, wer selbst �
 
 Der Bot tut nichts, was der Admin selbst nicht dürfte. Im Panel brauchst du deshalb zusätzlich:
 
-- „Kanäle verwalten“ für die Voice-Einstellungen
+- „Kanäle verwalten“ für die Voice-Einstellungen, auch in der Lobby und der Kategorie, die du neu auswählst, umbenennst oder löschen lässt
 - „Mitglieder bannen“, um einen Honeypot mit Ban einzuschalten
 - Schreibrechte im Ziel-Channel für alles, was der Bot dort von sich aus schreibt: Ankündigungen (auch zum Löschen), Ticket-Panel, Willkommen, Boost, Level-Up, Twitch Live, Booster-Meldungen, Audit- und Ticket-Log. Geprüft wird nur, was du änderst; Abschalten geht immer
 - das Recht, eine Rolle selbst zu erwähnen, wenn der Bot sie für dich pingen soll (Ankündigungen, Twitch Live, Support-Rolle)
+
+Für Slash-Commands, die festlegen, wo oder was der Bot schreibt, gilt dasselbe. Das Recht für den Command selbst („Kanäle verwalten“ oder „Server verwalten“) zählt nur, wenn du es auf dem ganzen Server hast, nicht nur in einem Channel.
 
 Booster gelten auf allen Servern. Kürzere Intervalle als 30 Minuten oder mehr als 12 Booster pro Tag wirken deshalb nur auf Servern, deren Besitzer in `WEB_OWNER_IDS` steht.
 
@@ -153,7 +155,9 @@ Beim Schließen eines Tickets kopiert der Bot die Anhänge nach `static/transcri
 - 10 MB pro Datei und 50 MB pro Ticket. Größere Dateien behalten nur den Discord-Link.
 - 500 MB pro Server. Darüber löscht der Bot die ältesten Anhänge. Der Text der Transcripts bleibt.
 - Ist der Server voll, weichen zuerst die ältesten Anhänge von Mitgliedern, deren Tickets zusammen mehr als 50 MB belegen. So kann niemand mit vielen Tickets die Anhänge der anderen verdrängen.
-- Sind auf dem Datenträger weniger als 200 MB frei, kopiert der Bot keine Anhänge mehr. Den Rest braucht die Datenbank.
+- Sind auf dem Datenträger weniger als 200 MB frei, kopiert der Bot keine Anhänge mehr, und auch das Panel nimmt keine Bilder an. Den Rest braucht die Datenbank.
+
+Bilder aus dem Panel haben eigene Grenzen, siehe [Speicherplatz](deployment.md#daten--backups).
 
 ## Lokal starten
 

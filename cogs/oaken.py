@@ -22,6 +22,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from cogs.permissions import guild_permissions_required, require_writable
+
 logger = logging.getLogger("oaken-tower-bot")
 
 # Zusammenhängender Block aus mind. 200 Base64-Zeichen → schließt normale
@@ -288,7 +290,11 @@ class OakenCog(commands.Cog):
     )
 
     @oaken.command(name="on", description="Aktiviert Auto-Delete im aktuellen Channel.")
+    @guild_permissions_required(manage_guild=True)
     async def oaken_on(self, interaction: discord.Interaction) -> None:
+        # Läuft hier noch ein Spiel, antwortet der Bot danach wieder auf jeden Code.
+        if not await require_writable(interaction, interaction.channel):  # type: ignore[arg-type]
+            return
         self.config.set_enabled(interaction.channel_id, True)
         logger.info("Auto-Delete aktiviert in Channel %s.", interaction.channel_id)
         await interaction.response.send_message(
@@ -304,7 +310,10 @@ class OakenCog(commands.Cog):
         )
 
     @oaken.command(name="newgame", description="Startet ein neues Spiel mit Rundenzählung in diesem Channel.")
+    @guild_permissions_required(manage_guild=True)
     async def oaken_newgame(self, interaction: discord.Interaction) -> None:
+        if not await require_writable(interaction, interaction.channel):  # type: ignore[arg-type]
+            return
         self.config.set_enabled(interaction.channel_id, True)
         self.config.start_game(interaction.channel_id)
         logger.info("Neues Oaken-Spiel in Channel %s gestartet.", interaction.channel_id)

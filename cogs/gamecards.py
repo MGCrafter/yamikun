@@ -23,7 +23,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from cogs.pages import send_pages, split_text
-from cogs.permissions import global_owner_ids, require_global_owner
+from cogs.permissions import global_owner_ids, guild_permissions_required, require_global_owner, require_writable
 from cogs.results import answer_click
 
 logger = logging.getLogger("oaken-tower-bot")
@@ -1068,9 +1068,12 @@ class GameCardsCog(commands.Cog):
 
     @gamereward.command(name="setchannel", description="Channel für Karten-Drop-Meldungen (ohne Angabe: DMs).")
     @app_commands.describe(channel="Zielchannel — ohne Angabe gehen Drops wieder per DM raus")
+    @guild_permissions_required(manage_guild=True)
     async def setchannel(
         self, interaction: discord.Interaction, channel: discord.TextChannel | None = None
     ) -> None:
+        if channel and not await require_writable(interaction, channel):
+            return
         self.db.set_card_channel(interaction.guild_id, channel.id if channel else None)
         if channel:
             await interaction.response.send_message(
