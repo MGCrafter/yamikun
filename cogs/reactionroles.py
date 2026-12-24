@@ -25,7 +25,25 @@ logger = logging.getLogger("oaken-tower-bot")
 
 # So lange darf das Ereignis zu einer vom Bot entfernten Reaktion auf sich warten lassen.
 OWN_REMOVAL_SECONDS = 60
-ARCHIVED_THREAD = 50083  # Discord-Fehlercode
+# Discord-Fehlercodes beim Reagieren und was sie bedeuten.
+BIND_ERRORS = {10014: "invalid_emoji", 30010: "too_many_reactions", 50083: "thread_archived"}
+BIND_ERROR_TEXTS = {
+    "invalid_emoji": "Das sieht nicht nach einem gültigen Emoji aus (oder ich kann dieses Server-Emoji nicht nutzen).",
+    "too_many_reactions": (
+        "An der Nachricht hängen schon 20 verschiedene Emojis, mehr erlaubt Discord nicht. "
+        "Nimm eine andere Nachricht oder entferne dort ein Emoji."
+    ),
+    "thread_archived": "Der Thread ist archiviert. Öffne ihn wieder und versuche es dann nochmal.",
+    "discord_busy": "Discord hat gerade eine Störung. Versuche es gleich nochmal.",
+    "reaction_rejected": "Discord hat die Reaktion abgelehnt. Prüfe Nachrichten-ID und Emoji.",
+}
+
+
+def bind_error(exc: discord.HTTPException) -> str:
+    """Schlüssel aus BIND_ERROR_TEXTS für den Grund, aus dem Discord die Reaktion nicht annimmt."""
+    if exc.status == 429 or exc.status >= 500:
+        return "discord_busy"
+    return BIND_ERRORS.get(exc.code, "reaction_rejected")
 
 
 def emoji_key(emoji: discord.PartialEmoji | discord.Emoji | str) -> str:
@@ -269,12 +287,7 @@ class ReactionRolesCog(commands.Cog):
             )
             return
         except discord.HTTPException as exc:
-            await interaction.followup.send(
-                "⚠️ Der Thread ist archiviert. Öffne ihn wieder und versuche es dann nochmal."
-                if exc.code == ARCHIVED_THREAD else
-                "⚠️ Das sieht nicht nach einem gültigen Emoji aus (oder ich kann dieses Server-Emoji nicht nutzen).",
-                ephemeral=True,
-            )
+            await interaction.followup.send(f"⚠️ {BIND_ERROR_TEXTS[bind_error(exc)]}", ephemeral=True)
             return
         extra = f" (nur für {required_role.mention})" if required_role else ""
         await interaction.followup.send(

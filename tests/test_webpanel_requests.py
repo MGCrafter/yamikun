@@ -1,6 +1,7 @@
 """Ungewöhnliche, aber mögliche Eingaben im WebPanel: klare 400er statt 500er."""
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -148,6 +149,20 @@ async def test_automod_page_offers_managed_roles_but_never_everyone(panel):
     assert "6" in roles and "111" not in roles
     page = await (await panel.client.get("/api/g/111/reactionroles")).json()
     assert "6" not in {role["id"] for role in page["requirement_roles"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,code,expected", [
+    (400, 10014, "invalid_emoji"), (400, 30010, "too_many_reactions"), (400, 50083, "thread_archived"),
+    (400, 50035, "reaction_rejected"), (503, 0, "discord_busy"),
+])
+async def test_reaction_role_names_the_real_reason(panel, status, code, expected):
+    error = discord.HTTPException(SimpleNamespace(status=status, reason=""), {"code": code, "message": ""})
+    panel.bot.cogs["ReactionRolesCog"] = SimpleNamespace(bind=AsyncMock(side_effect=error))
+    body = {"channel_id": "7", "message_id": "8", "emoji": "🎮", "role_id": "5"}
+    assert (await post(panel, "reactionroles/add", body))[1]["error"] == expected
+    texts = (Path(__file__).parents[1] / "frontend/src/lib/api.ts").read_text(encoding="utf-8")
+    assert f"\n  {expected}: " in texts
 
 
 # --- Tickets und Voice ----------------------------------------------------------

@@ -17,6 +17,8 @@ import logging
 import discord
 from discord.ext import commands
 
+from cogs.replies import send_embed
+
 logger = logging.getLogger("oaken-tower-bot")
 
 DEFAULT_WELCOME = "Willkommen {user} auf **{server}**! 🎉 Du bist unser {count}. Mitglied."
@@ -59,12 +61,10 @@ class WelcomeCog(commands.Cog):
         )
         embed.set_author(name=member.display_name, icon_url=member.display_avatar.url)
         embed.set_thumbnail(url=member.display_avatar.url)
-        if cfg.get("image"):
-            embed.set_image(url=cfg["image"])  # Banner/Welcome-Bild
         try:
-            await channel.send(
-                member.mention, embed=embed,
-                allowed_mentions=discord.AllowedMentions(users=True, everyone=False, roles=False),
+            await send_embed(
+                channel, member.mention, embed, cfg.get("image"),
+                discord.AllowedMentions(users=True, everyone=False, roles=False),
             )
         except discord.Forbidden:
             logger.warning("Welcome: keine Schreibrechte in Channel %s (Guild %s).",

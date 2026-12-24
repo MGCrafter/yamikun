@@ -49,6 +49,7 @@ from cogs.audit import CATEGORIES as AUDIT_CATEGORIES
 from cogs.fusion import fuse_game, fuse_yami, fusable_counts, FUSABLE
 from cogs.moderation import arms_banning_honeypot
 from cogs.permissions import global_owner_ids, role_grant_error
+from cogs.reactionroles import bind_error
 
 from webpanel.constants import (
     ALLOWED_EXT,
@@ -1355,8 +1356,8 @@ class WebPanelCog(commands.Cog):
             raise self._err(web.HTTPBadRequest, "message_not_found")
         except discord.Forbidden:
             raise self._err(web.HTTPForbidden, "forbidden_reaction")
-        except discord.HTTPException:
-            raise self._err(web.HTTPBadRequest, "invalid_emoji")
+        except discord.HTTPException as exc:
+            raise self._err(web.HTTPBadRequest, bind_error(exc))
         return web.json_response({"ok": True})
 
     async def api_reactionroles_delete(self, request: web.Request) -> web.Response:

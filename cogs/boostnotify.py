@@ -24,6 +24,8 @@ import logging
 import discord
 from discord.ext import commands
 
+from cogs.replies import send_embed
+
 logger = logging.getLogger("oaken-tower-bot")
 
 DEFAULT_BOOST = "Danke {user} fürs Boosten von {server}! 💜 Wir haben jetzt {boostCount} Boosts!"
@@ -98,17 +100,14 @@ class BoostNotifyCog(commands.Cog):
             color=0x7C3AED,
         )
         embed.set_author(name=after.display_name, icon_url=after.display_avatar.url)
-        if cfg.get("image"):
-            embed.set_image(url=cfg["image"])
 
         content = after.mention if cfg["mention"] else None
         allowed = discord.AllowedMentions(users=True, everyone=False, roles=False)
 
         try:
-            await channel.send(
-                content,
-                embed=embed,
-                allowed_mentions=allowed if content else discord.AllowedMentions.none(),
+            await send_embed(
+                channel, content, embed, cfg.get("image"),
+                allowed if content else discord.AllowedMentions.none(),
             )
         except discord.Forbidden:
             logger.warning(

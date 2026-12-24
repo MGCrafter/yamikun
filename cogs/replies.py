@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import re
 
 import discord
+
+logger = logging.getLogger("oaken-tower-bot")
 
 MESSAGE_LIMIT = 2000
 EMBED_TEXT_LIMIT = 4096
@@ -42,6 +45,27 @@ async def send_lines(interaction: discord.Interaction, lines: list[str]) -> None
     for text in split_lines(lines):
         await send(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         send = interaction.followup.send
+
+
+async def send_embed(
+    channel: discord.abc.Messageable, content: str | None, embed: discord.Embed, image: str | None,
+    mentions: discord.AllowedMentions,
+) -> None:
+    """Sendet ein Embed mit eigenem Text und Bild aus dem WebPanel, notfalls gekürzt und ohne Bild.
+
+    Discord lehnt sonst wegen eines zu langen Textes oder einer unbrauchbaren Bildadresse die
+    ganze Nachricht ab. Welche Adressen es nimmt, zeigt sich erst beim Senden.
+    """
+    if embed.description and len(embed.description) > EMBED_TEXT_LIMIT:
+        embed.description = embed.description[: EMBED_TEXT_LIMIT - 1] + "…"
+    embed.set_image(url=image or None)
+    try:
+        await channel.send(content, embed=embed, allowed_mentions=mentions)
+    except discord.HTTPException as exc:
+        if exc.status != 400 or not image:
+            raise
+        logger.warning("Discord lehnt das Embed ab, neuer Versuch ohne Bild %s: %s", image[:200], exc)
+        await channel.send(content, embed=embed.set_image(url=None), allowed_mentions=mentions)
 
 
 def mentions_for(
