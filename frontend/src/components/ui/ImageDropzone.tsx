@@ -15,6 +15,7 @@ export function ImageDropzone({
   onRemove,
   label = "Bild",
   aspect = "aspect-[16/6]",
+  limit = "max. 70 MB",
 }: {
   imageUrl: string | null;
   busy?: boolean;
@@ -24,13 +25,28 @@ export function ImageDropzone({
   label?: string;
   /** Tailwind-Aspect-Ratio der Vorschau (z.B. "aspect-square"). */
   aspect?: string;
+  /** Größenhinweis, falls Discord weniger erlaubt als der Upload. */
+  limit?: string;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [drag, setDrag] = useState(false);
 
   const pick = (f: File | null) => {
-    if (f && f.type.startsWith("image/")) onFile(f);
+    if (!busy && f && f.type.startsWith("image/")) onFile(f);
   };
+  const input = (
+    <input
+      ref={inputRef}
+      type="file"
+      accept="image/*"
+      hidden
+      onChange={(e) => {
+        const f = e.target.files?.[0] ?? null;
+        e.target.value = ""; // dieselbe Datei nach einem Fehler erneut wählbar machen
+        pick(f);
+      }}
+    />
+  );
 
   if (imageUrl) {
     return (
@@ -51,6 +67,7 @@ export function ImageDropzone({
         <div className="absolute bottom-3 right-3 flex gap-2">
           <button
             type="button"
+            disabled={busy}
             onClick={() => inputRef.current?.click()}
             className="btn-ghost px-3 py-1.5 text-[0.82rem]"
           >
@@ -58,29 +75,25 @@ export function ImageDropzone({
           </button>
           <button
             type="button"
+            disabled={busy}
             onClick={onRemove}
             className="btn px-3 py-1.5 text-[0.82rem] border border-danger/40 bg-danger/10 text-[#ffb4b4] hover:bg-danger/20"
           >
             <Icon name="trash" size={15} /> Entfernen
           </button>
         </div>
-        <input
-          ref={inputRef}
-          type="file"
-          accept="image/*"
-          hidden
-          onChange={(e) => pick(e.target.files?.[0] ?? null)}
-        />
+        {input}
       </div>
     );
   }
 
   return (
     <motion.div
-      onClick={() => inputRef.current?.click()}
+      onClick={() => !busy && inputRef.current?.click()}
+      aria-busy={busy}
       onDragOver={(e) => {
         e.preventDefault();
-        setDrag(true);
+        setDrag(!busy);
       }}
       onDragLeave={() => setDrag(false)}
       onDrop={(e) => {
@@ -90,7 +103,8 @@ export function ImageDropzone({
       }}
       animate={drag ? { scale: 1.01 } : { scale: 1 }}
       className={cn(
-        "relative flex cursor-pointer flex-col items-center justify-center gap-3 rounded-md border-[1.6px] border-dashed px-6 py-12 text-center transition-all duration-300",
+        "relative flex flex-col items-center justify-center gap-3 rounded-md border-[1.6px] border-dashed px-6 py-12 text-center transition-all duration-300",
+        busy ? "cursor-progress" : "cursor-pointer",
         drag
           ? "border-accent/60 bg-[var(--accent-soft)]"
           : "border-border-strong bg-inset hover:border-accent/55 hover:bg-[var(--accent-soft)]"
@@ -101,7 +115,11 @@ export function ImageDropzone({
         transition={{ type: "spring", stiffness: 300, damping: 18 }}
         className="grid h-14 w-14 place-items-center rounded-[14px] border border-border bg-surface-2 text-accent"
       >
-        <Icon name="upload" size={24} className="relative" />
+        {busy ? (
+          <div className="h-6 w-6 animate-spin-slow rounded-full border-2 border-border-strong border-t-accent" />
+        ) : (
+          <Icon name="upload" size={24} className="relative" />
+        )}
       </motion.div>
       <AnimatePresence mode="wait">
         <motion.div
@@ -112,20 +130,14 @@ export function ImageDropzone({
           transition={{ duration: 0.15 }}
         >
           <div className="font-semibold text-txt">
-            {drag ? "Loslassen zum Hochladen" : `${label} hierher ziehen`}
+            {busy ? "Wird hochgeladen…" : drag ? "Loslassen zum Hochladen" : `${label} hierher ziehen`}
           </div>
           <div className="mt-1 text-[0.82rem] text-muted">
-            oder klicken · PNG · JPG · GIF · WebP · max. 70 MB
+            oder klicken · PNG · JPG · GIF · WebP · {limit}
           </div>
         </motion.div>
       </AnimatePresence>
-      <input
-        ref={inputRef}
-        type="file"
-        accept="image/*"
-        hidden
-        onChange={(e) => pick(e.target.files?.[0] ?? null)}
-      />
+      {input}
     </motion.div>
   );
 }
