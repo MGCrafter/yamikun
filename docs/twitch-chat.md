@@ -366,6 +366,10 @@ Das Dashboard zeigt Erfolg oder Fehler der letzten Aktionen. Moderationsprotokol
 werden 30 Tage aufbewahrt. Der Spam-Zähler liegt im Arbeitsspeicher und beginnt
 nach einem Neustart neu.
 
+**Spam:** In einer offenen Blackjack-Runde oder einem Duell gelten `!hit`, `!stand`,
+`!double` und `!split` nicht als identische Nachrichten. Die Grenze von 6 Nachrichten
+gilt auch dort.
+
 **Caps:** Gezählt werden nur selbst geschriebene Buchstaben. Twitch-Emotes wie
 `LUL`, Cheermotes und Erwähnungen (auch der Name, den Twitch beim Antworten
 voranstellt) zählen nicht mit. Emotes aus Erweiterungen wie BTTV oder 7TV liefert

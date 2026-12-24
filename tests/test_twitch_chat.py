@@ -600,6 +600,32 @@ def test_blackjack_restart_and_timeout_settle_once(store):
     assert restarted.balance("100", "10") == 550
 
 
+def test_moves_of_an_open_round_are_not_repetitions(store):
+    # Chat-Erweiterungen hängen an eine wiederholte Nachricht ein unsichtbares Zeichen.
+    engine = Engine(store, "999")
+    store.configure("100", True, {**DEFAULTS, "automod_enabled": True})
+    run(engine)
+    fixed_game(engine, [["2", "♠"], ["3", "♠"]], [["10", "♥"], ["7", "♥"]], [["K", "♦"], ["10", "♦"], ["2", "♥"], ["2", "♠"]])
+    replies = [run(engine, text, now=1010 + i, message_id=f"hit{i}").get("reply", "") for i, text in enumerate(["!hit", "!HIT \U000e0000", "!hit", "!hit"])]
+    assert [("Punkte" in reply, "Überkauft" in reply) for reply in replies] == [(True, False)] * 3 + [(False, True)]
+    # Ein Zug zu viel zählt wie jede andere Nachricht, erst ab hier und nicht rückwirkend.
+    late = [run(engine, "!hit", now=now, message_id=f"late{now}") for now in (1014, 1019, 1020)]
+    assert ["moderate" in result for result in late] == [False, False, True]
+
+
+def test_moves_in_a_duel_are_not_repetitions_but_floods_and_other_texts_are(store):
+    engine = Engine(store, "999", random.Random(4))
+    store.configure("100", True, {**DEFAULTS, "prefix": "?!", "automod_enabled": True})
+    for uid, name in (("10", "luna"), ("20", "neko")):
+        run(engine, "hallo", uid=uid, name=name, message_id=name)
+    run(engine, "?!blackjackduel @neko 50", now=1010, message_id="invite")
+    assert "angenommen" in run(engine, "?!blackjackduel accept @luna", uid="20", name="neko", now=1012, message_id="accept")["reply"]
+    assert "moderate" in [run(engine, "?!coins", now=1020 + i / 10, message_id=f"coins{i}") for i in range(3)][-1]
+    results = [run(engine, "?!stand", now=1030 + i / 10, message_id=f"stand{i}") for i in range(6)]
+    assert ["moderate" in result for result in results] == [False] * 5 + [True]
+    assert "moderate" in [run(engine, "?!stand schau hier", uid="20", name="neko", now=1030 + i / 10, message_id=f"text{i}") for i in range(3)][-1]
+
+
 def test_blackjack_bust_double_split_and_naturals(store):
     engine = Engine(store, "999")
     run(engine)
