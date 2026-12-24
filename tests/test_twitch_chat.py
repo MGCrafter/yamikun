@@ -899,6 +899,10 @@ async def test_settings_based_on_an_outdated_page_are_refused(panel):
     assert tuple(panel.store.conn.execute("SELECT * FROM twitch_chat_channels WHERE user_id='100'").fetchone()) == before
     status, _ = await save(first["channel"]["version"], settings={**with_command, "command_cooldown": 9})
     assert status == 200
+    # Two tabs saving at the same moment: only one of them can be based on the stored state.
+    version = (await (await client.get("/api/twitch/me")).json())["channel"]["version"]
+    results = await asyncio.gather(*(save(version, settings={**with_command, "max_bet": bet}) for bet in (10, 20)))
+    assert sorted(status for status, _ in results) == [200, 409]
     # The same settings in another channel are not the same page.
     login_session(panel, client, "200")
     assert (await (await client.get("/api/twitch/me")).json())["channel"]["version"] != stale["version"]
