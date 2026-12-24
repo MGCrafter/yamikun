@@ -91,8 +91,9 @@ async def test_webpanel_start_does_not_wait_for_slow_card_migration(tmp_path, mo
 
     class FakeRunner:
         def __init__(self, _app, **options):
-            # Offene Overlay-Anfragen dürfen das Beenden nicht aufhalten.
-            assert options == {"shutdown_timeout": 2.0}
+            # Offene Overlay-Anfragen dürfen das Beenden nicht aufhalten, und gepackte Anfragen
+            # bleiben gepackt: Aus wenigen Kilobyte könnten sonst Gigabytes werden.
+            assert options == {"shutdown_timeout": 2.0, "auto_decompress": False}
 
         async def setup(self):
             pass

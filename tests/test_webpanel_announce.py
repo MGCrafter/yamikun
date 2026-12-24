@@ -1,12 +1,15 @@
 """Nachrichten aus dem WebPanel: Längen, Rollen-Pings und Bilder bei Fehlern."""
 from __future__ import annotations
 
+import asyncio
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import discord
 import pytest
-from aiohttp import FormData
+from aiohttp import ClientConnectionError, FormData
+from PIL import Image
 
 from test_access_control import Role, db, panel, post  # noqa: F401
 
@@ -14,11 +17,21 @@ REJECTED = discord.HTTPException(SimpleNamespace(status=400, reason="Bad Request
 FORBIDDEN = discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Missing Access")
 
 
+def picture(color="red", size=(8, 8), kind="PNG"):
+    out = BytesIO()
+    Image.new("RGB", size, color).save(out, format=kind)
+    return out.getvalue()
+
+
+OLD, NEW = picture("red"), picture("blue")
+
+
 @pytest.fixture
 def channel(panel):
     panel.guild.roles.append(Role(111, 0, default=True))
     message = SimpleNamespace(id=900, edit=AsyncMock(), delete=AsyncMock())
     channel = Mock(spec=discord.TextChannel, id=8)
+    channel.name = "ziel"
     channel.send, channel.fetch_message = AsyncMock(return_value=message), AsyncMock(return_value=message)
     channel.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages=True, mention_everyone=True)
     panel.guild.channels[8] = channel
@@ -50,34 +63,34 @@ def images(panel):
 ])
 async def test_a_message_that_was_not_sent_leaves_no_image_behind(panel, channel, failure, fields, code):
     channel.send.side_effect = failure
-    assert (await announce(panel, image=b"png", **fields))[1]["error"] == code
+    assert (await announce(panel, image=OLD, **fields))[1]["error"] == code
     assert images(panel) == [] and panel.cog.db.list_announcements(111) == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", [{"image": b"neu"}, {"remove_image": 1}])
+@pytest.mark.parametrize("change", [{"image": NEW}, {"remove_image": 1}])
 @pytest.mark.parametrize("failure,content,code", [
     (None, "x" * 5000, "too_long"), (REJECTED, "Neu", "send_failed"), (FORBIDDEN, "Neu", "forbidden_channel"),
 ])
 async def test_a_failed_edit_keeps_the_published_image(panel, channel, change, failure, content, code):
     db = panel.cog.db
-    message_id = (await announce(panel, image=b"alt", content="Alt", as_embed=1))[1]["id"]
+    message_id = (await announce(panel, image=OLD, content="Alt", as_embed=1))[1]["id"]
     before, stored = dict(db.get_announcement(111, message_id)), images(panel)
     channel.fetch_message.return_value.edit.side_effect = failure
     status, body = await announce(panel, "edit", id=message_id, content=content, as_embed=1, **change)
     assert status in (400, 403) and body["error"] == code
     assert dict(db.get_announcement(111, message_id)) == before and images(panel) == stored
     url = before["image_url"].removeprefix(panel.cog.base_url)
-    assert await (await panel.client.get(url)).read() == b"alt"
+    assert await (await panel.client.get(url)).read() == OLD
 
 
 @pytest.mark.asyncio
 async def test_a_successful_edit_removes_only_the_old_image(panel, channel):
-    message_id = (await announce(panel, image=b"alt", content="Alt", as_embed=1))[1]["id"]
+    message_id = (await announce(panel, image=OLD, content="Alt", as_embed=1))[1]["id"]
     old = images(panel)
     assert (await announce(panel, "edit", id=message_id, content="Neu", as_embed=1))[0] == 200
     assert images(panel) == old
-    assert (await announce(panel, "edit", id=message_id, content="Neu", as_embed=1, image=b"neu"))[0] == 200
+    assert (await announce(panel, "edit", id=message_id, content="Neu", as_embed=1, image=NEW))[0] == 200
     assert len(images(panel)) == 1 and images(panel) != old
     assert (await announce(panel, "edit", id=message_id, content="Neu", remove_image=1))[0] == 200
     assert images(panel) == [] and panel.cog.db.get_announcement(111, message_id)["image_url"] is None
@@ -85,7 +98,7 @@ async def test_a_successful_edit_removes_only_the_old_image(panel, channel):
 
 @pytest.mark.asyncio
 async def test_a_message_deleted_in_discord_also_removes_its_image(panel, channel):
-    message_id = (await announce(panel, image=b"alt", content="Alt"))[1]["id"]
+    message_id = (await announce(panel, image=OLD, content="Alt"))[1]["id"]
     channel.fetch_message.side_effect = discord.NotFound(SimpleNamespace(status=404, reason=""), "Unknown Message")
     assert (await announce(panel, "edit", id=message_id, content="Neu"))[1]["error"] == "msg_gone"
     assert images(panel) == [] and panel.cog.db.list_announcements(111) == []

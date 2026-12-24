@@ -20,6 +20,11 @@ SESSION_COOKIE = "ot_session"
 STATE_COOKIE = "ot_oauth_state"
 SESSION_TTL = 60 * 60 * 8  # 8 Stunden
 MAX_UPLOAD = 70 * 1024 * 1024  # 70 MB
+# Bilder in Nachrichten. Als Anhang gilt zusätzlich Discords Grenze für den Server.
+ANNOUNCE_IMAGE_MAX = 50 * 1024 * 1024
+ANNOUNCE_STORAGE_MAX = 500 * 1024 * 1024  # alle Nachrichtenbilder eines Servers zusammen
+AVATAR_MAX = 10 * 1024 * 1024  # mehr nimmt Discord nicht an
+MAX_PARALLEL_UPLOADS = 3  # je Person
 # Mindestabstand zwischen zwei Spiel-Anfragen desselben Users (Sekunden).
 # Verhindert, dass jemand die WebOwner mit DMs/API-Calls flutet (token-sparsam).
 GAME_REQUEST_COOLDOWN = 5 * 60

@@ -203,6 +203,10 @@ export const UPLOAD_ERRORS: Record<string, string> = {
   discord_voice_setup_failed: "Discord hat die Einrichtung abgelehnt. Versuche es gleich noch einmal.",
   discord_voice_disable_failed: "Discord konnte die Lobby nicht löschen. Versuche es gleich noch einmal.",
   network: "Keine Verbindung zum Server. Prüfe dein Internet und versuche es noch einmal.",
+  image_size: "Das Bild ist zu groß. Als Anhang erlaubt Discord 10 MB (ab Boost-Level 2: 50 MB), im Embed gehen bis zu 50 MB und 50 Megapixel.",
+  avatar_size: "Das Bild ist zu groß. Für Avatare erlaubt Discord höchstens 10 MB.",
+  storage_full: "Der Platz für Nachrichtenbilder ist voll (500 MB pro Server). Lösche zuerst ältere Nachrichten mit Bild.",
+  upload_busy: "Es werden schon mehrere Bilder von dir hochgeladen. Warte kurz, bis sie fertig sind.",
 };
 
 export function errText(e: unknown): string {
