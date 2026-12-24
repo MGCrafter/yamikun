@@ -161,3 +161,12 @@ def test_missing_permissions_are_named_correctly(tmp_path, missing, expected):
         env={**os.environ, "DATA_DIR": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8"},
     )
     assert result.stdout.strip() == f"⛔ {expected}", result.stderr
+
+
+def test_the_test_run_never_uses_the_real_database():
+    """Vor einem Push laufen die Tests oft im Ordner eines lokalen Bots."""
+    import db
+    from webpanel import constants
+
+    assert ROOT not in Path(db.DB_FILE).resolve().parents
+    assert ROOT not in constants.STATIC_DIR.resolve().parents
