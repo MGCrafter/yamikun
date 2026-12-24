@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
+from weakref import WeakValueDictionary
 
 from aiohttp import web
 
@@ -77,6 +79,31 @@ async def rate_limit_middleware(request: web.Request, handler):
             headers={"Retry-After": str(retry)}, text="Rate limit exceeded"
         )
     return await handler(request)
+
+
+# --- Offene Transcript-Seiten --------------------------------------------------
+# Lange Tickets ergeben Seiten mit vielen Megabyte, und jede bleibt im Speicher, bis der Besucher
+# sie geladen hat. Deshalb gibt es je Adresse nur wenige auf einmal. Weitere Aufrufe warten, statt
+# zu scheitern, und niemand hält damit Besucher von anderen Adressen auf.
+MAX_OPEN_PAGES = 2
+SEND_SECONDS = 300  # reicht auch bei langsamem Internet, danach wird die Verbindung getrennt
+_open_pages: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()
+
+
+@web.middleware
+async def open_pages_middleware(request: web.Request, handler):
+    if rate_bucket(request.path) != "transcript":
+        return await handler(request)
+    async with _open_pages.setdefault(client_ip(request), asyncio.Semaphore(MAX_OPEN_PAGES)):
+        response = await handler(request)
+        try:
+            # Hier statt wie sonst erst nach allen Middlewares, damit der Platz bis zum Ende belegt ist.
+            await response.prepare(request)
+            await asyncio.wait_for(response.write_eof(), SEND_SECONDS)
+        except (asyncio.TimeoutError, ConnectionError):
+            if request.transport is not None:
+                request.transport.abort()  # close() würde warten, bis alles abgeholt ist
+        return response
 
 
 # --- Kleiner TTL-Cache für teure, reine Lese-Endpunkte ----------------------

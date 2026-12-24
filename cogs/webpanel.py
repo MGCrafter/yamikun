@@ -106,6 +106,7 @@ from webpanel.middleware import (
     cache_compress_middleware as _cache_compress_mw,
     cache_get as _cache_get,
     cache_set as _cache_set,
+    open_pages_middleware as _open_pages_mw,
     rate_limit_middleware as _rate_limit_mw,
 )
 from webpanel.routes import register_routes
@@ -333,7 +334,7 @@ class WebPanelCog(commands.Cog):
         app = web.Application(
             # Ohne eigene Angabe gilt aiohttps Grenze von 1 MB. Größeres liest nur read_body().
             # Reihenfolge: Rate-Limit zuerst (lehnt früh ab), dann Cache/gzip.
-            middlewares=[_rate_limit_mw, _cache_compress_mw, self._access_mw],
+            middlewares=[_rate_limit_mw, _open_pages_mw, _cache_compress_mw, self._access_mw],
         )
         from webpanel.twitch_chat import TwitchChatPanel
         self._twitch_panel = TwitchChatPanel(self)

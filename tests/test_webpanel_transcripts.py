@@ -4,9 +4,14 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import socket
 import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+import aiohttp
 import pytest
+import pytest_asyncio
 from aiohttp.test_utils import TestClient, TestServer
 
 import cogs.webpanel as webpanel
@@ -95,6 +100,72 @@ async def test_transcripts_have_their_own_rate_limit(panel, monkeypatch):
     async with TestClient(TestServer(app)) as client:
         statuses = [(await client.get("/t/unbekannt")).status for _ in range(allowed + 2)]
     assert statuses == [404] * allowed + [429] * 2
+
+
+@pytest_asyncio.fixture
+async def site(panel, monkeypatch):
+    """Der echte Webserver mit einem Transcript, das kein Puffer des Systems ganz aufnimmt."""
+    cog = panel.cog
+    for name, value in {"enabled": True, "base_url": "http://panel.test", "client_id": "x", "client_secret": "y",
+                        "host": "127.0.0.1", "port": 0, "_run_card_image_migration": AsyncMock()}.items():
+        monkeypatch.setattr(cog, name, value)
+    monkeypatch.setattr(middleware, "_rate_state", {})
+    save(cog.db, [message('"' * 2000)] * 1000)
+    rendered, render = [], cog._render_transcript_html
+    monkeypatch.setattr(cog, "_render_transcript_html", lambda *args: rendered.append(1) or render(*args))
+    await cog.cog_load()
+    port = cog._runner.addresses[0][1]
+
+    async def connect(ip):
+        """Ruft das Transcript auf, liest die Antwort aber nicht."""
+        sock = socket.socket()
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        sock.connect(("127.0.0.1", port))
+        reader, writer = await asyncio.open_connection(sock=sock, limit=4096)
+        writer.write(f"GET /t/abc HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: {ip}\r\nConnection: close\r\n\r\n".encode())
+        return reader, writer
+
+    async def visit(ip, session):
+        response = await session.get(f"http://127.0.0.1:{port}/t/abc", headers={"X-Forwarded-For": ip})
+        return response.status, len(await response.read())
+
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+        yield SimpleNamespace(rendered=rendered, connect=connect, visit=lambda ip: visit(ip, session))
+    await cog.cog_unload()
+
+
+async def until(condition, seconds=10):
+    async with asyncio.timeout(seconds):
+        while not condition():
+            await asyncio.sleep(0.05)
+
+
+@pytest.mark.asyncio
+async def test_unread_pages_do_not_fill_the_memory(site, monkeypatch, caplog):
+    monkeypatch.setattr(middleware, "SEND_SECONDS", 60, raising=False)
+    slow = [await site.connect("10.0.0.1") for _ in range(6)]
+    await until(lambda: len(site.rendered) >= 2)
+    await asyncio.sleep(1)
+    assert len(site.rendered) == 2  # die übrigen vier Seiten gibt es noch gar nicht
+    visits = await asyncio.gather(*(site.visit("10.0.0.2") for _ in range(4)))  # andere Besucher merken nichts
+    assert {status for status, _size in visits} == {200} and min(size for _status, size in visits) > 10_000_000
+    for _reader, writer in slow:
+        writer.close()
+    assert (await site.visit("10.0.0.1"))[0] == 200
+    await until(lambda: not middleware._open_pages)
+    assert not [record for record in caplog.records if record.levelname == "ERROR"]
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_is_never_read_is_dropped_after_a_while(site, monkeypatch, caplog):
+    monkeypatch.setattr(middleware, "SEND_SECONDS", 0.5)
+    slow = [await site.connect("10.0.0.1") for _ in range(3)]
+    await until(lambda: len(site.rendered) == 3 and not middleware._open_pages)
+    for reader, writer in slow:
+        with pytest.raises((ConnectionError, asyncio.IncompleteReadError)):  # die Verbindung ist getrennt
+            await asyncio.wait_for(reader.readexactly(10_000_000), 5)
+        writer.close()
+    assert not [record for record in caplog.records if record.levelname == "ERROR"]
 
 
 @pytest.mark.parametrize("text", ["https://" + ")" * 3990, "https://" + "." * 3990, "**" + "https://x" + "**" * 1990, "https://x " * 400])
