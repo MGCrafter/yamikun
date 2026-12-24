@@ -11,7 +11,7 @@ import json
 import os
 import sqlite3
 import time
-from typing import Optional
+from typing import Iterable, Optional
 
 # Speicherort der Datenbank. Über DATA_DIR umlenkbar (z.B. /data in Containern),
 # damit die DB einen persistenten Ordner bekommt. Lokal: aktuelles Verzeichnis.
@@ -2702,13 +2702,13 @@ class Database:
         *,
         created_at: float | None = None,
     ) -> None:
-        self.conn.execute(
-            "INSERT INTO temp_voice_channels (channel_id, guild_id, owner_id, created_at) "
-            "VALUES (?, ?, ?, ?) ON CONFLICT(channel_id) DO UPDATE SET "
-            "guild_id = excluded.guild_id, owner_id = excluded.owner_id",
-            (channel_id, guild_id, owner_id, time.time() if created_at is None else created_at),
-        )
-        self.conn.commit()
+        with self.conn:  # Bei voller Platte zurückrollen, der Channel wird dann wieder gelöscht.
+            self.conn.execute(
+                "INSERT INTO temp_voice_channels (channel_id, guild_id, owner_id, created_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(channel_id) DO UPDATE SET "
+                "guild_id = excluded.guild_id, owner_id = excluded.owner_id",
+                (channel_id, guild_id, owner_id, time.time() if created_at is None else created_at),
+            )
 
     def get_temp_voice_channel(self, channel_id: int) -> sqlite3.Row | None:
         return self.conn.execute(
@@ -3015,14 +3015,14 @@ class Database:
         self, thread_id: int, guild_id: int, channel_id: int, opener_id: int,
         category_id: Optional[int], category_label: str, number: int, created_at: float,
     ) -> None:
-        self.conn.execute(
-            "INSERT OR REPLACE INTO tickets (thread_id, guild_id, channel_id, opener_id, "
-            "category_id, category_label, claimed_by, status, number, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, NULL, 'open', ?, ?)",
-            (thread_id, guild_id, channel_id, opener_id, category_id, category_label,
-             number, created_at),
-        )
-        self.conn.commit()
+        with self.conn:  # Bei voller Platte zurückrollen, sonst speichert es ein späterer Commit mit.
+            self.conn.execute(
+                "INSERT OR REPLACE INTO tickets (thread_id, guild_id, channel_id, opener_id, "
+                "category_id, category_label, claimed_by, status, number, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, NULL, 'open', ?, ?)",
+                (thread_id, guild_id, channel_id, opener_id, category_id, category_label,
+                 number, created_at),
+            )
 
     def get_ticket(self, thread_id: int) -> Optional[dict]:
         row = self.conn.execute(
@@ -3036,11 +3036,16 @@ class Database:
         )
         self.conn.commit()
 
+    def delete_ticket(self, thread_id: int) -> None:
+        """Vergisst ein Ticket, das nie fertig erstellt wurde."""
+        with self.conn:
+            self.conn.execute("DELETE FROM tickets WHERE thread_id = ?", (thread_id,))
+
     def close_ticket(self, thread_id: int) -> None:
-        self.conn.execute(
-            "UPDATE tickets SET status = 'closed' WHERE thread_id = ?", (thread_id,)
-        )
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute(
+                "UPDATE tickets SET status = 'closed' WHERE thread_id = ?", (thread_id,)
+            )
 
     def close_channel_tickets(self, channel_id: int) -> None:
         """Schließt alle Tickets, deren Panel-Channel gelöscht wurde."""
@@ -3082,15 +3087,28 @@ class Database:
         closed_by_id: int, closed_by_name: str, closed_at: float,
         message_count: int, data: str,
     ) -> None:
-        self.conn.execute(
-            "INSERT OR REPLACE INTO ticket_transcripts "
-            "(token, thread_id, guild_id, number, category_label, opener_id, opener_name, "
-            "closed_by_id, closed_by_name, closed_at, message_count, data) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (token, thread_id, guild_id, number, category_label, opener_id, opener_name,
-             closed_by_id, closed_by_name, closed_at, message_count, data),
-        )
-        self.conn.commit()
+        with self.conn:  # wie bei create_ticket
+            self.conn.execute(
+                "INSERT OR REPLACE INTO ticket_transcripts "
+                "(token, thread_id, guild_id, number, category_label, opener_id, opener_name, "
+                "closed_by_id, closed_by_name, closed_at, message_count, data) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (token, thread_id, guild_id, number, category_label, opener_id, opener_name,
+                 closed_by_id, closed_by_name, closed_at, message_count, data),
+            )
+
+    def set_transcript_data(self, token: str, data: str) -> None:
+        with self.conn:
+            self.conn.execute("UPDATE ticket_transcripts SET data = ? WHERE token = ?", (data, token))
+
+    def get_transcript_owners(self, tokens: Iterable[str]) -> dict[str, sqlite3.Row]:
+        """Server, Ersteller und Schließzeit dieser Transcripts, ohne den großen Text."""
+        rows = self.conn.execute(
+            "SELECT token, guild_id, opener_id, closed_at FROM ticket_transcripts "
+            "WHERE token IN (SELECT value FROM json_each(?))",
+            (json.dumps(list(tokens)),),
+        ).fetchall()
+        return {row["token"]: row for row in rows}
 
     def get_ticket_transcript(self, token: str) -> Optional[dict]:
         row = self.conn.execute(
