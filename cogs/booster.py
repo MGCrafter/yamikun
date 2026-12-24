@@ -18,6 +18,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from cogs.gamecards import RARITIES, RARITY_ORDER
+from cogs.permissions import require_global_owner
 from cogs.uiembeds import reward_embed, VIOLET
 
 logger = logging.getLogger("oaken-tower-bot")
@@ -580,6 +581,8 @@ class BoosterCog(commands.Cog):
         self, interaction: discord.Interaction, name: str,
         seltenheit: app_commands.Choice[str], bild_url: str,
     ) -> None:
+        if not await require_global_owner(interaction, "Yami-Karten anlegen, sie gelten auf allen Servern"):
+            return
         card_id = _slug(name)
         if card_id is None:
             await interaction.response.send_message("⚠️ Ungültiger Name.", ephemeral=True)
@@ -600,6 +603,8 @@ class BoosterCog(commands.Cog):
     @app_commands.describe(karte="Welche Karte entfernen?")
     @app_commands.autocomplete(karte=_server_card_autocomplete)
     async def remove(self, interaction: discord.Interaction, karte: str) -> None:
+        if not await require_global_owner(interaction, "Yami-Karten entfernen, sie gelten auf allen Servern"):
+            return
         if self.db.remove_server_card(interaction.guild_id, karte):
             await interaction.response.send_message("🗑️ Yami-Karte entfernt.", ephemeral=True)
         else:

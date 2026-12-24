@@ -47,6 +47,7 @@ from cogs.leveling import LEVELUP_PLACEHOLDERS
 from cogs.achievements import friend_achievement_payload, user_achievement_payload
 from cogs.audit import CATEGORIES as AUDIT_CATEGORIES
 from cogs.fusion import fuse_game, fuse_yami, fusable_counts, FUSABLE
+from cogs.permissions import global_owner_ids, role_grant_error
 
 from webpanel.constants import (
     ALLOWED_EXT,
@@ -123,10 +124,9 @@ class WebPanelCog(commands.Cog):
         self.client_secret = os.environ.get("OAUTH_CLIENT_SECRET", "")
         self.host = os.environ.get("WEB_HOST", "0.0.0.0")
         self.port = int(os.environ.get("WEB_PORT", "8080"))
-        # Optionale Whitelist von Discord-User-IDs, die Karten hoch-/runterladen dürfen.
-        # Leer = wie bisher (alle Server-Admins). Format: "123,456" (Komma/Leerzeichen).
-        raw_owners = os.environ.get("WEB_OWNER_IDS", "").replace(" ", "")
-        self.owner_ids = {int(x) for x in raw_owners.split(",") if x.isdigit()}
+        # Discord-User-IDs, die serverübergreifende Daten (Karten, Coins) ändern dürfen.
+        # Leer = niemand. Format: "123,456".
+        self.owner_ids = global_owner_ids()
         self.redirect_uri = f"{self.base_url}/callback"
         self.secure_cookies = self.base_url.startswith("https://")
 
@@ -135,6 +135,8 @@ class WebPanelCog(commands.Cog):
         self._card_migration_task: asyncio.Task | None = None
         # token -> {"user_id", "username", "guilds": {gid: name}, "csrf", "exp"}
         self._sessions: dict[str, dict] = {}
+        # (guild_id, user_id) -> (gültig bis, Member | None) für nicht gecachte Mitglieder.
+        self._member_cache: dict[tuple[int, int], tuple[float, discord.Member | None]] = {}
         # user_id -> Zeitpunkt der letzten Spiel-Anfrage (Cooldown, siehe GAME_REQUEST_COOLDOWN).
         self._game_requests: dict[int, float] = {}
         # user_id -> Zeitpunkt der letzten Bug-/Feature-Anfrage aus dem Webpanel.
@@ -153,6 +155,18 @@ class WebPanelCog(commands.Cog):
         if candidate == root or root not in candidate.parents:
             return None
         return candidate
+
+    def _remove_card_image(self, url: str | None) -> None:
+        """Löscht das gespeicherte Bild, sofern keine andere Karte es verwendet.
+
+        Der Pfad kommt aus der Datenbank, nie aus der Anfrage.
+        """
+        path = self._local_card_image_path(url)
+        if path is None:
+            return
+        cards = [*self.db.list_custom_cards(0), *self.db.list_server_cards(0)]
+        if all(self._local_card_image_path(card[3]) != path for card in cards):
+            path.unlink(missing_ok=True)
 
     async def _optimize_existing_card_images(self) -> int:
         """Migriert alte lokale PNG/JPEG/GIF-Karten einmalig zu kleinen WebPs."""
@@ -216,7 +230,7 @@ class WebPanelCog(commands.Cog):
         app = web.Application(
             client_max_size=MAX_UPLOAD,
             # Reihenfolge: Rate-Limit zuerst (lehnt früh ab), dann Cache/gzip.
-            middlewares=[_rate_limit_mw, _cache_compress_mw],
+            middlewares=[_rate_limit_mw, _cache_compress_mw, self._access_mw],
         )
         from webpanel.twitch_chat import TwitchChatPanel
         self._twitch_panel = TwitchChatPanel(self)
@@ -309,6 +323,69 @@ class WebPanelCog(commands.Cog):
         """Karten-Payload fürs WebPanel mit domainstabilen lokalen Bild-URLs."""
         return _card(cid, name, rarity, _local_static_url(url), game=game, count=count)
 
+    # --- Live-Rechte ----------------------------------------------------------
+
+    @web.middleware
+    async def _access_mw(self, request: web.Request, handler):
+        """Prüft Serverrechte bei jedem API-Zugriff neu, nicht nur beim Login."""
+        if request.path.startswith(("/api/g/", "/api/u/")):
+            sess = self._session(request)
+            gid = request.match_info.get("gid", "")
+            if sess is not None and gid.isascii() and gid.isdigit():
+                await self._refresh_access(sess, int(gid))
+        return await handler(request)
+
+    async def _refresh_access(self, sess: dict, gid: int) -> None:
+        guild = self.bot.get_guild(gid)
+        if guild is None and self.bot.is_ready():
+            sess["guilds"].pop(gid, None)
+            sess.get("member_guilds", {}).pop(gid, None)
+            return
+        if guild is None or guild.unavailable:
+            # Ohne Serverdaten wären alle Listen leer und ein Speichern würde sie löschen.
+            raise self._err(web.HTTPServiceUnavailable, "bot_starting")
+        self._store_access(sess, guild, await self._live_member(guild, sess["user_id"]))
+
+    @staticmethod
+    def _store_access(sess: dict, guild: discord.Guild, member: discord.Member | None) -> None:
+        is_admin = member is not None and (
+            guild.owner_id == member.id or member.guild_permissions.manage_guild
+        )
+        for key, allowed in (("guilds", is_admin), ("member_guilds", member is not None)):
+            if allowed:
+                sess.setdefault(key, {})[guild.id] = guild.name
+            else:
+                sess.setdefault(key, {}).pop(guild.id, None)
+
+    async def _live_member(self, guild: discord.Guild, user_id: int) -> discord.Member | None:
+        """Mitglied aus dem Bot-Cache, sonst höchstens einmal pro Minute von Discord."""
+        member = guild.get_member(user_id)
+        if member is not None:
+            return member
+        now = time.monotonic()
+        expires, member = self._member_cache.get((guild.id, user_id), (0.0, None))
+        if expires > now:
+            return member
+        try:
+            member = await guild.fetch_member(user_id)
+        except discord.NotFound:
+            member = None
+        except discord.HTTPException:
+            raise self._err(web.HTTPServiceUnavailable, "bot_starting")
+        for key in [key for key, (until, _m) in self._member_cache.items() if until <= now]:
+            del self._member_cache[key]
+        self._member_cache[(guild.id, user_id)] = (now + 60, member)
+        return member
+
+    async def _require_role_grant(self, sess: dict, guild: discord.Guild, role: discord.Role) -> None:
+        """Wirft, wenn der eingeloggte Admin diese Rolle nicht selbst vergeben dürfte."""
+        member = await self._live_member(guild, sess["user_id"])
+        if member is None:
+            raise self._err(web.HTTPForbidden, "forbidden")
+        problem = role_grant_error(guild, member, role)
+        if problem:
+            raise self._err(web.HTTPForbidden if problem == "role_forbidden" else web.HTTPBadRequest, problem)
+
     def _require_api(self, request: web.Request) -> dict:
         sess = self._session(request)
         if sess is None:
@@ -367,9 +444,7 @@ class WebPanelCog(commands.Cog):
         return _is_http_url(url)
 
     def _can_edit_cards(self, sess: dict) -> bool:
-        """Darf dieser User Karten hoch-/runterladen? Ohne Whitelist: alle Admins (wie bisher)."""
-        if not self.owner_ids:
-            return True
+        """Karten gelten auf allen Servern, deshalb dürfen sie nur globale Owner ändern."""
         return sess["user_id"] in self.owner_ids
 
     def _require_card_editor(self, sess: dict) -> None:
@@ -507,6 +582,10 @@ class WebPanelCog(commands.Cog):
         sess = self._session(request)
         if sess is None:
             return web.json_response({"authenticated": False, "rarities": _rarities_meta()})
+        for guild in self.bot.guilds:
+            member = guild.get_member(sess["user_id"])
+            if member is not None:
+                self._store_access(sess, guild, member)
         return web.json_response({
             "authenticated": True,
             "username": sess["username"],
@@ -617,10 +696,11 @@ class WebPanelCog(commands.Cog):
         self._check_csrf(sess, request, data)
         self._require_card_editor(sess)
         card_id = str(data.get("card_id", ""))
-        if card_id:
-            self.db.remove_custom_card(gid, card_id)
-            for old in (STATIC_DIR / "cards" / str(gid)).glob(f"{card_id}.*"):
-                old.unlink(missing_ok=True)
+        card = next((c for c in self.db.list_custom_cards(gid) if c[0] == card_id), None)
+        if card is None:
+            raise self._err(web.HTTPBadRequest, "not_found")
+        self.db.remove_custom_card(gid, card_id)
+        self._remove_card_image(card[3])
         return web.json_response({"ok": True})
 
     async def api_cards_rename(self, request: web.Request) -> web.Response:
@@ -935,10 +1015,11 @@ class WebPanelCog(commands.Cog):
         self._check_csrf(sess, request, data)
         self._require_card_editor(sess)
         card_id = str(data.get("card_id", ""))
-        if card_id:
-            self.db.remove_server_card(gid, card_id)
-            for old in (STATIC_DIR / "yami").glob(f"{card_id}.*"):
-                old.unlink(missing_ok=True)
+        card = next((c for c in self.db.list_server_cards(gid) if c[0] == card_id), None)
+        if card is None:
+            raise self._err(web.HTTPBadRequest, "not_found")
+        self.db.remove_server_card(gid, card_id)
+        self._remove_card_image(card[3])
         return web.json_response({"ok": True})
 
     async def api_yami_replace(self, request: web.Request) -> web.Response:
@@ -1186,9 +1267,9 @@ class WebPanelCog(commands.Cog):
         # Hierarchie serverseitig prüfen (wie der Slash-Command), damit keine
         # Bindung entsteht, die der Bot zur Laufzeit gar nicht vergeben kann.
         role = guild.get_role(int(role_id))
-        top = guild.me.top_role if guild.me else None
-        if role is None or (top is not None and role >= top):
+        if role is None:
             raise self._err(web.HTTPBadRequest, "role_unassignable")
+        await self._require_role_grant(sess, guild, role)
         # Optionale Voraussetzungs-Rolle: muss existieren (Hierarchie egal, der Bot
         # liest sie nur). Leer/0 → keine Voraussetzung.
         req_id: int | None = None
@@ -1436,8 +1517,11 @@ class WebPanelCog(commands.Cog):
         # das Einschleusen fremder IDs); bei nicht gecachter Guild keine Filterung.
         guild = self.bot.get_guild(gid)
         if guild is not None:
-            valid = {r.id for r in guild.roles}
-            role_ids = [rid for rid in role_ids if rid in valid]
+            roles = {r.id: r for r in guild.roles}
+            role_ids = [rid for rid in role_ids if rid in roles]
+            # Bereits gespeicherte Rollen bleiben erlaubt, neue muss der Admin selbst vergeben dürfen.
+            for rid in set(role_ids) - set(self.db.get_autoroles(gid)["role_ids"]):
+                await self._require_role_grant(sess, guild, roles[rid])
         self.db.set_autoroles(gid, enabled, role_ids)
         return web.json_response({"ok": True})
 
@@ -2034,8 +2118,12 @@ class WebPanelCog(commands.Cog):
         sess, gid = self._require_guild_api(request)
         data = await request.json()
         self._check_csrf(sess, request, data)
-        raw = str(data.get("channel_id", "")).strip()
-        self.db.set_audit_channel(gid, int(raw) if raw.isdigit() else None)
+        raw = str(data.get("channel_id") or "").strip()
+        channel_id = int(raw) if raw.isdigit() else None
+        guild = self.bot.get_guild(gid)
+        if channel_id and (guild is None or guild.get_channel_or_thread(channel_id) is None):
+            raise self._err(web.HTTPBadRequest, "channel_unknown")
+        self.db.set_audit_channel(gid, channel_id or None)
         return web.json_response({"ok": True})
 
     async def api_audit_clear(self, request: web.Request) -> web.Response:

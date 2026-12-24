@@ -2022,6 +2022,31 @@ class Database:
         self.conn.commit()
         return True
 
+    def new_custom_card_id(self, base_id: str, name: str, game: str) -> str | None:
+        """Freie ID für eine neue Karte; None, wenn es Name + Spiel schon gibt.
+
+        Verschiedene Namen können denselben Slug ergeben („Bär“/„Bör“) und Umbenennen
+        behält die alte ID. Ohne eigene ID würde die neue Karte die alte ersetzen.
+        """
+        cards = self.list_custom_cards(GLOBAL_GID)
+        if any(c[1].casefold() == name.casefold() and (c[4] or "").casefold() == game.casefold() for c in cards):
+            return None
+        return self._free_card_id(base_id, {c[0] for c in cards})
+
+    def new_server_card_id(self, base_id: str, name: str) -> str | None:
+        """Wie new_custom_card_id, aber für Yami-Karten."""
+        cards = self.list_server_cards(GLOBAL_GID)
+        if any(c[1].casefold() == name.casefold() for c in cards):
+            return None
+        return self._free_card_id(base_id, {c[0] for c in cards})
+
+    @staticmethod
+    def _free_card_id(base_id: str, used: set[str]) -> str:
+        card_id, number = base_id, 2
+        while card_id in used:
+            card_id, number = f"{base_id}_{number}", number + 1
+        return card_id
+
     def add_custom_card(
         self, guild_id: int, card_id: str, name: str, rarity: str, image_url: str | None, game: str
     ) -> None:

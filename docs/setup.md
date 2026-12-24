@@ -121,7 +121,11 @@ https://yumikun.example/callback
 
 `WEB_BASE_URL` muss öffentlich erreichbar sein, damit Discord OAuth und hochgeladene Bilder funktionieren.
 
-Zugriff im Admin-Panel bekommt, wer auf einem Server mit dem Bot die Berechtigung „Server verwalten“ hat. Wenn `WEB_OWNER_IDS` gesetzt ist, dürfen nur diese Discord-User-IDs Karten hoch-/runterladen; normale Admins können weiterhin ansehen und serverbezogene Admin-Funktionen nutzen. Globale Guthabenänderungen (auch `/level coins`) und das Löschen fremder Inventarkarten sind immer auf `WEB_OWNER_IDS` beschränkt; bei leerer Liste sind diese Aktionen gesperrt.
+Zugriff im Admin-Panel bekommt, wer auf einem Server mit dem Bot die Berechtigung „Server verwalten“ hat. Die Rechte werden bei jedem Zugriff neu geprüft; wer sie verliert, verliert auch den Panel-Zugriff sofort.
+
+Karten, Coins und Inventare gelten auf allen Servern. Nur die Discord-User-IDs in `WEB_OWNER_IDS` dürfen sie ändern: Karten anlegen, bearbeiten, löschen und vergeben (Panel, `/gamereward addcard`, `removecard`, `givecard`, `/yamicard add`, `remove`), Guthaben ändern (auch `/level coins`) und fremde Inventarkarten löschen. Bei leerer Liste sind diese Aktionen gesperrt. Normale Admins können Karten weiterhin ansehen und serverbezogene Funktionen nutzen.
+
+Reaction Roles, Auto-Rollen und die LFG-Rolle kann nur einrichten, wer selbst „Rollen verwalten“ hat, und nur für Rollen unter der eigenen höchsten Rolle.
 
 ## Lokal starten
 

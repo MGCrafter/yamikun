@@ -181,7 +181,10 @@ export const UPLOAD_ERRORS: Record<string, string> = {
   message_not_found: "Die angegebene Nachricht wurde nicht gefunden.",
   forbidden_reaction: "Dem Bot fehlt die Berechtigung, Reaktionen hinzuzufügen.",
   invalid_emoji: "Das ist kein gültiges Emoji (oder das Server-Emoji ist nicht nutzbar).",
-  role_unassignable: "Diese Rolle steht über der Bot-Rolle — der Bot kann sie nicht vergeben.",
+  role_unassignable: "Der Bot kann diese Rolle nicht vergeben. Sie steht über der Bot-Rolle oder wird von einer Integration verwaltet.",
+  role_forbidden: "Du kannst nur Rollen unter deiner eigenen höchsten Rolle auswählen und brauchst „Rollen verwalten“.",
+  channel_unknown: "Diesen Channel gibt es auf dem Server nicht (mehr).",
+  bot_starting: "Yami verbindet sich gerade mit Discord. Versuche es gleich noch einmal.",
   required_role_unknown: "Die gewählte Voraussetzungs-Rolle existiert nicht (mehr).",
   unauthorized: "Nicht angemeldet — bitte neu einloggen.",
 };

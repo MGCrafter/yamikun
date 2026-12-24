@@ -176,3 +176,21 @@ def test_existing_guild_friendships_are_merged_into_global_scope(tmp_path):
         assert [tuple(row) for row in rows] == [(0, 10, 20, "accepted", None, 105)]
     finally:
         db.close()
+
+
+def test_new_card_ids_never_replace_a_different_card(tmp_path):
+    db = Database(str(tmp_path / "bot.db"))
+    try:
+        assert db.new_custom_card_id("custom_v_br", "Bär", "Valorant") == "custom_v_br"
+        db.add_custom_card(1, "custom_v_br", "Bär", "common", None, "Valorant")
+        assert db.new_custom_card_id("custom_v_br", "bär", "valorant") is None
+        assert db.new_custom_card_id("custom_v_br", "Bör", "Valorant") == "custom_v_br_2"
+        db.add_custom_card(1, "custom_v_br_2", "Bör", "common", None, "Valorant")
+        assert db.new_custom_card_id("custom_v_br", "Bür", "Valorant") == "custom_v_br_3"
+        db.rename_custom_card(1, "custom_v_br", "Bär König")
+        assert db.new_custom_card_id("custom_v_br", "Bär", "Valorant") == "custom_v_br_3"
+        db.add_server_card(1, "yami", "Yami", "common", None)
+        assert db.new_server_card_id("yami", "YAMI") is None
+        assert db.new_server_card_id("yami", "Yämi") == "yami_2"
+    finally:
+        db.close()

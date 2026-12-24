@@ -21,6 +21,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from cogs.permissions import require_global_owner
+
 logger = logging.getLogger("oaken-tower-bot")
 
 DEFAULT_INTERVAL_MIN = 30  # Minuten pro Karte (Standard für neue Spiele)
@@ -950,6 +952,8 @@ class GameCardsCog(commands.Cog):
         seltenheit: app_commands.Choice[str],
         bild_url: str,
     ) -> None:
+        if not await require_global_owner(interaction, "Karten anlegen, sie gelten auf allen Servern"):
+            return
         card_id = _slug(spiel, name)
         if card_id is None:
             await interaction.response.send_message(
@@ -972,6 +976,8 @@ class GameCardsCog(commands.Cog):
     @app_commands.describe(karte="Welche eigene Karte entfernen?")
     @app_commands.autocomplete(karte=_custom_card_autocomplete)
     async def removecard(self, interaction: discord.Interaction, karte: str) -> None:
+        if not await require_global_owner(interaction, "Karten entfernen, sie gelten auf allen Servern"):
+            return
         if self.db.remove_custom_card(interaction.guild_id, karte):
             await interaction.response.send_message("🗑️ Eigene Karte entfernt.", ephemeral=True)
         else:
@@ -997,6 +1003,8 @@ class GameCardsCog(commands.Cog):
         karte: str,
         anzahl: app_commands.Range[int, 1, 100] = 1,
     ) -> None:
+        if not await require_global_owner(interaction, "Karten vergeben, sie gelten auf allen Servern"):
+            return
         if user.bot:
             await interaction.response.send_message(
                 "⚠️ An Bots kannst du keine Karten vergeben.", ephemeral=True
