@@ -175,6 +175,21 @@ async def test_spaces_around_a_game_name_do_not_break_its_detection(db):
     assert db.list_reward_games(guild.id) == []
 
 
+@pytest.mark.asyncio
+async def test_reward_server_selection_is_disabled_when_it_expires(db):
+    cog, bot, guild, member = _setup(db, 1)
+    _reward_game(db, guild)
+    interaction = Interaction(member, bot)
+    await GameCardsCog.rewardserver.callback(cog, interaction)
+    view = interaction.last["view"]
+    listen(view)
+
+    view._dispatch_timeout()
+    await asyncio.sleep(0.01)
+
+    assert interaction.last["view"] is view and all(child.disabled for child in view.children)
+
+
 # --- Handel ---------------------------------------------------------------------
 
 

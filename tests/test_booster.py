@@ -234,3 +234,18 @@ def test_fusion_is_one_transaction(db, shop, kind):
     assert fuse()["ok"]
 
     assert _owned(db, kind) == 1 and len(commits) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("item", ["luck", "xp"])
+async def test_failed_shop_purchase_costs_nothing(db, shop, item):
+    from cogs.shop import ShopCog
+
+    _cog, bot, member = shop
+    db.add_coins(0, 1, 50_000)
+    db.conn.execute("CREATE TRIGGER full BEFORE INSERT ON effects BEGIN SELECT RAISE(ABORT, 'voll'); END")
+
+    with pytest.raises(Exception, match="voll"):
+        await ShopCog.buy.callback(ShopCog(bot), Interaction(member, bot), app_commands.Choice(name=item, value=item))
+
+    assert db.get_user(0, 1)["coins"] == 50_000

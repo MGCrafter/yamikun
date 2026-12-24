@@ -133,8 +133,14 @@ class ShopCog(commands.Cog):
         price = LUCK_PRICE if item.value == "luck" else XP_PRICE
 
         balance = int(self.db.get_user(gid, uid)["coins"])
-        # Preis atomar abbuchen (nur wenn das Guthaben reicht) – verhindert Races.
-        if not self.db.spend_coins(gid, uid, price):
+        with self.db.transaction():
+            # Preis atomar abbuchen (nur wenn das Guthaben reicht) – verhindert Races.
+            paid = self.db.spend_coins(gid, uid, price)
+            if paid and item.value == "luck":
+                self.db.add_charges(gid, uid, "luck", LUCK_CHARGES)
+            elif paid:
+                new_exp = self.db.extend_expires(gid, uid, "xpboost", time.time(), XP_DURATION)
+        if not paid:
             await interaction.response.send_message(
                 f"⚠️ Du hast nur **{_fmt(balance)}** {coin}, brauchst aber **{_fmt(price)}**.",
                 ephemeral=True,
@@ -142,14 +148,12 @@ class ShopCog(commands.Cog):
             return
 
         if item.value == "luck":
-            self.db.add_charges(gid, uid, "luck", LUCK_CHARGES)
             total = self.db.get_charges(gid, uid, "luck")
             detail = (
                 f"🍀 **Glücksbringer** aktiviert — erhöhte Gewinnchance für "
                 f"**{LUCK_CHARGES}** Spiele (insgesamt **{total}** geladen)."
             )
         else:
-            new_exp = self.db.extend_expires(gid, uid, "xpboost", time.time(), XP_DURATION)
             detail = (
                 f"⚡ **XP-Boost** aktiviert — doppelte XP bis "
                 f"<t:{int(new_exp)}:t> (<t:{int(new_exp)}:R>)."

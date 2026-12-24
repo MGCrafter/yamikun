@@ -524,7 +524,17 @@ class RewardServerSelect(discord.ui.Select):
 class RewardServerView(discord.ui.View):
     def __init__(self, db, user_id: int, guilds: list[discord.Guild], current: int | None) -> None:
         super().__init__(timeout=120)
-        self.add_item(RewardServerSelect(db, user_id, guilds, current))
+        self.message: discord.Message | None = None
+        self.select = RewardServerSelect(db, user_id, guilds, current)
+        self.add_item(self.select)
+
+    async def on_timeout(self) -> None:
+        self.select.disabled = True
+        if self.message is not None:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass
 
 
 class GameCardsCog(commands.Cog):
@@ -926,6 +936,7 @@ class GameCardsCog(commands.Cog):
         )
         view = RewardServerView(self.db, uid, guilds, current)
         await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+        view.message = await interaction.original_response()
 
     # --- Mod-Konfiguration /gamereward ----------------------------------------
 
