@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { useApiData } from "../lib/useApiData";
 import { api, errText } from "../lib/api";
+import { useServerForm } from "../lib/useServerForm";
 import { useToast } from "../components/ui/Toast";
-import { PageHeader, Panel, InfoBanner, Spinner } from "../components/common";
+import { PageHeader, Panel, InfoBanner } from "../components/common";
+import { LoadState } from "../components/LoadState";
 
 type RoleEntry = {
   id: string;
@@ -19,36 +21,32 @@ type AutoRolesData = {
   can_manage_roles: boolean;
 };
 
+// Unbekannte Rollen-IDs bleiben stehen; gelöschte sortiert der Server beim Speichern aus.
+const read = (d: AutoRolesData | null) => ({ enabled: d?.enabled ?? false, selected: d?.role_ids ?? [] });
+
 export default function AutoRoles() {
   const { gid } = useParams();
   const { push } = useToast();
-  const { data, loading } = useApiData<AutoRolesData>(`/api/g/${gid}/autoroles`);
+  const { data, error, reload, patch } = useApiData<AutoRolesData>(`/api/g/${gid}/autoroles`);
 
-  const [enabled, setEnabled] = useState(false);
-  const [selected, setSelected] = useState<string[]>([]);
+  const form = useServerForm(data, read);
+  const { enabled, selected } = form.values;
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    if (data) {
-      setEnabled(data.enabled);
-      // Gelöschte Rollen-IDs (nicht mehr in roles) herausfiltern, sonst bleiben
-      // „tote" IDs in der Auswahl und würden beim Speichern erneut persistiert.
-      setSelected(data.role_ids.filter((id) => data.roles.some((r) => r.id === id)));
-    }
-  }, [data]);
-
-  if (loading || !data) return <Spinner />;
+  if (!data) return <LoadState error={error} onRetry={reload} />;
 
   function toggle(roleId: string) {
-    setSelected((prev) =>
-      prev.includes(roleId) ? prev.filter((id) => id !== roleId) : [...prev, roleId],
-    );
+    form.set(({ selected: prev }) => ({
+      selected: prev.includes(roleId) ? prev.filter((id) => id !== roleId) : [...prev, roleId],
+    }));
   }
 
   async function save() {
     setBusy(true);
     try {
       await api.post(`/api/g/${gid}/autoroles`, { enabled, role_ids: selected });
+      form.saved(form.values);
+      patch({ enabled, role_ids: selected });
       push("ok", "Auto-Rollen gespeichert.");
     } catch (err) {
       push("err", errText(err));
@@ -78,7 +76,7 @@ export default function AutoRoles() {
             </span>
           </span>
           <label className="switch">
-            <input type="checkbox" checked={enabled} onChange={() => setEnabled((v) => !v)} />
+            <input type="checkbox" checked={enabled} onChange={() => form.set({ enabled: !enabled })} />
             <span className="track" />
             <span className="thumb" />
           </label>
@@ -93,7 +91,8 @@ export default function AutoRoles() {
           <div className="flex flex-col gap-1.5">
             {data.roles.map((role) => {
               const checked = selected.includes(role.id);
-              const disabled = !role.assignable;
+              // Abwählen geht immer, neu auswählen nur, was der Bot auch vergeben kann.
+              const disabled = !role.assignable && !checked;
               return (
                 <label
                   key={role.id}
@@ -122,7 +121,7 @@ export default function AutoRoles() {
                     <span className="inline-block h-3 w-3 flex-none rounded-full bg-muted/40" />
                   )}
                   <span className="flex-1 text-[14px] font-medium">{role.name}</span>
-                  {disabled && (
+                  {!role.assignable && (
                     <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-semibold text-warning">
                       über Bot-Rolle
                     </span>

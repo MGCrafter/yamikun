@@ -5,38 +5,48 @@ import { api, errText, type GameCfg, type GamesData } from "../lib/api";
 import { useToast } from "../components/ui/Toast";
 import { Icon } from "../components/Icon";
 import { NumberStepper } from "../components/ui/NumberStepper";
-import { PageHeader, Panel, EmptyState, Spinner } from "../components/common";
+import { PageHeader, Panel, EmptyState } from "../components/common";
+import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
+import { useServerForm } from "../lib/useServerForm";
 import { useValidation } from "../lib/useValidation";
 import { required, maxLen } from "../lib/validators";
 
 export default function Games() {
   const { gid } = useParams();
   const { push } = useToast();
-  const { data, loading, reload } = useApiData<GamesData>(`/api/g/${gid}/games`);
+  const { data, error, reload, patch } = useApiData<GamesData>(`/api/g/${gid}/games`);
 
   const [newGame, setNewGame] = useState({ game: "", interval: "30", cap: "12", emoji: "" });
+  const known = data?.games.some((g) => g.name.toLowerCase() === newGame.game.trim().toLowerCase());
   const v = useValidation(
     { game: newGame.game },
-    { game: [required("Bitte einen Spielnamen eingeben."), maxLen(100)] },
+    {
+      game: [
+        required("Bitte einen Spielnamen eingeben."), maxLen(100),
+        () => (known ? "Dieses Spiel gibt es schon. Du kannst es unten in der Liste ändern." : null),
+      ],
+    },
   );
 
-  if (loading || !data) return <Spinner />;
+  if (!data) return <LoadState error={error} onRetry={reload} />;
 
   async function save(payload: Record<string, unknown>, okMsg: string) {
     try {
       await api.post(`/api/g/${gid}/games/add`, payload);
       push("ok", okMsg);
-      reload();
+      void reload();
+      return true;
     } catch (err) {
       push("err", errText(err));
+      return false;
     }
   }
 
   async function addGame(e: React.FormEvent) {
     e.preventDefault();
     if (!v.validateAll()) return;
-    await save(newGame, "Spiel hinzugefügt.");
+    if (!(await save(newGame, "Spiel hinzugefügt."))) return;
     setNewGame({ game: "", interval: "30", cap: "12", emoji: "" });
     v.reset();
   }
@@ -76,7 +86,8 @@ export default function Games() {
     try {
       await api.post(`/api/g/${gid}/channel`, { channel_id: channelId });
       push("ok", "Drop-Channel gespeichert.");
-      reload();
+      patch({ channel_id: channelId || null });
+      void reload();
     } catch (err) {
       push("err", errText(err));
     }
@@ -89,6 +100,7 @@ export default function Games() {
       <Panel title="Belohnungs-Spiele">
         <p className="mb-4 text-sm text-muted">
           1 Booster-Pack je X Minuten Spielzeit, begrenzt auf Y Packs pro Tag — je Spiel einstellbar.
+          Auf Servern, die keinem globalen Owner gehören, gelten mindestens 30 Minuten und höchstens 12 Packs.
           Das Booster-Emote ist der <b>Name</b> eines Server-Emojis (z. B. <code className="rounded bg-bg2 px-1.5 py-0.5 text-accent">MeinBoosterEmote</code>); <b>leer lassen</b> = Standard 🎴.
         </p>
 
@@ -97,32 +109,35 @@ export default function Games() {
             <input
               className="field"
               placeholder="Spielname (wie in Discord)"
+              maxLength={100}
               value={newGame.game}
               onChange={(e) => setNewGame({ ...newGame, game: e.target.value })}
               onBlur={v.blur("game")}
             />
           </Field>
-          <label className="inline-flex items-center gap-1.5 text-[0.82rem] text-muted">
+          <span className="inline-flex items-center gap-1.5 text-[0.82rem] text-muted">
             alle
             <NumberStepper
+              label="Minuten pro Booster-Pack"
               value={newGame.interval}
               min={1}
               max={1440}
               onChange={(v) => setNewGame({ ...newGame, interval: v })}
             />
             Min
-          </label>
-          <label className="inline-flex items-center gap-1.5 text-[0.82rem] text-muted">
+          </span>
+          <span className="inline-flex items-center gap-1.5 text-[0.82rem] text-muted">
             max
             <NumberStepper
+              label="Packs pro Tag"
               value={newGame.cap}
               min={1}
               max={100}
               onChange={(v) => setNewGame({ ...newGame, cap: v })}
             />
             /Tag
-          </label>
-          <button className="btn-primary" disabled={!v.isValid}>
+          </span>
+          <button className="btn-primary" disabled={!v.isValid || !newGame.interval || !newGame.cap}>
             Hinzufügen
           </button>
         </form>
@@ -166,6 +181,12 @@ export default function Games() {
   );
 }
 
+const readGame = (g: GameCfg | null) => ({
+  interval: String(g?.interval ?? ""),
+  cap: String(g?.cap ?? ""),
+  emoji: g?.emoji ?? "",
+});
+
 function GameRow({
   g,
   onSave,
@@ -174,15 +195,18 @@ function GameRow({
   onRemoveAlias,
 }: {
   g: GameCfg;
-  onSave: (p: Record<string, unknown>, msg: string) => void;
+  onSave: (p: Record<string, unknown>, msg: string) => Promise<boolean>;
   onRemove: (name: string) => void;
   onAddAlias: (game: string, alias: string) => void;
   onRemoveAlias: (alias: string) => void;
 }) {
-  const [interval, setInterval] = useState(String(g.interval));
-  const [cap, setCap] = useState(String(g.cap));
-  const [emoji, setEmoji] = useState(g.emoji);
+  const form = useServerForm(g, readGame);
+  const { interval, cap, emoji } = form.values;
   const [alias, setAlias] = useState("");
+
+  async function submit() {
+    if (await onSave({ game: g.name, interval, cap, emoji }, "Gespeichert.")) form.saved(form.values);
+  }
 
   function submitAlias(e: React.FormEvent) {
     e.preventDefault();
@@ -202,32 +226,38 @@ function GameRow({
             </span>
             <span className="truncate">{g.name}</span>
           </span>
-          <label className="inline-flex items-center gap-1.5 text-[0.82rem] text-muted">
+          <span className="inline-flex items-center gap-1.5 text-[0.82rem] text-muted">
             alle
-            <NumberStepper value={interval} min={1} max={1440} onChange={setInterval} />
+            <NumberStepper label={`Minuten pro Booster-Pack, ${g.name}`} value={interval} min={1} max={1440}
+              onChange={(value) => form.set({ interval: value })} />
             Min
-          </label>
-          <label className="inline-flex items-center gap-1.5 text-[0.82rem] text-muted">
+          </span>
+          <span className="inline-flex items-center gap-1.5 text-[0.82rem] text-muted">
             max
-            <NumberStepper value={cap} min={1} max={100} onChange={setCap} />
+            <NumberStepper label={`Packs pro Tag, ${g.name}`} value={cap} min={1} max={100}
+              onChange={(value) => form.set({ cap: value })} />
             /Tag
-          </label>
+          </span>
           <label className="inline-flex items-center gap-1.5 text-[0.82rem] text-muted">
             Emote
             <input
               className="field w-52 px-2 py-1.5"
               value={emoji}
               placeholder="Server-Emoji-Name (leer = 🎴)"
-              onChange={(e) => setEmoji(e.target.value)}
+              onChange={(e) => form.set({ emoji: e.target.value })}
             />
           </label>
           <button
             className="btn-primary px-3.5 py-2 text-[0.82rem]"
-            onClick={() => onSave({ game: g.name, interval, cap, emoji }, "Gespeichert.")}
+            onClick={submit}
+            disabled={!interval || !cap}
           >
             Speichern
           </button>
         </div>
+        {(!interval || !cap) && (
+          <p className="field-error" role="alert">Bitte Minuten und Packs pro Tag angeben.</p>
+        )}
         <form onSubmit={submitAlias} className="flex flex-wrap items-center gap-2 text-[0.82rem] text-muted">
           <span>Zusätzliche Discord-Namen:</span>
           {g.aliases.length === 0 ? (
@@ -249,6 +279,7 @@ function GameRow({
             className="field w-52 px-2 py-1.5"
             value={alias}
             placeholder="z.B. Valorant Tracker"
+            maxLength={100}
             onChange={(e) => setAlias(e.target.value)}
           />
           <button className="btn-secondary px-3 py-1.5" disabled={!alias.trim()}>

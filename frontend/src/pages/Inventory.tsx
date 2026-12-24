@@ -6,7 +6,8 @@ import { useToast } from "../components/ui/Toast";
 import { CardTile } from "../components/ui/CardTile";
 import { Avatar } from "../components/ui/Avatar";
 import { Icon } from "../components/Icon";
-import { PageHeader, Panel, EmptyState, Spinner } from "../components/common";
+import { PageHeader, Panel, EmptyState } from "../components/common";
+import { LoadState } from "../components/LoadState";
 
 export default function Inventory() {
   const { gid } = useParams();
@@ -18,8 +19,8 @@ export default function Inventory() {
 }
 
 function CollectorList({ gid, onOpen }: { gid: string; onOpen: (uid: string) => void }) {
-  const { data, loading } = useApiData<{ collectors: Collector[] }>(`/api/g/${gid}/inventory`);
-  if (loading || !data) return <Spinner />;
+  const { data, error, reload } = useApiData<{ collectors: Collector[] }>(`/api/g/${gid}/inventory`);
+  if (!data) return <LoadState error={error} onRetry={reload} />;
 
   return (
     <>
@@ -49,8 +50,8 @@ function CollectorList({ gid, onOpen }: { gid: string; onOpen: (uid: string) => 
 function UserDetail({ gid, uid, onBack }: { gid: string; uid: string; onBack: () => void }) {
   const { push } = useToast();
   const { me } = useAuth();
-  const { data, loading, reload } = useApiData<InventoryUser>(`/api/g/${gid}/inventory/user/${uid}`);
-  if (loading || !data) return <Spinner />;
+  const { data, error, reload } = useApiData<InventoryUser>(`/api/g/${gid}/inventory/user/${uid}`);
+  if (!data) return <LoadState error={error} onRetry={reload} />;
 
   async function remove(card: Card, kind: "game" | "yami") {
     if (!confirm(`„${card.name}“ komplett aus dem Inventar entfernen?`)) return;

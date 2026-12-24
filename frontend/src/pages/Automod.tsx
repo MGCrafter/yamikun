@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { useApiData } from "../lib/useApiData";
 import { api, errText } from "../lib/api";
+import { useServerForm } from "../lib/useServerForm";
 import { useToast } from "../components/ui/Toast";
-import { PageHeader, Panel, InfoBanner, Spinner } from "../components/common";
+import { PageHeader, Panel, InfoBanner } from "../components/common";
+import { LoadState } from "../components/LoadState";
 
 type ChannelEntry = { id: string; name: string };
 type RoleEntry = { id: string; name: string; color: string | null };
@@ -21,48 +23,46 @@ type AutomodData = {
   can_manage_messages: boolean;
 };
 
+// Unbekannte Channel- und Rollen-IDs bleiben stehen; gelöschte sortiert der Server beim Speichern aus.
+const read = (d: AutomodData | null) => ({
+  enabled: d?.enabled ?? false,
+  deleteMassMentions: d?.delete_mass_mentions ?? true,
+  honeypotChannelIds: d?.honeypot_channel_ids ?? [],
+  exemptRoleIds: d?.exempt_role_ids ?? [],
+  honeypotBan: d?.honeypot_ban ?? true,
+  deleteDays: Math.round((d?.honeypot_delete_seconds ?? 604800) / 86400),
+});
+
 export default function Automod() {
   const { gid } = useParams();
   const { push } = useToast();
-  const { data, loading, reload } = useApiData<AutomodData>(`/api/g/${gid}/automod`);
+  const { data, error, reload, patch } = useApiData<AutomodData>(`/api/g/${gid}/automod`);
 
-  const [enabled, setEnabled] = useState(false);
-  const [deleteMassMentions, setDeleteMassMentions] = useState(true);
-  const [honeypotChannelIds, setHoneypotChannelIds] = useState<string[]>([]);
-  const [exemptRoleIds, setExemptRoleIds] = useState<string[]>([]);
-  const [honeypotBan, setHoneypotBan] = useState(true);
-  const [deleteDays, setDeleteDays] = useState(7);
+  const form = useServerForm(data, read);
+  const { enabled, deleteMassMentions, honeypotChannelIds, exemptRoleIds, honeypotBan, deleteDays } = form.values;
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    if (!data) return;
-    setEnabled(data.enabled);
-    setDeleteMassMentions(data.delete_mass_mentions);
-    setHoneypotChannelIds(data.honeypot_channel_ids.filter((id) => data.channels.some((c) => c.id === id)));
-    setExemptRoleIds(data.exempt_role_ids.filter((id) => data.roles.some((r) => r.id === id)));
-    setHoneypotBan(data.honeypot_ban);
-    setDeleteDays(Math.round(data.honeypot_delete_seconds / 86400));
-  }, [data]);
+  if (!data) return <LoadState error={error} onRetry={reload} />;
 
-  if (loading || !data) return <Spinner />;
-
-  function toggle(list: string[], id: string, setList: (next: string[]) => void) {
-    setList(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
-  }
+  const toggled = (list: string[], id: string) =>
+    list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
 
   async function save() {
     setBusy(true);
     try {
-      await api.post(`/api/g/${gid}/automod`, {
+      const next = {
         enabled,
         delete_mass_mentions: deleteMassMentions,
         exempt_role_ids: exemptRoleIds,
         honeypot_channel_ids: honeypotChannelIds,
         honeypot_ban: honeypotBan,
-        honeypot_delete_seconds: Math.max(0, Math.min(7, deleteDays)) * 86400,
-      });
+        honeypot_delete_seconds: deleteDays * 86400,
+      };
+      await api.post(`/api/g/${gid}/automod`, next);
+      form.saved(form.values);
+      patch(next);
       push("ok", "AutoMod gespeichert.");
-      reload();
+      void reload();
     } catch (err) {
       push("err", errText(err));
     } finally {
@@ -90,7 +90,7 @@ export default function Automod() {
             <span className="block text-sm text-muted">Honeypot und Spam-Regeln greifen nur, wenn AutoMod aktiv ist.</span>
           </span>
           <label className="switch">
-            <input type="checkbox" checked={enabled} onChange={() => setEnabled((v) => !v)} />
+            <input type="checkbox" checked={enabled} onChange={() => form.set({ enabled: !enabled })} />
             <span className="track" />
             <span className="thumb" />
           </label>
@@ -101,7 +101,7 @@ export default function Automod() {
             <span className="block text-sm text-muted">Normale User können keine Massenpings spammen.</span>
           </span>
           <label className="switch">
-            <input type="checkbox" checked={deleteMassMentions} onChange={() => setDeleteMassMentions((v) => !v)} />
+            <input type="checkbox" checked={deleteMassMentions} onChange={() => form.set({ deleteMassMentions: !deleteMassMentions })} />
             <span className="track" />
             <span className="thumb" />
           </label>
@@ -129,7 +129,7 @@ export default function Automod() {
                     type="checkbox"
                     className="accent-danger"
                     checked={checked}
-                    onChange={() => toggle(honeypotChannelIds, channel.id, setHoneypotChannelIds)}
+                    onChange={() => form.set({ honeypotChannelIds: toggled(honeypotChannelIds, channel.id) })}
                   />
                   <span className="flex-1 text-[14px] font-medium">#{channel.name}</span>
                   {checked && <span className="rounded-full bg-danger/15 px-2 py-0.5 text-[11px] font-semibold text-danger">Honeypot</span>}
@@ -146,18 +146,19 @@ export default function Automod() {
               <span className="block text-sm text-muted">Empfohlen für echte Honeypot-Channels.</span>
             </span>
             <label className="switch">
-              <input type="checkbox" checked={honeypotBan} onChange={() => setHoneypotBan((v) => !v)} />
+              <input type="checkbox" checked={honeypotBan} onChange={() => form.set({ honeypotBan: !honeypotBan })} />
               <span className="track" />
               <span className="thumb" />
             </label>
           </div>
           <label className="label flex flex-col gap-2">
             Nachrichten beim Ban löschen
-            <select className="field" value={deleteDays} onChange={(e) => setDeleteDays(Number(e.target.value))}>
+            <select className="field" value={deleteDays} onChange={(e) => form.set({ deleteDays: Number(e.target.value) })}>
               <option value={0}>Keine alten Nachrichten</option>
               <option value={1}>Letzte 24 Stunden</option>
-              <option value={3}>Letzte 3 Tage</option>
-              <option value={7}>Letzte 7 Tage</option>
+              {[2, 3, 4, 5, 6, 7].map((days) => (
+                <option key={days} value={days}>Letzte {days} Tage</option>
+              ))}
             </select>
           </label>
         </div>
@@ -173,7 +174,7 @@ export default function Automod() {
               const checked = exemptRoleIds.includes(role.id);
               return (
                 <label key={role.id} className="flex cursor-pointer items-center gap-3 rounded-md border border-border px-3 py-2.5 transition-colors hover:border-border-strong hover:bg-surface-2">
-                  <input type="checkbox" className="accent-accent" checked={checked} onChange={() => toggle(exemptRoleIds, role.id, setExemptRoleIds)} />
+                  <input type="checkbox" className="accent-accent" checked={checked} onChange={() => form.set({ exemptRoleIds: toggled(exemptRoleIds, role.id) })} />
                   {role.color ? <span className="inline-block h-3 w-3 rounded-full" style={{ backgroundColor: role.color }} /> : <span className="inline-block h-3 w-3 rounded-full bg-muted/40" />}
                   <span className="flex-1 text-[14px] font-medium">{role.name}</span>
                 </label>

@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, errText } from "../lib/api";
 import { useApiData } from "../lib/useApiData";
+import { knownId, useServerForm } from "../lib/useServerForm";
 import { useToast } from "../components/ui/Toast";
-import { InfoBanner, PageHeader, Panel, Spinner } from "../components/common";
+import { InfoBanner, PageHeader, Panel } from "../components/common";
+import { LoadState } from "../components/LoadState";
 
 type Category = { id: string; name: string };
 type VoiceChannel = { id: string; name: string; category_id: string | null };
@@ -23,40 +25,51 @@ type VoiceData = {
 
 const DEFAULT_LOBBY = "➕ Eigenen Channel erstellen";
 
+const read = (d: VoiceData | null) => ({
+  enabled: d?.enabled ?? false,
+  lobbyId: knownId(d?.voice_channels, d?.lobby_id),
+  categoryId: knownId(d?.categories, d?.category_id),
+  lobbyName: d?.lobby_name ?? DEFAULT_LOBBY,
+  deleteLobby: false,
+});
+
 export default function Voice() {
   const { gid } = useParams();
   const { push } = useToast();
-  const { data, loading, reload } = useApiData<VoiceData>(`/api/g/${gid}/voice`);
-  const [enabled, setEnabled] = useState(false);
-  const [lobbyId, setLobbyId] = useState("");
-  const [categoryId, setCategoryId] = useState("");
-  const [lobbyName, setLobbyName] = useState(DEFAULT_LOBBY);
-  const [deleteLobby, setDeleteLobby] = useState(false);
+  const { data, error, reload, patch } = useApiData<VoiceData>(`/api/g/${gid}/voice`);
+  const form = useServerForm(data, read);
+  const { enabled, lobbyId, categoryId, lobbyName, deleteLobby } = form.values;
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    if (!data) return;
-    setEnabled(data.enabled);
-    setLobbyId(data.lobby_id ?? "");
-    setCategoryId(data.category_id ?? "");
-    setLobbyName(data.lobby_name ?? DEFAULT_LOBBY);
-    setDeleteLobby(false);
-  }, [data]);
-
-  if (loading || !data) return <Spinner />;
+  if (!data) return <LoadState error={error} onRetry={reload} />;
 
   async function save() {
+    if (!data) return;
     setBusy(true);
+    const newName = lobbyName.trim() || DEFAULT_LOBBY;
     try {
-      await api.post(`/api/g/${gid}/voice`, {
+      const r = await api.post(`/api/g/${gid}/voice`, {
         enabled,
         lobby_id: lobbyId || null,
         category_id: categoryId || null,
-        lobby_name: lobbyId ? null : (lobbyName.trim() || DEFAULT_LOBBY),
+        lobby_name: lobbyId ? null : newName,
+        ...(enabled && !lobbyId ? { create_lobby: true } : {}),
         delete_lobby: !enabled && deleteLobby,
       });
+      form.saved(form.values);
+      if (enabled) {
+        const lobby = data.voice_channels.find((c) => c.id === r.lobby_id) ??
+          { id: r.lobby_id, name: newName, category_id: categoryId || null };
+        // Die neue Lobby sofort eintragen, sonst legt ein zweiter Klick noch eine an.
+        patch({
+          enabled, lobby_id: lobby.id, lobby_name: lobby.name, category_id: categoryId || lobby.category_id,
+          voice_channels: [...data.voice_channels.filter((c) => c.id !== lobby.id), lobby],
+        });
+      } else {
+        patch({ enabled, ...(deleteLobby ? { lobby_id: null, lobby_name: null } : {}) });
+      }
       push("ok", enabled ? "Join-to-Create wurde eingerichtet." : "Voice-System wurde deaktiviert.");
-      reload();
+      void reload();
     } catch (err) {
       push("err", errText(err));
     } finally {
@@ -65,10 +78,8 @@ export default function Voice() {
   }
 
   function selectLobby(nextLobbyId: string) {
-    setLobbyId(nextLobbyId);
-    if (!nextLobbyId) return;
     const selected = data?.voice_channels.find((channel) => channel.id === nextLobbyId);
-    if (selected) setCategoryId(selected.category_id ?? "");
+    form.set({ lobbyId: nextLobbyId, ...(selected ? { categoryId: selected.category_id ?? "" } : {}) });
   }
 
   const missingPermissions = !data.can_manage_channels || !data.can_move_members;
@@ -116,7 +127,7 @@ export default function Voice() {
             </span>
           </span>
           <label className="switch">
-            <input type="checkbox" checked={enabled} onChange={() => setEnabled((value) => !value)} />
+            <input type="checkbox" checked={enabled} onChange={() => form.set({ enabled: !enabled })} />
             <span className="track" />
             <span className="thumb" />
           </label>
@@ -140,7 +151,7 @@ export default function Voice() {
             <div className="grid gap-4 md:grid-cols-2">
               <label className="label flex flex-col gap-2">
                 Voice-Kategorie
-                <select className="field" value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
+                <select className="field" value={categoryId} onChange={(event) => form.set({ categoryId: event.target.value })}>
                   <option value="">— Kategorie der Lobby verwenden / automatisch —</option>
                   {data.categories.map((category) => (
                     <option key={category.id} value={category.id}>{category.name}</option>
@@ -161,7 +172,7 @@ export default function Voice() {
                     className="field"
                     maxLength={100}
                     value={lobbyName}
-                    onChange={(event) => setLobbyName(event.target.value)}
+                    onChange={(event) => form.set({ lobbyName: event.target.value })}
                     placeholder={DEFAULT_LOBBY}
                   />
                   <span className="text-xs text-muted">Nur nötig, wenn Yami eine neue Lobby anlegen soll.</span>
@@ -175,7 +186,7 @@ export default function Voice() {
               type="checkbox"
               className="mt-1 accent-danger"
               checked={deleteLobby}
-              onChange={() => setDeleteLobby((value) => !value)}
+              onChange={() => form.set({ deleteLobby: !deleteLobby })}
               disabled={!data.lobby_id}
             />
             <span>

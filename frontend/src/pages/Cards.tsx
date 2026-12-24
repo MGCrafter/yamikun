@@ -7,7 +7,8 @@ import { useToast } from "../components/ui/Toast";
 import { CardTile } from "../components/ui/CardTile";
 import { FileUpload } from "../components/ui/file-upload";
 import { Icon } from "../components/Icon";
-import { PageHeader, Panel, EmptyState, InfoBanner, Spinner } from "../components/common";
+import { PageHeader, Panel, EmptyState, InfoBanner } from "../components/common";
+import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
 import { useValidation } from "../lib/useValidation";
 import { required, maxLen } from "../lib/validators";
@@ -18,7 +19,7 @@ export default function Cards() {
   const { gid } = useParams();
   const { me } = useAuth();
   const { push, update } = useToast();
-  const { data, loading, reload } = useApiData<CardsData>(`/api/g/${gid}/cards`);
+  const { data, error, reload } = useApiData<CardsData>(`/api/g/${gid}/cards`);
   const [sort, setSort] = useState<"game" | "rarity">("game");
 
   // Upload-Formular-State
@@ -55,7 +56,7 @@ export default function Cards() {
     [rarities]
   );
 
-  if (loading || !data) return <Spinner />;
+  if (!data) return <LoadState error={error} onRetry={reload} />;
   const canEdit = data.can_edit;
 
   const grouped = (() => {

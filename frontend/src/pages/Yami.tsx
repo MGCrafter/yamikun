@@ -6,7 +6,8 @@ import { useAuth } from "../lib/auth";
 import { useToast } from "../components/ui/Toast";
 import { CardTile } from "../components/ui/CardTile";
 import { FileUpload } from "../components/ui/file-upload";
-import { PageHeader, Panel, EmptyState, InfoBanner, Spinner } from "../components/common";
+import { PageHeader, Panel, EmptyState, InfoBanner } from "../components/common";
+import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
 import { useValidation } from "../lib/useValidation";
 import { required, maxLen } from "../lib/validators";
@@ -17,7 +18,7 @@ export default function Yami() {
   const { gid } = useParams();
   const { me } = useAuth();
   const { push, update } = useToast();
-  const { data, loading, reload } = useApiData<YamiData>(`/api/g/${gid}/yami`);
+  const { data, error, reload } = useApiData<YamiData>(`/api/g/${gid}/yami`);
   const [name, setName] = useState("");
   const [rarity, setRarity] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -33,7 +34,7 @@ export default function Yami() {
   );
 
   const rarities = me?.rarities ?? [];
-  if (loading || !data) return <Spinner />;
+  if (!data) return <LoadState error={error} onRetry={reload} />;
   const canEdit = data.can_edit;
 
   const grouped = rarities

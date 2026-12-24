@@ -4,7 +4,8 @@ import { useApiData } from "../lib/useApiData";
 import type { Overview as OverviewData } from "../lib/api";
 import { Icon } from "../components/Icon";
 import { AnimatedNumber } from "../components/ui/AnimatedNumber";
-import { PageHeader, Panel, Spinner } from "../components/common";
+import { PageHeader, Panel } from "../components/common";
+import { LoadState } from "../components/LoadState";
 
 const QUICK = [
   { to: "cards", icon: "layers", label: "Sammelkarten verwalten & hochladen" },
@@ -17,8 +18,8 @@ const QUICK = [
 
 export default function Overview() {
   const { gid } = useParams();
-  const { data, loading } = useApiData<OverviewData>(`/api/g/${gid}/overview`);
-  if (loading || !data) return <Spinner />;
+  const { data, error, reload } = useApiData<OverviewData>(`/api/g/${gid}/overview`);
+  if (!data) return <LoadState error={error} onRetry={reload} />;
 
   const s = data.stats;
   const stats = [
