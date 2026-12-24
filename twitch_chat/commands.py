@@ -26,6 +26,7 @@ SOCIAL = {"hug": "umarmt", "pat": "tätschelt", "kiss": "küsst", "slap": "gibt 
 ALIASES = {"balance": "coins", "cf": "coinflip", "bj": "blackjack", "top": "leaderboard", "commands": "help",
            "titel": "title", "spiel": "game", "category": "game", "kategorie": "game"}
 STREAM_COMMANDS = {"title", "game"}
+HAND_ACTIONS = {"hit", "stand", "double", "split"}
 GAMES = {"coinflip", "slots", "roulette", "blackjack", "blackjackduel"}
 LOGIN_RE = re.compile(r"[a-zA-Z0-9_]{1,25}\Z")
 
@@ -117,6 +118,9 @@ class Engine:
             raise CommandError("Bitte eine andere Person auswählen.")
         return target, name
 
+    def playing(self, cid: str, uid: str) -> bool:
+        return bool(self.db.execute("SELECT 1 FROM twitch_chat_games WHERE channel_id=? AND user_id=?", (cid, uid)).fetchone())
+
     def moderation(self, cfg: dict, event: dict, received: float) -> str | None:
         if not cfg["automod_enabled"]:
             return None
@@ -135,7 +139,9 @@ class Engine:
             history.popleft()
         # Nach einem Schreibfehler kommt dieselbe Nachricht noch einmal; sie zählt nur einmal.
         if all(message_id != event["message_id"] for _, _, message_id in history):
-            history.append((received, text, event["message_id"]))
+            # Wer in einer offenen Runde mehrere Karten zieht, wiederholt sich, weil das Spiel es verlangt.
+            move = text.removeprefix(normalize_text(cfg["prefix"])) in HAND_ACTIONS and self.playing(cid, uid)
+            history.append((received, None if move else text, event["message_id"]))
         if len(self.history) > 10000:
             self.history.popitem(last=False)
         if cfg["block_links"] and any(map(has_link, texts)):
@@ -183,10 +189,9 @@ class Engine:
                                            and parts[0].lower() in [c["name"], *c["aliases"]]
                                            and permitted(c, event)), None)
                             # Resolve open hands even if the channel disabled the gambling module.
-                            actions = {"hit", "stand", "double", "split"}
                             last = self.db.execute("SELECT command_at FROM twitch_chat_wallets WHERE channel_id=? AND user_id=?", (cid, uid)).fetchone()[0]
                             ready = (self.custom_ready(cid, uid, custom, now) if custom else
-                                     command in BUILTIN_NAMES and now - last >= (1 if command in actions else cfg["command_cooldown"]))
+                                     command in BUILTIN_NAMES and now - last >= (1 if command in HAND_ACTIONS else cfg["command_cooldown"]))
                             if ready and not self.store.reply_capacity(cid, now):
                                 outcome = "overloaded"
                             elif ready:
@@ -429,7 +434,7 @@ class Engine:
 
     def busy(self, cid, uid, now):
         self.expire_rounds(uid, now)
-        return self.db.execute("SELECT 1 FROM twitch_chat_games WHERE channel_id=? AND user_id=?", (cid, uid)).fetchone() or self.db.execute("SELECT 1 FROM twitch_chat_duels WHERE channel_id=? AND (challenger=? OR target=?)", (cid, uid, uid)).fetchone()
+        return self.playing(cid, uid) or self.db.execute("SELECT 1 FROM twitch_chat_duels WHERE channel_id=? AND (challenger=? OR target=?)", (cid, uid, uid)).fetchone()
 
     def blackjack_start(self, cid, uid, bet, now, p):
         if self.busy(cid, uid, now):

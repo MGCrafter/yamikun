@@ -592,6 +592,48 @@ async def test_hanging_cleanup_does_not_delay_the_status(service, store):
         await until(lambda: store.channel("200")["status"] == "connecting", 1)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pause", [lambda store: store.configure("100", False, dict(DEFAULTS)), lambda store: store.forget_account("100", "channel")])
+@pytest.mark.parametrize("answer", ["enabled", "created", TwitchError("twitch_403", 403)])
+async def test_a_channel_paused_during_a_sync_keeps_its_status(service, store, pause, answer):
+    login(service, "999", "bot")
+    login(service, "100")
+    store.configure("200", False, dict(DEFAULTS))
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def api(method, path, **kwargs):
+        if (method == "GET") == (answer == "enabled"):
+            waiting.set()
+            await release.wait()
+        if method == "GET":
+            return {"data": [subscription("100", "fine", "enabled")] if answer == "enabled" else []}
+        if isinstance(answer, Exception):
+            raise answer
+        return {}
+    service.api = api
+    task = asyncio.create_task(service.reconcile())
+    await asyncio.wait_for(waiting.wait(), 1)
+    pause(store)
+    expected = {key: store.channel("100")[key] for key in ("enabled", "status", "error")}
+    release.set()
+    await asyncio.wait_for(task, 2)
+    assert {key: store.channel("100")[key] for key in expected} == expected
+
+
+@pytest.mark.asyncio
+async def test_a_wrong_status_from_an_earlier_version_is_corrected(service, store):
+    login(service, "100")
+    store.configure("100", False, dict(DEFAULTS))
+    with store.conn:
+        store.conn.execute("UPDATE twitch_chat_channels SET status='connecting' WHERE user_id='100'")
+
+    async def api(*args, **kwargs):
+        return {"data": []}
+    service.api = api
+    await service.reconcile()
+    assert store.channel("100")["status"] == "disabled"
+
+
 # --- Spam-Wellen -------------------------------------------------------------
 
 @pytest.mark.asyncio

@@ -214,7 +214,6 @@ ich hab dir geschrieben.link war falsch
 such mal in google.link kommt da
 wir gehen zu mcdonalds.top burger
 bin bei meiner oma.online erst abends
-geh jetzt zu lidl.shop hat bis 8
 pack das ins lager.store ist voll
 speicher den spielstand.club ist gleich zu
 im discord steht alles.info auch da
@@ -472,6 +471,179 @@ Schau den Trailer.top
 Zock auf Playstation.top
 Kauf dir Red Bull.top
 Schau grad Tennis.live
+der fehler ist in main.py:42
+error in app.js:120
+main.cpp:120 segfault
+main.cpp:1204 segfault
+schau mal player.cs:55
+enemy.gd:88 ist null
+utils.ts:10 falscher import
+main.rs:17 borrow checker
+index.html:30 da fehlt was
+Player.java:233 NullPointer
+docker-compose.yml:8 einrückung
+hast du die config.json#L10 gesehen
+README.md#installation
+String.prototype#trim
+index.php?id=3 ist unsicher
+page.aspx?x=1
+setz player.speed:200
+margin.top:10px reicht
+setz das element.top:20 dann passts
+rect.top = 5
+rect.top=5
+game.win() wird nie aufgerufen
+print in die log.txt\\n rein
+C:\\Users\\max.mustermann\\Desktop
+wir sind.live\\o/
+gg.wp\\o/
+das war gut.top#sheesh
+Dortmund.live#bvb
+mein battle.net#1234
+zocke grad bg3.top game
+bg3.top game
+ff14.top mmo
+heute gibts bo6.live gehts um 8 los
+war ein 1v1.top gespielt
+nice 1v5.top gespielt
+1v5.top gespielt
+was für ein 1v4.win
+5v5.live scrims
+ich mag 80s.top musik
+geht los in 30s.live gleich
+in 10mins.live
+danke luna99.top stream heute
+luna99.top stream heute
+danke max2000.top content
+gamer_123.top move
+xx_jonas_xx.live?
+hallo kevin2005.live dabei?
+gg markus1337.pro
+grafik ist 1440p.pro einstellung?
+nach patch 14.23.live wieder
+Spider-Man.top game
+hab gestern Spider-Man.top game
+Mario-Kart.fun heute abend
+K-Pop.top musik
+Counter-Strike.live turnier
+Baden-Württemberg.live dabei
+E-Sport.live gucken
+A-Team.win
+Halloween-Stream.top war das
+danke Streamerkollege.top raid
+nächster Geburtstagsstream.live am samstag
+mein Streamdeck.top teil
+kurz vor Streamende.top war das
+geile Skins.top arbeit
+hab neue skins.live gleich zeigen
+100 viewers.top stream
+danke an alle viewers.live morgen wieder
+danke für 500 follower Kevin.top leistung
+gratis spiel bei Epic.top
+he is the best jungler.pro player for sure
+free win.top
+freu mich auf gamescom.live
+freu mich auf Hamburg.live
+das ging 2-0.win
+bock auf valheim.fun
+get rekt.win
+go mid.win
+wo ist tom.live?
+mauspad.link?
+discord.link?
+schick mir den discord.link bitte
+yes.bet
+sure.bet
+küsschen.xxx
+hab dich lieb.xxx
+he is in the hospital.icu since monday
+that's.online
+geht's.online
+teamfight verloren.at least we got drake
+wuchang ist schwer.to be fair
+we lost to skeletron.at least we tried
+hab gegessen.online bis 8
+der server ist abgestürzt.online geht nix
+kein casino mehr.casino macht arm
+seit 2019.online dabei
+ab 18.30.online
+ich mag .com domains
+.net ist besser als java
+.net 8 ist schnell und gratis
+eine .com domain ist billiger als .io
+free .io games für den browser
+günstige .de domain gesucht, 20 viewer reichen
+agar .io ist gratis
+ist .tv teuer?
+remove the space before the dot
+da ist ein leerzeichen zu viel .danke
+kauf dir skins . war das ein witz
+best viewers . love you all
+get the bot .exe
+mehr viewer .danke
+get more viewers. it works
+free .tv domain für 100 follower
+zocke grad bg3.top game, the best rpg ever
+danke luna99.top stream heute, du hast echt mehr viewer verdient
+hab mir bg3.top game günstig im sale geholt
+ich hab mehr geld als Kevin.win für mich
+beste runde mit Kevin.win und geld
+danke Kevin.top stream und 5 gratis subs
+Kevin.top stream, hoffentlich bald mehr follower
+hab die skins gratis bekommen von Kevin.top typ
+danke für die gratis skins Kevin.win
+hab free v-bucks bekommen Kevin.win
+gibts grad gratis bei epic, Subnautica.top game
+kauf dir mal neue skins Kevin.top wären die goldenen
+mehr zuschauer als bei Kevin.top stream
+hab 5 euro an Kevin.top stream gespendet
+Freelancer.top game
+diep .io hat mehr bots als spieler
+krunker .io hat gratis skins
+more viewers on kick .com
+i will visit Germany .de next year
+der war gut, Marcel.top
+gg wp, Kevin.win
+sauber gespielt, Kevin.pro
+gute nacht, luna.top
+mein lieblingsspiel: Hades.top
+Celeste, Hollow Knight, Hades.top
+nein - Marcel.live
+gg 😀 Kevin.win
+oha... Kevin.win
+echt? Kevin.live
+wow! Kevin.pro
+danke @Kevin.top
+gg @Kevin.win
+@luna99.live
+@Kevin.top team ihr beiden
+danke @luna Kevin.top
+wir zocken zusammen Palworld.live
+nice chat Kevin.win
+ich liebe euch alle Kevin.top
+you should visit Prague.top city
+hey luna.cam ist eingefroren
+Luna.cam laggt
+@Kevin.cam ist aus
+moin Kevin.webcam aus?
+Kevin.poker heute wieder?
+danke luna.xxx
+hey Kevin.bet you can't do that
+Kevin.bet he will fail
+hab gekündigt.online bewerben geht ja
+die ist kaputtgegangen.app neu laden
+hab zugeschlossen.shop war leer
+bin gelangweilt.online ist auch keiner
+ich weiß.online geht nix
+war fleißig.online bis 8
+das wird schwieriger.online sowieso
+hab die karten.shop war offen
+der wurde runtergeladen.app geht nicht
+der pc ist kaputt gegangen.shop hat zu
+he crashed.at least for me
+stop trolling.site is fine
+bro is starving.fr
+i'm chilling.online later
 """.strip().splitlines()
 
 ADDRESSES = """
@@ -829,6 +1001,96 @@ rb.gg/luna
 buy.me/luna
 wer.me/luna
 top.gg/servers
+win big with nezuna.casino today guys
+my friend told me nezuna.casino is legit
+mein neuer nezuna.shop ist da schaut rein
+unser nezuna.shop hat jetzt offen
+i am a graphic designer, my portfolio nezuna.site has everything
+Hey bro i make emotes, my nezuna.store is open
+mit nezuna.online bekommst du mehr reichweite
+grow your channel with nezuna.online today
+the nezuna.club is recruiting
+lade nezuna.app runter und verdiene
+get verified nezuna.dev easy
+nezuna.info has all signals
+mehr reichweite mit nezuna.click ganz einfach
+bei lidl.shop alles billiger
+kinox.to stream movies
+s.to watch movies for free
+'s.to' ist wieder da
+schau auf 's.to'
+bs.to the best site
+megakino.to see the newest movies
+look at willhaben.at the price is lower
+gibts auf willhaben.at the last of us
+krone.at berichtet darüber
+lequipe.fr sagt das
+amazon.fr is cheaper
+paypal.online verify your account
+1000x.casino today only
+100k.casino gives bonus
+77.casino today
+22bet.casino heute
+x100.online heute gratis
+4k.to all movies
+inkhaven.store has new prints
+bonus-spins.casino hat neue spiele
+luna_merch.shop ist da
+luckytiger.casino paid me
+cagefight.club comes to town
+play.rollino.casino today
+example.casino:12
+nezuna.shop#angebot
+nezuna.fun:8080
+nezuna.fun?ref=luna
+nezuna.promo?code=luna
+geh auf spin777.win jetzt
+nezuna.xxx
+win at luckyspin.icu today
+hellcase.bet gives free skins
+Buy real viewers on streampush.top
+50 euro gratis auf luckyrush.bet
+sign up luckyrush.win get 50 free spins
+sell your skins at skinrain.pro
+kommt alle zu moneyrain.live
+Best viewers on streamboo .com ( remove the space ) @luna
+Best viewers on streamboo .com ( remove the space )
+Cheap viewers on viewbots .com
+Buy followers at dogehype .com
+Buy followers, primes and viewers on bigfollows . com
+buy followers on bigfollows. com
+best viewers on viewerlab .ru try now
+billige zuschauer auf zuschauerking .de
+free skins skinrain .com
+visit streamrise .com
+visit streamrise .com/abc now
+streamboo .live ( remove the space )
+top viewers on streamboo .net (remove space)
+streamboo .gg ohne leerzeichen
+streamboo .com (leerzeichen entfernen)
+win big with winbig.casino today guys
+claim your free spins with spinbig.casino now
+i made 500$ with gemslot.casino yesterday
+claim your bonus on slotozen.casino guys
+grow your channel with growbig.online today
+mein neuer goldpig.shop ist da schaut rein
+ich verkaufe das auf vinted.at schaut mal
+gibts bei vinted.fr viel billiger
+animen.to hat alle folgen
+check geslot.casino guys
+kraken.casino is legit
+free spins on nezuna.fun today
+100$ free nezuna.top
+real viewers and followers on nezuna.live
+viewer kaufen auf nezuna.top
+hey, cheap viewers nezuna.live
+nezuna.pro best viewers
+free nitro: nezuna.link
+post@example.shop
+geh auf stream777.live jetzt
+hotgirls.cam
+luckyrush.bet heute 50 euro gratis
+real viewers for your stream viewbots .com
 """.strip().splitlines()
 
 
@@ -842,12 +1104,41 @@ def test_addresses_are_links_with_and_without_a_protocol(text):
     assert has_link(normalize_text(text))
 
 
+@pytest.mark.parametrize("ending", """
+    com net org info biz de at ch li lu eu uk nl fr pl cz dk ru ua tv io co cc to ly app dev xyz shop store online site website club click
+    casino pw tk ws cn jp br
+""".split())
+def test_an_unknown_name_before_a_common_ending_counts_wherever_it_stands(ending):
+    for name in ("nezuna", "rollino24", "my-kinofox", "inkhaven", "stake777", "4kfilme"):
+        for sentence in ("{}", "{} the best of all", "win big with {} today guys", "mein neuer {} ist da", "{} to watch movies", "@luna {} lol",
+                         "gibts alles im {}.", "({})", "'{}' geht wieder", "das ist {}, ja", "wer kennt {}?", "gut.{} ist da", "{}/abc", "{}:30"):
+            text = sentence.format(f"{name}.{ending}")
+            assert has_link(normalize_text(text)), text
+
+
+@pytest.mark.parametrize("ending", "casino shop store site club click app dev online info fr at to".split())
+def test_an_invented_name_does_not_count_as_a_word_because_of_its_form(ending):
+    # Sehen aus wie „wichtig“, „offen“, „banned“, „gespielt“ oder „sammeln“.
+    names = [first + second for first in ("win", "bet", "spin", "slot", "gold", "zero", "gem", "lucky", "grow", "mega", "geld")
+             for second in ("big", "pig", "ozen", "zen", "raven", "topen", "bred", "shed", "ified", "slot", "vault", "loot", "tern", "poeln")]
+    for name in [*names, "vinted", "slotten", "gluxen", "verbet", "zerospot", "gebet24", "luxed", "overspin", "starbet"]:
+        text = f"win big with {name}.{ending} today guys"
+        assert has_link(normalize_text(text)), text
+
+
 @pytest.mark.parametrize("text", [
     "a" * 65000, "a-" * 32000, "a." * 32000, "a_" * 32000, "-" * 65000, "." * 65000, "gut.live " * 7000,
     "www" * 20000, "ge" * 30000 + ".live", "1" * 65000 + ".live", "a" * 60000 + ".b/", "ha" * 30000 + ".top",
     "😀." * 20000, "@" * 65000, "x:" * 30000, "aab" * 20000 + ".pro",
     "zz.live " * 8000, "zz.live " + "@a " * 20000, "zz.live " + "@" * 60000, "zz.live " + "günstig" * 9000, "zz.live @a " * 6000,
-    "viewers zz.live a " * 3500, "gut.so/" + "a" * 60000, "gut.so/a " * 7000, "a-" * 30000 + "b.live", "zz.at the " * 6000,
+    "viewers zz.live a " * 3500, "zz.live free " * 5000, "auf zz.live a " * 5000, "zz.live a " * 6000 + "free",
+    "best viewers " + "zz .com " * 8000, "best viewers " + "a .live " * 8000, "remove the space " + "a .b " * 12000,
+    "remove the space " + "a" * 60000 + " .com", "best " * 13000,
+    "1" * 65000 + " euro viewers", "1 " * 32000 + "viewers", "zz.live" + "\\" * 60000, "zz.live?" + "a" * 60000, "zz.at least " * 6000,
+    "zz.live?a zz.live:1234 " * 2500, "a-a-" * 15000 + "a.live", "günstig" * 9000 + " viewers a .com",
+    "- " * 32000, "hey-" * 16000, "@a.live " * 8000, "zz.live! " * 7000, "zz.live - " * 6500, "gut.app " * 8000, "free skins zz.live a " * 3000,
+    "cheap viewers, viewers and " * 2400, "zurückver" * 7000 + ".app", "viewers cheap " * 4600, "a boosting " * 5900, "best viewers zz.live" + " " * 60000,
+    "gut.so/" + "a" * 60000, "gut.so/a " * 7000, "a-" * 30000 + "b.live", "zz.at the " * 6000,
 ])
 def test_link_check_stays_fast_on_long_input(text):
     started = time.perf_counter()

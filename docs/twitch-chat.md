@@ -366,6 +366,10 @@ Das Dashboard zeigt Erfolg oder Fehler der letzten Aktionen. Moderationsprotokol
 werden 30 Tage aufbewahrt. Der Spam-Zähler liegt im Arbeitsspeicher und beginnt
 nach einem Neustart neu.
 
+**Spam:** In einer offenen Blackjack-Runde oder einem Duell gelten `!hit`, `!stand`,
+`!double` und `!split` nicht als identische Nachrichten. Die Grenze von 6 Nachrichten
+gilt auch dort.
+
 **Caps:** Gezählt werden nur selbst geschriebene Buchstaben. Twitch-Emotes wie
 `LUL`, Cheermotes und Erwähnungen (auch der Name, den Twitch beim Antworten
 voranstellt) zählen nicht mit. Emotes aus Erweiterungen wie BTTV oder 7TV liefert
@@ -374,49 +378,68 @@ Twitch als normalen Text; sie zählen deshalb als Buchstaben.
 **Links:** Als Link zählt
 
 1. alles mit `https://`, `http://` oder `www.`,
-2. eine Adresse mit Pfad, Port oder Parameter, bei jeder Endung: `discord.gg/abc`,
-   `gg.gg/abc`, `about.me/abc`, `example.gg:8080`, `example.gg?ref=1`. Ausgenommen ist
-   nur ein Schrägstrich zwischen gewöhnlichen Wörtern wie in `geht.so/lala`,
-   `1.Liga/2.Liga` oder `gut gespielt.gg/wp`. Enthält der Teil dahinter Ziffern, einen
-   Bindestrich oder einen weiteren Schrägstrich, ist es ein Link. `gg.gg/…` und
-   `.me/…` zählen immer, `.gg/…` außer bei `gg/wp` und `gg/ez`,
+2. eine Adresse mit Pfad, bei jeder Endung: `discord.gg/abc`, `gg.gg/abc`,
+   `about.me/abc`. Ausgenommen ist nur ein Schrägstrich zwischen gewöhnlichen Wörtern
+   wie in `geht.so/lala`, `1.Liga/2.Liga` oder `gut gespielt.gg/wp`. Enthält der Teil
+   dahinter Ziffern, einen Bindestrich oder einen weiteren Schrägstrich, ist es ein
+   Link. `gg.gg/…` und `.me/…` zählen immer, `.gg/…` außer bei `gg/wp` und `gg/ez`.
+   Port und Parameter (`example.gg:8080`, `example.gg?ref=1`) zählen bei den Endungen
+   aus 3 bis 6 und einigen weiteren wie `.gg`, `.me` und `.so`. Dateinamen wie
+   `main.py:42`, `config.json#L10` oder `index.php?id=3` sind kein Link,
 3. ein Name mit einer Endung, die in keinem Satz als Wort vorkommt: `.com`, `.net`,
-   `.org`, `.de`, `.ch`, `.eu`, `.tv`, `.io`, `.xyz`, `.icu` und ähnliche,
+   `.org`, `.de`, `.ch`, `.eu`, `.tv`, `.io`, `.xyz` und ähnliche,
 4. ein Name vor `.shop`, `.store`, `.site`, `.website`, `.club`, `.click`, `.casino`,
-   `.bet`, `.app`, `.dev` und ähnlichen Endungen: `luckyspin.click`,
-   `gratis geld luckyspin.click`,
-5. ein Name vor einer Endung, die im Chat auch oft das nächste Wort ist: `.live`,
-   `.top`, `.pro`, `.link`, `.vip`, `.fun`, `.win`, `.ai`, `.online`, `.info` und
-   ähnliche. Er zählt, wenn er am Anfang steht oder auf ein Satzzeichen oder ein Wort
-   wie „auf“, „bei“, „schau“, „on“ oder „visit“ folgt und die Nachricht danach zu Ende
-   ist: `bestviewers.live`, `geh auf cheap.link`. `.online` und `.info` zählen am Ende
-   der Nachricht immer,
-6. ein Name vor `.at` und `.to`, außer es folgt ein englisches Wort wie in
-   `look.at this` oder `nice.to meet you`.
+   `.app`, `.dev`, `.online`, `.info` oder `.fr`, auch mitten im Satz:
+   `win big with luckyspin.casino today`, `mein neuer nezuna.shop ist da`,
+5. ein Name vor `.at` und `.to`: `orf.at`, `kinox.to stream movies`. Kein Link sind
+   nur feste Wendungen wie `.at least` oder `.to be honest`,
+6. ein Name vor einer Endung, die im Chat auch oft das nächste Wort ist: `.live`,
+   `.top`, `.pro`, `.link`, `.vip`, `.fun`, `.win`, `.ai`, `.bet` und ähnliche. Hier
+   entscheidet, was drum herum steht, siehe unten,
+7. eine Adresse mit Lücke vor der Endung, wenn die Nachricht eindeutig wirbt:
+   `Best viewers on streamboo .com`, `streamboo .live ( remove the space )`. Eindeutig
+   ist der Hinweis auf das Leerzeichen, „visit“ oder ein Angebot direkt vor oder hinter
+   der Adresse („cheap viewers“, „free skins“). `ich mag .com domains`,
+   `.net 8 ist schnell` und `krunker .io hat gratis skins` sind kein Link.
 
-Bei 4 und 5 fehlt oft nur ein Leerzeichen nach dem Punkt. Deshalb gilt zusätzlich:
+Bei 4 bis 6 fehlt oft nur ein Leerzeichen nach dem Punkt. Steht vor dem Punkt ein
+gewöhnliches deutsches oder englisches Wort, ein bekanntes Spiel oder eine Uhrzeit, ist
+es deshalb kein Link: `bin wieder da.online bis 8`, `look.at this`, `Absolut.top`,
+`um 20uhr.online`. Bei 4 und 5 muss es ein echtes Wort aus der Liste oder eine gebeugte
+Form davon sein (`der server ist abgestürzt.online geht nix`). Erfundene Namen, die nur
+so klingen, zählen als Seite: `spinbig.casino`, `slotozen.casino`. Besteht die ganze
+Nachricht nur aus einem gewöhnlichen Wort und einer Endung wie `.casino` oder `.shop`,
+ist sie trotzdem ein Link: `mega.casino`. Bei `.at` und `.to` muss der Satz danach
+weitergehen.
 
-- Vor dem Punkt steht ein gewöhnliches deutsches oder englisches Wort, ein bekanntes
-  Spiel oder eine Uhrzeit: kein Link, auch nicht bei 6. Beispiele sind
-  `bin wieder da.online bis 8`, `Absolut.top` und `freu mich auf Valorant.top game`.
-  Besteht die ganze Nachricht nur aus so einem Wort und einer Endung aus 4, ist sie
-  trotzdem ein Link: `mega.casino`.
-- Plattformen wie Twitch, YouTube oder Netflix gelten bei 5 im Satz als Wort
-  (`auf Youtube.live auch`), allein als Link (`twitch.live`).
-- Geht der Satz nach der Endung weiter, ist es meist kein Link:
-  `Ehrenmann.top stream`, `geh jetzt zu lidl.shop hat bis 8`. Bei 4 gilt das nur mitten
-  im Satz. Ein Link ist es trotzdem, wenn der Name Ziffern oder einen Bindestrich
-  enthält oder nach Werbung klingt (`hey csgo-skins.bet`) oder wenn in der Nachricht
-  Wörter wie „viewer“, „follower“, „skins“, „gratis“, „billig“ oder „visit“ stehen
-  (`auf nezuna.fun gibts viewer`).
-- Eine Erwähnung oder ein Gruß davor ändert nichts: `@luna luckyspin.click` und
-  `hey leute bestviewers.live` zählen wie die Adresse allein.
+Bei 6 zählt ein Name,
+
+- wenn er allein steht oder die Nachricht damit nach „schau“, „hier“, „link“ und
+  ähnlichen Wörtern endet: `bestviewers.live`, `schau mal nezuna.fun`. Nach „auf“,
+  „bei“, „on“ oder „at“ gilt das nur zusammen mit einer Aufforderung: `komm auf
+  nezuna.live`, aber nicht `freu mich auf Hamburg.live`. Mit einem Fragezeichen
+  dahinter ist es eine Frage und kein Link: `mauspad.link?`,
+- wenn er selbst nach Werbung klingt oder auf `.bet`, `.porn`, `.sex` oder `.icu` endet
+  und am Anfang, am Ende oder nach einem dieser Wörter steht: `csgo-skins.bet`,
+- wenn das Angebot direkt davor oder dahinter steht: `cheap viewers on viewzone.live`,
+  `nezuna.fun is the best`, `nezuna.live für 5 euro`. Wörter wie „geld“, „viewer“ oder
+  „gratis“ an anderer Stelle im Satz genügen nicht.
+
+Mitten in einem Satz ohne Werbung ist es kein Link: `danke Kevin.top stream`,
+`zocke grad bg3.top game, the best rpg ever`, `Spider-Man.top game`. Das gilt auch nach
+einem Komma oder Doppelpunkt (`der war gut, Marcel.top`) und für einen Namen direkt
+hinter einem `@` (`danke @Kevin.top`). Plattformen wie Twitch, YouTube oder Netflix
+gelten im Satz als Wort (`auf Youtube.live auch`), allein als Link (`twitch.live`).
+Stehen vor der Adresse nur Erwähnungen und Grüße, ändert das nichts:
+`@luna hellcase.bet` und `hey leute bestviewers.live` zählen wie die Adresse allein.
 
 Alle übrigen Endungen brauchen Regel 1 oder 2, zum Beispiel `.gg`, `.me`, `.so`
 oder `.stream`. Die Listen stehen in `twitch_chat/text.py`. Ganz ohne Fehler geht
 es nicht: Eine Nachricht, die nur aus einem seltenen Wort und `.live` oder `.top`
-besteht, kann als Link gelten. Ein unauffälliger Name vor einer Endung aus 5 kann
-mitten im Satz durchrutschen.
+besteht, kann als Link gelten, ebenso ein seltenes Wort vor `.online` oder `.shop`.
+Durchrutschen können ein unauffälliger Name vor einer Endung aus 6 mitten im Satz, ein
+gewöhnliches Wort als Seitenname (`heute lucky.casino spielen`) und Schreibweisen wie
+`streamboo dot com`. Gegen solche Texte hilft ein gesperrter Begriff.
 
 Webhooks werden schnell bestätigt und dauerhaft zwischengespeichert. Chat-ID,
 Spielmutation und Ergebnis werden atomar verarbeitet; doppelte Twitch-Zustellungen
