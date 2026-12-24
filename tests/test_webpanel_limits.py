@@ -497,3 +497,13 @@ async def test_an_external_image_or_none_removes_the_uploaded_file(panel, kind):
     assert (await post(panel, f"{kind}/image", {"url": "https://cdn.test/static/x.png"}))[0] == 200
     assert stored(panel, kind) == []
     assert json.loads(await (await panel.client.get(f"/api/g/111/{kind}")).text())["image"] == "https://cdn.test/static/x.png"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["welcome", "boost"])
+@pytest.mark.parametrize("url", ["https://cdn.test/static/" + "a" * 300 + ".png", "https://cdn.test/static/%00.png"])
+async def test_external_addresses_that_are_no_file_name_do_not_break_the_page(panel, kind, url):
+    assert (await post(panel, f"{kind}/image", {"url": url}))[0] == 200
+    response = await panel.client.get(f"/api/g/111/{kind}")
+    assert response.status == 200 and (await response.json())["image"] == url
+    assert (await post(panel, f"{kind}/image", {"url": ""}))[0] == 200

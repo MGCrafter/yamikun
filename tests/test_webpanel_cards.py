@@ -195,6 +195,16 @@ async def test_cards_can_be_edited_from_another_server_without_touching_other_fi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("url", ["https://cdn.test/static/" + "a" * 300 + ".png", "https://cdn.test/static/%00.png"])
+async def test_a_card_with_an_unusual_external_image_does_not_block_deleting(panel, url):
+    panel.cog.db.add_custom_card(0, "fremd", "Fremd", "rare", url, "Spiel")
+    card_id = (await upload(panel, "cards/add", **KINDS[0][1]))[1]["id"]
+    for card in (card_id, "fremd"):
+        assert (await post(panel, "cards/delete", {"card_id": card}))[0] == 200
+    assert files(panel) == [] and panel.cog.db.list_custom_cards(0) == []
+
+
+@pytest.mark.asyncio
 async def test_names_are_limited_so_discord_menus_keep_working(panel):
     long = "a" * 101
     for path, fields in (

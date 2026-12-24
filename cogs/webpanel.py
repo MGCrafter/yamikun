@@ -199,14 +199,21 @@ class WebPanelCog(commands.Cog):
         self._twitch_panel = None
 
     def _local_card_image_path(self, url: str | None) -> Path | None:
-        """Löst eine gespeicherte /static/-URL sicher auf den persistenten Pfad auf."""
+        """Löst eine gespeicherte /static/-URL sicher auf den persistenten Pfad auf.
+
+        Auch fremde Adressen können mit /static/ beginnen. Manche davon sind gar kein möglicher
+        Dateiname, auch die liefern None.
+        """
         if not url:
             return None
-        path = urllib.parse.unquote(urllib.parse.urlsplit(url).path)
-        if not path.startswith("/static/"):
+        try:
+            path = urllib.parse.unquote(urllib.parse.urlsplit(url).path)
+            if not path.startswith("/static/"):
+                return None
+            root = STATIC_DIR.resolve()
+            candidate = (root / path.removeprefix("/static/")).resolve()
+        except ValueError:  # Nullzeichen oder kaputte Adresse
             return None
-        root = STATIC_DIR.resolve()
-        candidate = (root / path.removeprefix("/static/")).resolve()
         if candidate == root or root not in candidate.parents:
             return None
         return candidate
@@ -214,7 +221,7 @@ class WebPanelCog(commands.Cog):
     def _shown_image(self, url: str | None) -> str | None:
         """Eigene Bilder ohne Domain, damit das Panel sie auch nach einem Domainwechsel zeigt."""
         path = self._local_card_image_path(url)
-        return _local_static_url(url) if path is not None and path.is_file() else url
+        return _local_static_url(url) if path is not None and os.path.isfile(path) else url
 
     def _remove_card_image(self, url: str | None) -> None:
         """Löscht das gespeicherte Bild, sofern keine andere Karte es verwendet.
@@ -222,7 +229,7 @@ class WebPanelCog(commands.Cog):
         Der Pfad kommt aus der Datenbank, nie aus der Anfrage.
         """
         path = self._local_card_image_path(url)
-        if path is None:
+        if path is None or not os.path.isfile(path):
             return
         cards = [*self.db.list_custom_cards(0), *self.db.list_server_cards(0)]
         if all(self._local_card_image_path(card[3]) != path for card in cards):
@@ -264,7 +271,7 @@ class WebPanelCog(commands.Cog):
             # weitere Karten mit demselben Bild brauchen trotzdem die neue URL.
             if path in optimized:
                 return optimized[path]
-            if path is None or not path.is_file():
+            if path is None or not os.path.isfile(path):
                 return url
             try:
                 needs_optimization = await run_image_job(card_image_needs_optimization, path)
