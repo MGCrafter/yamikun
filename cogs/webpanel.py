@@ -1702,11 +1702,11 @@ class WebPanelCog(commands.Cog):
                 pass
         return None
 
-    def _save_announce_image(self, gid: int, raw: bytes, ext: str) -> str:
+    def _save_announce_image(self, gid: int, field: web.FileField) -> str:
         d = STATIC_DIR / "announce"
         d.mkdir(parents=True, exist_ok=True)
-        name = f"{gid}-{secrets.token_hex(6)}{ext}"
-        (d / name).write_bytes(raw)
+        name = f"{gid}-{secrets.token_hex(6)}{Path(field.filename).suffix.lower()}"
+        (d / name).write_bytes(field.file.read())
         return f"{self.base_url}/static/announce/{name}?v={int(time.time())}"
 
     def _announce_image_path(self, url: str | None) -> Path | None:
@@ -1715,29 +1715,72 @@ class WebPanelCog(commands.Cog):
         name = url.split("/static/announce/", 1)[1].split("?", 1)[0]
         return STATIC_DIR / "announce" / name
 
+    def _delete_announce_image(self, url: str | None) -> None:
+        path = self._announce_image_path(url)
+        if path is not None:
+            path.unlink(missing_ok=True)
+
     def _announce_image_file(self, url: str | None):
         p = self._announce_image_path(url)
         if p is None or not p.exists():
             return None
         return discord.File(str(p), filename=p.name)
 
-    def _read_upload_image(self, data, gid: int) -> str | None:
-        """Hochgeladenes Bild (Feld 'image') statisch ablegen → URL (oder None)."""
+    def _announce_upload(self, data) -> web.FileField | None:
+        """Hochgeladenes Bild (Feld 'image') oder None. Gespeichert wird es erst nach allen Prüfungen."""
         field = data.get("image")
         if not isinstance(field, web.FileField):
             return None
-        ext = Path(field.filename or "").suffix.lower()
-        if ext not in _IMAGE_MIME:
+        if Path(field.filename or "").suffix.lower() not in _IMAGE_MIME:
             raise self._err(web.HTTPBadRequest, "type")
-        return self._save_announce_image(gid, field.file.read(), ext)
+        return field
 
-    @staticmethod
-    def _parse_ping(data):
-        role_ids = [int(x) for x in str(data.get("ping_roles", "")).split(",") if x.strip().isdigit()]
+    def _announce_fields(self, data, guild: discord.Guild, has_image: bool):
+        """Liest und prüft Text und Pings einer Nachricht.
+
+        Liefert (title, content, as_embed, body, role_ids, mentions). ``body`` ist der Text
+        außerhalb des Embeds, also genau das, was für Discords Nachrichtenlimit zählt.
+        """
+        # Formulare schicken Zeilenumbrüche als CRLF; ohne Umwandlung zählten sie doppelt.
+        content = self._field(data, "content").replace("\r\n", "\n")
+        content = content.replace("\\r\\n", "\n").replace("\\n", "\n").strip()
+        title = self._field(data, "title")
+        # Embed nur, wenn es auch Inhalt hätte — sonst normale (Ping-)Nachricht.
+        as_embed = self._flag(data, "as_embed") and bool(title or content or has_image)
+        # In Embeds pingt Discord nie, dort zählen nur die ausgewählten Rollen.
+        role_ids, ping_prefix, mentions = self._parse_ping(data, guild, "" if as_embed else content)
+        body = "\n".join(part for part in (ping_prefix, "" if as_embed else content) if part)
+        if not (body or as_embed or has_image):
+            raise self._err(web.HTTPBadRequest, "empty")
+        # Discord-Längenlimits erzwingen (sonst wirft Discord → generischer Fehler).
+        self._require_len(title, EMBED_TITLE_MAX)
+        self._require_len(content, EMBED_DESC_MAX)
+        self._require_len(body, MSG_MAX)
+        return title, content, as_embed, body, role_ids, mentions
+
+    def _announce_error(self, exc: discord.HTTPException) -> web.HTTPException:
+        if isinstance(exc, discord.Forbidden):
+            return self._err(web.HTTPForbidden, "forbidden_channel")
+        return self._err(web.HTTPBadRequest, "send_failed")
+
+    def _flag(self, data, key: str) -> bool:
+        """Ja/Nein-Feld aus einem Formular."""
+        return self._field(data, key).lower() in ("1", "true", "on", "yes")
+
+    def _parse_ping(self, data, guild: discord.Guild, content: str):
+        """Rollen, die gepingt werden: ausgewählte und im Text als <@&ID> genannte.
+
+        Nur Rollen dieses Servers zählen, @everyone nie.
+        """
+        def existing(ids) -> list[int]:
+            roles = (guild.get_role(rid) for rid in dict.fromkeys(map(self._parse_id, ids)) if rid)
+            return [role.id for role in roles if role is not None and not role.is_default()]
+
+        role_ids = existing(part.strip() for part in self._field(data, "ping_roles").split(","))
         ping_prefix = " ".join(f"<@&{rid}>" for rid in role_ids)
+        allowed = dict.fromkeys(role_ids + existing(re.findall(r"<@&(\d+)>", content)))
         mentions = discord.AllowedMentions(
-            everyone=False, users=True,
-            roles=[discord.Object(id=r) for r in role_ids] if role_ids else False,
+            everyone=False, users=True, roles=[discord.Object(id=rid) for rid in allowed] or False,
         )
         return role_ids, ping_prefix, mentions
 
@@ -1800,34 +1843,25 @@ class WebPanelCog(commands.Cog):
         channel = guild.get_channel(self._id_field(data, "channel_id") or 0)
         if not isinstance(channel, discord.abc.Messageable):
             raise self._err(web.HTTPBadRequest, "bad_channel")
-        content = str(data.get("content", "")).replace("\\r\\n", "\n").replace("\\n", "\n").strip()
-        title = self._field(data, "title")
+        upload = self._announce_upload(data)
+        title, content, as_embed, body, role_ids, mentions = self._announce_fields(
+            data, guild, upload is not None
+        )
         color_hex = self._norm_hex(self._field(data, "color"))
-        role_ids, ping_prefix, mentions = self._parse_ping(data)
-        image_url = self._read_upload_image(data, gid)
-        if not content and not title and image_url is None and not ping_prefix:
-            raise self._err(web.HTTPBadRequest, "empty")
-        # Embed nur, wenn es auch Inhalt hätte — sonst normale (Ping-)Nachricht.
-        as_embed = (str(data.get("as_embed", "")).lower() in ("1", "true", "on", "yes")
-                    and bool(title or content or image_url))
-        # Discord-Längenlimits erzwingen (sonst wirft Discord → generischer Fehler).
-        self._require_len(title, EMBED_TITLE_MAX)
-        self._require_len(content, EMBED_DESC_MAX if as_embed else MSG_MAX)
+        image_url = self._save_announce_image(gid, upload) if upload else None
         try:
             if as_embed:
                 embed = self._build_announce_embed(title, content, color_hex, image_url)
-                msg = await channel.send(content=ping_prefix or None, embed=embed, allowed_mentions=mentions)
+                msg = await channel.send(content=body or None, embed=embed, allowed_mentions=mentions)
             else:
-                body = f"{ping_prefix}\n{content}" if (ping_prefix and content) else (ping_prefix or content)
                 file = self._announce_image_file(image_url)
                 if file is not None:
                     msg = await channel.send(content=body or None, file=file, allowed_mentions=mentions)
                 else:
                     msg = await channel.send(content=body, allowed_mentions=mentions)
-        except discord.Forbidden:
-            raise self._err(web.HTTPForbidden, "forbidden_channel")
-        except discord.HTTPException:
-            raise self._err(web.HTTPBadRequest, "send_failed")
+        except discord.HTTPException as exc:
+            self._delete_announce_image(image_url)
+            raise self._announce_error(exc)
         ann_id = self.db.add_announcement(
             gid, channel.id, msg.id, as_embed, title or None, content or None, color_hex,
             image_url, ",".join(str(r) for r in role_ids), int(time.time()),
@@ -1855,57 +1889,43 @@ class WebPanelCog(commands.Cog):
             message = await channel.fetch_message(row["message_id"])
         except discord.NotFound:
             self.db.delete_announcement(gid, ann_id)
+            self._delete_announce_image(row["image_url"])
             raise self._err(web.HTTPBadRequest, "msg_gone")
         except discord.HTTPException:
             raise self._err(web.HTTPBadRequest, "send_failed")
 
-        content = str(data.get("content", "")).replace("\\r\\n", "\n").replace("\\n", "\n").strip()
-        title = self._field(data, "title")
-        color_hex = self._norm_hex(self._field(data, "color"))
-        role_ids, ping_prefix, mentions = self._parse_ping(data)
-
-        # Bild: neu hochgeladen / entfernen / behalten.
-        new_url = self._read_upload_image(data, gid)
-        remove_image = str(data.get("remove_image", "")).lower() in ("1", "true", "on", "yes")
+        # Bild: neu hochgeladen / entfernen / behalten. Das alte bleibt liegen, bis Discord
+        # die Änderung angenommen hat, denn das veröffentlichte Embed verweist noch darauf.
+        upload = self._announce_upload(data)
         old_url = row["image_url"]
-        if new_url:
-            image_url = new_url
-        elif remove_image:
-            image_url = None
-        else:
-            image_url = old_url
-        if image_url != old_url and old_url:  # alte Datei aufräumen
-            p = self._announce_image_path(old_url)
-            if p is not None:
-                p.unlink(missing_ok=True)
-
-        if not content and not title and image_url is None and not ping_prefix:
-            raise self._err(web.HTTPBadRequest, "empty")
-        as_embed = (str(data.get("as_embed", "")).lower() in ("1", "true", "on", "yes")
-                    and bool(title or content or image_url))
-        self._require_len(title, EMBED_TITLE_MAX)
-        self._require_len(content, EMBED_DESC_MAX if as_embed else MSG_MAX)
+        kept_url = None if upload or self._flag(data, "remove_image") else old_url
+        title, content, as_embed, body, role_ids, mentions = self._announce_fields(
+            data, guild, bool(upload or kept_url)
+        )
+        color_hex = self._norm_hex(self._field(data, "color"))
+        new_url = self._save_announce_image(gid, upload) if upload else None
+        image_url = new_url or kept_url
         try:
             if as_embed:
                 embed = self._build_announce_embed(title, content, color_hex, image_url)
-                await message.edit(content=ping_prefix or None, embed=embed,
+                await message.edit(content=body or None, embed=embed,
                                    attachments=[], allowed_mentions=mentions)
             else:
-                body = f"{ping_prefix}\n{content}" if (ping_prefix and content) else (ping_prefix or content)
                 file = self._announce_image_file(image_url)
                 await message.edit(
                     content=body or None, embed=None,
                     attachments=[file] if file is not None else [],
                     allowed_mentions=mentions,
                 )
-        except discord.Forbidden:
-            raise self._err(web.HTTPForbidden, "forbidden_channel")
-        except discord.HTTPException:
-            raise self._err(web.HTTPBadRequest, "send_failed")
+        except discord.HTTPException as exc:
+            self._delete_announce_image(new_url)
+            raise self._announce_error(exc)
         self.db.update_announcement(
             gid, ann_id, as_embed, title or None, content or None, color_hex, image_url,
             ",".join(str(r) for r in role_ids),
         )
+        if image_url != old_url:
+            self._delete_announce_image(old_url)
         return web.json_response({"ok": True, "id": ann_id})
 
     async def api_announce_delete(self, request: web.Request) -> web.Response:
@@ -1925,10 +1945,7 @@ class WebPanelCog(commands.Cog):
                     await msg.delete()
                 except discord.HTTPException:
                     pass
-        if row["image_url"]:
-            p = self._announce_image_path(row["image_url"])
-            if p is not None:
-                p.unlink(missing_ok=True)
+        self._delete_announce_image(row["image_url"])
         self.db.delete_announcement(gid, ann_id)
         return web.json_response({"ok": True})
 
