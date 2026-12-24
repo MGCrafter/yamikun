@@ -137,8 +137,15 @@ aus. Frontend-Quellcode und Lockfile bleiben enthalten; Docker baut daraus die A
 | Hochgeladene Bilder und Ticket-Anhänge | `static/` | `/data/static/` |
 | Laufzeitkonfiguration | `config.json` | `/data/config.json` |
 
-Für Ticket-Anhänge pro Server, der das Ticket-System nutzt, bis zu 500 MB einplanen
-([Einzelheiten](setup.md#ticket-anhänge)).
+Für den persistenten Speicher pro Discord-Server einplanen:
+
+- bis zu 500 MB für Bilder aus dem Panel-Bereich „Nachricht senden“
+- bis zu 150 MB für Willkommens-Bild, Boost-Bild und Server-Avatar des Bots zusammen
+- bis zu 500 MB für Ticket-Anhänge, falls der Server das Ticket-System nutzt
+  ([Einzelheiten](setup.md#ticket-anhänge))
+
+Datenbank und Kartenbilder kommen dazu. Sind weniger als 200 MB frei, nimmt der Bot
+keine neuen Bilder und Anhänge mehr an, damit er die Datenbank weiter speichern kann.
 
 Vor größeren Updates ein konsistentes SQLite-Backup erstellen:
 

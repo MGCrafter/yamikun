@@ -155,7 +155,9 @@ Beim Schließen eines Tickets kopiert der Bot die Anhänge nach `static/transcri
 - 10 MB pro Datei und 50 MB pro Ticket. Größere Dateien behalten nur den Discord-Link.
 - 500 MB pro Server. Darüber löscht der Bot die ältesten Anhänge. Der Text der Transcripts bleibt.
 - Ist der Server voll, weichen zuerst die ältesten Anhänge von Mitgliedern, deren Tickets zusammen mehr als 50 MB belegen. So kann niemand mit vielen Tickets die Anhänge der anderen verdrängen.
-- Sind auf dem Datenträger weniger als 200 MB frei, kopiert der Bot keine Anhänge mehr. Den Rest braucht die Datenbank.
+- Sind auf dem Datenträger weniger als 200 MB frei, kopiert der Bot keine Anhänge mehr, und auch das Panel nimmt keine Bilder an. Den Rest braucht die Datenbank.
+
+Bilder aus dem Panel haben eigene Grenzen, siehe [Speicherplatz](deployment.md#daten--backups).
 
 ## Lokal starten
 
