@@ -578,6 +578,51 @@ async def test_custom_audio_is_persistent_owner_scoped_and_exposed_only_to_the_a
     assert (await client.get(path, headers=alerts)).status == 404
 
 
+def with_clip(kind, clip):
+    events = DEFAULTS["alerts"]["events"]
+    return {**events, kind: {**events[kind], "clip": clip, "sound_mode": "clip"}}
+
+
+@pytest.mark.asyncio
+async def test_unused_uploads_make_room_for_a_new_sound(panel_client):
+    panel, client = panel_client
+    large = wave_clip().ljust(2 * 1024 * 1024, b"\x00")
+
+    async def upload(keep=()):
+        result = await client.post("/api/twitch/overlays/alerts/sounds", data=large,
+                                   headers={**CSRF, "X-Sound-Keep": ",".join(keep)})
+        return (await result.json()).get("id") if result.status == 201 else (result.status, await result.json())
+
+    client.session.cookie_jar.update_cookies({SESSION: "200"})
+    foreign = await upload()
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    saved, tested, draft = [await upload() for _ in range(3)]
+    await setup_source(client, "alerts", events=with_clip("follow", saved))
+    test = {"kind": "follow", "audio": {"mode": "clip", "clip": tested, "volume": 50}}
+    assert (await client.post("/api/twitch/overlays/alerts/test", headers=CSRF, json=test)).status == 200
+    unused = [await upload([draft]) for _ in range(10)]
+    stored = panel.service.overlays.sound_names("100").keys()
+    assert stored == {saved, tested, draft, *unused[-5:]}
+
+    # Only sounds that are still needed are left: the upload is refused and nothing is deleted.
+    needed = [draft, *unused[-5:]]
+    assert await upload(needed) == (409, {"error": "sound_storage"})
+    assert panel.service.overlays.sound_names("100").keys() == stored
+    assert panel.service.overlays.sound_names("200").keys() == {foreign}
+    # Removing one of them from the open alert is enough.
+    assert isinstance(await upload(needed[1:]), str)
+    assert draft not in panel.service.overlays.sound_names("100")
+
+
+@pytest.mark.asyncio
+async def test_many_small_uploads_stay_bounded(panel_client):
+    panel, client = panel_client
+    store = panel.service.overlays
+    for index in range(70):
+        assert store.save_sound("100", f"clip{index:020}", "Klang", "audio/wav", b"x")
+    assert set(store.sound_names("100")) == {f"clip{index:020}" for index in range(6, 70)}
+
+
 @pytest.mark.asyncio
 async def test_reward_alerts_match_selected_reward_by_id_and_skip_duplicate_redemptions(panel_client):
     panel, client = panel_client

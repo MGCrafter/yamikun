@@ -254,7 +254,8 @@ class OverlayPanel:
         name = unquote(request.headers.get("X-Sound-Name", ""))
         name = "".join(char for char in name if char.isprintable() and char not in "/\\").strip()[:100] or "Alert-Sound"
         clip = secrets.token_urlsafe(18)
-        if not self.store.save_sound(session["user_id"], clip, name, mime, content):
+        keep = request.headers.get("X-Sound-Keep", "").split(",")
+        if not self.store.save_sound(session["user_id"], clip, name, mime, content, keep):
             return response({"error": "sound_storage"}, 409)
         return response({"id": clip, "name": name}, 201)
 

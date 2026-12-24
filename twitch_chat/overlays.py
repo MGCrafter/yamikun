@@ -73,6 +73,8 @@ TEST_NAMES = {
 CHAT_TTL = 600
 ACTIVITY_TTL = 7 * 86400
 ALERT_TTL = 90
+MAX_SOUNDS = 64
+MAX_SOUND_STORAGE = 16 * 1024 * 1024
 
 
 def event_condition(event_type, cid, bot_id):
@@ -378,13 +380,23 @@ class OverlayStore:
     def sound_names(self, cid):
         return dict(self.conn.execute("SELECT id,name FROM twitch_overlay_sounds WHERE channel_id=?", (cid,)).fetchall())
 
-    def save_sound(self, cid, clip_id, name, mime, content):
+    def save_sound(self, cid, clip_id, name, mime, content, keep=()):
+        """Store an upload. Unused ones make room for it, the oldest first; `keep` are those the open editor needs."""
         with self.conn:
-            count, total = self.conn.execute("""
-                SELECT COUNT(*), COALESCE(SUM(length(content)),0) FROM twitch_overlay_sounds WHERE channel_id=?
-                """, (cid,)).fetchone()
-            if count >= 64 or total + len(content) > 16 * 1024 * 1024:
+            sounds = self.conn.execute("""
+                SELECT id, length(content) FROM twitch_overlay_sounds WHERE channel_id=? ORDER BY created, rowid
+                """, (cid,)).fetchall()
+            needed = alert_clip_ids(self.settings("alerts", self.widget(cid, "alerts"))) | self.test_clip_ids(cid) | set(keep)
+            count, total, dropped = len(sounds) + 1, sum(size for _, size in sounds) + len(content), []
+            for clip, size in sounds:
+                if count <= MAX_SOUNDS and total <= MAX_SOUND_STORAGE:
+                    break
+                if clip not in needed:
+                    dropped.append((cid, clip))
+                    count, total = count - 1, total - size
+            if count > MAX_SOUNDS or total > MAX_SOUND_STORAGE:
                 return False
+            self.conn.executemany("DELETE FROM twitch_overlay_sounds WHERE channel_id=? AND id=?", dropped)
             self.conn.execute("INSERT INTO twitch_overlay_sounds VALUES (?,?,?,?,?,?)",
                               (cid, clip_id, name, mime, content, time.time()))
         return True
