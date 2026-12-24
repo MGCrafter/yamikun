@@ -229,9 +229,9 @@ Die Titel-Stufen stehen in `cogs/titles.py`.
 |---|---|
 | `/coinflip <head/tail> <einsatz>` | Münzwurf, 48 % Gewinnchance, Gewinn 1:1 |
 | `/blackjack <einsatz>` | Blackjack gegen den Dealer (Hit/Stand/Double/Split, Blackjack zahlt 3:2) |
-| `/slots <einsatz>` | 3-Walzen-Slot, nur 3 Gleiche zahlen (Jackpot `:YamiToken:` ×100), RTP ~90 % |
+| `/slots <einsatz>` | 3-Walzen-Slot, nur 3 Gleiche zahlen (Jackpot `:YamiToken:` ×60), Gewinnchance ~4,3 %, RTP ~90 % |
 
-Einsatz jeweils **1–10.000**, nie mehr als der Kontostand. Spiel-Statistiken
+Einsatz **1–10.000** (Slots und Roulette bis **100.000**), nie mehr als der Kontostand. Spiel-Statistiken
 fließen ins `/profile`.
 
 ### Shop (`/shop`, `/buy`)
