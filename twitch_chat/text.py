@@ -43,8 +43,12 @@ ENGLISH_NEXT = re.compile(r"\s(?:least|once|this point|the (?:end|moment|same ti
 NAME_ENDINGS = SITE_ENDINGS | ONLINE_ENDINGS | ENGLISH_ENDINGS
 # Bei Spam beliebte Endungen, die oft auch das nächste Wort sind: „bestviewers.live“ ist eine Adresse,
 # „danke Kevin.top stream“ nur ein fehlendes Leerzeichen. Hier zählt, was drum herum steht.
-RARE_ENDINGS = frozenset("bet poker porn sex cam webcam icu xxx".split())
-WORD_ENDINGS = RARE_ENDINGS | frozenset("live top pro link vip fun ai win space world life today buzz monster tech".split())
+RARE_ENDINGS = frozenset("bet porn sex icu".split())
+WORD_ENDINGS = RARE_ENDINGS | frozenset("""
+    live top pro link vip fun ai win space world life today buzz monster tech cam webcam poker xxx
+""".split())
+# „hey Kevin.bet you can't do that“
+BET_NEXT = re.compile(r"\s(?:you|u|he|she|it|they|we|i|that|this|your|my|his|her|nobody|on (?:it|that|this|me|you|him|her|us))\b")
 LISTED_ENDINGS = ADDRESS_ENDINGS | NAME_ENDINGS | WORD_ENDINGS
 # Diese zählen mit Port oder Parameter. Bei allen übrigen ist „main.py:42“ eher eine Datei mit Zeilennummer.
 PATH_ENDINGS = LISTED_ENDINGS | frozenset("gg me so it es be us ca fm gl la gift gifts promo stream games".split())
@@ -62,26 +66,44 @@ PREPOSITIONS = frozenset("auf bei unter über ueber zu via at on to by".split())
 INVITING = re.compile(r"\b(?:schau\w*|guckt?|geht?|kommt?|folg\w*|melde?t?|besuch\w*|check\w*|klick\w*|click|go|come|watch|"
                       r"follow)\b")
 # Nach einem Gruß beginnt die eigentliche Nachricht erst.
-GREETINGS = frozenset("""
-    hey hi hai hello hallo hallöchen moin servus huhu heyho hiya yo leute guys chat zusammen all everyone everybody streamer
-""".split())
+GREETINGS = """
+    hey hi hai hello hallo hallöchen moin servus huhu heyho hiya yo leute guys chat zusammen all everyone everybody streamer dear
+""".split()
 # So heißen Seiten, die im Twitch-Chat beworben werden, auch mitten im Satz.
-PROMOTION = re.compile(r"viewer|follow|boost|skins|csgo|smm|promo|gratis|cheap|free|crypto|girls")
-# Nach „geh auf“ genügt weniger; „kurz vor Streamende.top war das“ ist dagegen nur ein Satz.
-BRAND = re.compile(rf"{PROMOTION.pattern}|stream|twitch|\d")
-# So klingt eine Nachricht, die für eine Seite wirbt, wenn es hinter der Adresse steht …
-ADVERTISING = re.compile(r"\b(?:cheap|free|gratis|günstig\w*|billig\w*|bestell\w*|boosting|visit|bonus|rabatt|"
-                         r"discount|giveaway|earn|nudes|the best)\b")
-# … oder wenn Angebot und Ware zusammenkommen: „cheap viewers“, „free spins“. „20 viewer“ allein sagt nichts.
-OFFER = re.compile(r"\b(?:best|beste|cheap\w*|buy|get|grab|claim|sell|trade|want|gives?|more|mehr|free|gratis|kostenlos\w*|kauf\w*|"
-                   r"billig\w*|günstig\w*|gewinn\w*|earn|verdien\w*|real|echte|visit|click|klick\w*|boosting|nudes|"
-                   r"\d+ ?(?:euro|dollar|usd)|\d+ ?[€$])(?!\w)")
-GOODS = re.compile(r"\b(?:viewer[ns]?|follower[ns]?|zuschauer|primes?|subs|skins|spins|nitro|v.?bucks|robux|bots?|bonus|money|geld|"
-                   r"boosting|nudes)\b")
+PROMOTION = re.compile(r"viewer|follow|boost|skins|csgo|smm|promo|gratis|cheap|free|crypto|girls|nudes|porn|flirt|(?<!s)sex")
+# Nach „geh auf“ genügt weniger; „kurz vor Streamende.top war das“ ist dagegen nur ein Satz. Vierstellig ist eher ein Jahrgang.
+BRAND = re.compile(rf"{PROMOTION.pattern}|stream|twitch|^view|bet(?:\d|$)|(?<!\d)\d{{3}}(?!\d)")
+# Werbung nennt Angebot und Ware zusammen: „cheap viewers“, „free csgo skins“, „viewer kaufen“. Weiter auseinander ist es ein
+# gewöhnlicher Satz: „the best game, 20 viewer“. „mehr viewer“ sagt man auch ohne Werbung.
+GOODS = (r"(?:viewer[ns]?|follower[ns]?|zuschauer|primes?|skins|spins|nitro|v.?bucks|robux|(?:chat ?|view )?bots?|bonus|"
+         r"money|geld|boosting|nudes)")
+CHEAP = r"(?:cheap\w*|free|gratis|kostenlos\w*|billig\w*|günstig\w*)"
+PRICE = r"(?:\d{1,6} ?(?:euro|dollar|usd|[€$])|[€$] ?\d{1,6})(?!\w)"
+PITCH = (rf"(?:\b(?:{CHEAP}|buy|claim|grab|sell|win|earn|real|echte|kauf\w*|gewinne|verdiene?)(?:\s\w+)?\s{GOODS}\b|"
+         rf"\b{GOODS}\s(?:{CHEAP}|kaufen|for free)\b|\bbest\s(?:viewers|followers|primes)\b|{PRICE}\s(?:{CHEAP}|bonus)\b|"
+         r"\b(?:\w+\s)?(?:boosting|nudes)\b)")
+OFFER_WORD = re.compile(rf"{GOODS}|{CHEAP}")
+OFFERED = re.compile(rf"\b(?:{GOODS}|{CHEAP})\b")
+# Vor der Adresse: „cheap viewers on …“, „real viewers, real followers: …“
+OFFER_BEFORE = re.compile(rf"(?:{PITCH}|\b(?:more|get|want|mehr)(?: more)? {GOODS}\b)"
+                          rf"(?:,?\s(?:and|und|&|{GOODS}|{CHEAP}|kaufen|fast|now|jetzt|gibts|for your \w+|für deinen \w+)\b)*"
+                          r"(?P<lead>\s?[:|>→?!-](?:\s(?:go|try|use))?|"
+                          r"\s(?:on|at|auf|bei|via|from|von|with|mit|by|unter|here|hier):?)?[\s*]*\Z")
+OFFER_START = re.compile(r"(?:[,.;:!?-]\s|^)\Z")
+# Dahinter geht es nach einer Adresse so weiter, nach „Kevin.top“ eher mit „stream“ oder „content“.
+GOES_ON = re.compile(r"(?![?(\[]|\s?=)\s?(?:[^\w\s]|(?:and|und|or|oder|now|jetzt|today|heute|for|für|before|bevor|every|daily|täglich|no|"
+                     r"ohne|without|with|mit|to|um|try|has|hat|gives|gibts?|get|holt?|bekommst|kriegst|kauf\w*|bestell\w*|buy|offers|sells|the|your|live)\b)")
+# Hinter der Adresse: „nezuna.fun is the best“, „nezuna.top - cheap viewers“, „nezuna.live für 5 euro“
+AFTER = (r"(?:\s?[^\w\s@])?\s(?:(?:is|ist|are|sind|has|hat|gives?|gibts?|offers|bietet|sells|verkauft|get|bekommst|kriegst|you|du|for|für|"
+         r"with|mit|the|so|super|very|sehr|really|echt|mega|nur|only)\s){0,4}")
+OFFER_AFTER = re.compile(rf"{AFTER}(?:{CHEAP}(?!\sto\b)|bestell\w*|bonus|rabatt|discount|giveaway|earn|the best|{PRICE})(?!\w)")
+PITCH_AFTER = re.compile(rf"{AFTER}(?:\d{{1,6}}\s)?{PITCH}")
+# „auf nezuna.fun gibts viewer“
+GOODS_AFTER = re.compile(rf"\s(?:gibts?|bekommst|kriegst|you|get|has|hat|sells|verkauft)\s(?:\w+\s){{0,2}}{GOODS}\b")
 # Bekannte Namen, von denen im Chat ständig die Rede ist. Ganz allein ist „twitch.live“ trotzdem eine Adresse.
 FAMILIAR = frozenset("""
     twitch twitchcon youtube yt discord steam instagram insta tiktok netflix spotify amazon paypal facebook twitter reddit
-    snapchat whatsapp google chatgpt roblox cs2 csgo
+    snapchat whatsapp google chatgpt roblox cs2 csgo kick
 """.split())
 # Spiele, Namen und Spielstände mit Ziffern: bg3, luna99, 1v5, 2-0.
 SHORT_NAME = re.compile(r"[^\W\d_]{2,4}\d{1,2}")
@@ -281,8 +303,95 @@ ORDINARY_WORDS = frozenset(word.casefold() for word in """
     tough toxic traditional tragic ugly unable unhappy unknown unusual upset useful useless usual various violent
     visible weak wet whole wide willing wise worth
     mid peak key keys whatever whenever wherever agree agrees agreed verein kinder schlafenszeit
+    karten monaten jungen straßen schulen blumen flaschen taschen nasen hosen seiten welten firmen kunden hunden tieren familien boden magen
+    schatten frieden haufen hafen ofen knochen kasten rasen tasten daten noten pausen szenen rollen klassen türen treppen lampen bohnen tomaten
+    kartoffeln eiern kindern schwestern brüdern männern büchern bildern wörtern fehlern gegnern spielern zimmern fenstern federn schultern
+    muskeln titeln artikeln kugeln fingern wahlen brötchen bisschen grenzen massen mengen preisen problemen systemen meistens wenigsten
+    zweiten dritten größten neuesten ältesten einzelnen anderen beiden manchen solchen innen außen besoffen zufrieden besonders gebeten
+    gewinnen verlieren geupdatet gedownloadet weiß hält rät gilt lädt müde schläfrig
 """.split())
-# Regelmäßige Formen, die keine Liste vollständig enthält: gemacht, abgefahren, Verbindung, eigentlich, 20uhr, haha.
+# Dazu gebeugt: lustige, lustiger, lustiges …
+ORDINARY_WORDS |= {adjective + ending for ending in ("", "e", "em", "en", "er", "es") for adjective in """
+    abhängig albern anfällig artig beliebig billig bissig blutig dreckig durstig dürftig eifrig eilig eindeutig einig einmalig einzig
+    eisig eklig endgültig ewig fähig farbig fertig fettig flauschig fleißig flüssig freiwillig geduldig geizig giftig gierig
+    gleichzeitig gläubig günstig häufig heftig heilig hitzig hungrig knackig klebrig knusprig kräftig künftig langweilig lästig
+    lebendig ledig lustig mächtig matschig merkwürdig mutig neblig neugierig niedrig nötig notwendig peinlich rechtzeitig
+    regelmäßig richtig riesig ruhig rutschig saftig salzig schattig schuldig schwierig selbstständig selbständig sonnig sonstig
+    spaßig ständig staubig stickig traurig übrig ungeduldig ungültig unruhig unschuldig unwichtig üppig verdächtig vernünftig
+    völlig vollständig vorläufig vorsichtig wenig wichtig windig winzig witzig wolkig würdig wütend zufällig zuständig
+""".casefold().split()}
+# played, playing, plays; stopped; tried
+ORDINARY_WORDS |= {base + ending for verb in """
+    accept add admit agree allow amaze annoy answer appear argue arrive ask attack avoid ban beg behave believe belong block
+    blow bore bother break breathe bring build bump burn call camp cancel carry catch cause celebrate change charge chase
+    cheat check cheer chill choose clap clean clear climb close collect compare complain confuse connect consider continue
+    control convince cook cool count cover crack crash create cry cure damage dance decide defend delay delete depend
+    describe deserve destroy die disappoint disconnect discover discuss disgust dodge doubt drag dream drink drive drop dry
+    eat edit embarrass end enjoy escape excite exhaust expect explain explode fail fall farm feed feel fight fill find
+    finish fix flash fly follow force forget forgive freeze frustrate gank get glitch grind grow guess hack happen hate heal
+    hear hide hinge hit hold hope hurt ignore imagine impress improve include increase insult interest invite join joke jump
+    keep kick kid kill kiss knock lag laugh launch lean learn leave lie like listen live load look lose love manage mark
+    marry matter mention mess miss move mute need nerf notice open own pack park pass patch pause pick plan play practice
+    pray prefer prepare press pretend promise prove pull pump punch push quit rain reach read realize receive recommend
+    record refuse relax reload remember remove rename repeat replace reply report rescue respawn respect restart rob rock
+    ruin rush satisfy save say scam scare scream search seem send shake share shock shoot shout show shut sing sit skip slap
+    sleep slow smash smell smile smoke snow solve sound speak spoil spread stand start starve stay steal stop stress
+    struggle stuck study stun subscribe suck suffer suggest support suppose surprise survive swear swim switch talk taste
+    teach tease terrify test thank think throw tilt tire toast touch train trash travel treat troll trust try turn type
+    understand unhinge unlock update upset use vote wait walk want warn wash waste watch wear whisper wipe wish wonder work
+    worry write yell
+""".split() for base, endings in [
+        (verb[:-1], ("ed", "es", "ing")) if verb[-1] == "e" else
+        (verb[:-1], ("ied", "ies", "ying")) if re.search(r"[^aeou]y$", verb) else
+        # Kurzer Vokal vor einem einzelnen Konsonanten: stop, stopped
+        (verb + verb[-1], ("ed", "ing")) if re.fullmatch(r"[^aeiou]*[aeiou][bdglmnpt]", verb) else
+        (verb, ("ed", "s", "ing"))] for ending in endings}
+# Gebeugte Formen echter Verben und Adjektive: abgestürzt, verbuggt, zocken, wichtige, cooked. Der Form allein ist nicht
+# zu trauen: „spinbig“, „slotozen“ und „gemslot“ sehen auch so aus und sind doch erfundene Seitennamen.
+GERMAN_VERBS = """
+    acht add angel arbeit arsch atm back baller band bann bastel bau beiß beschäftig besser beweg bieg biet bind biss bleib
+    blick blieb blinz blitz blüh bog bohr bot brach brann brauch brech brenn brich bring broch brüll buch buff bugg bund
+    bürst camp chatt cheat check chill crash dach dank dauer deck denk dien dorb drang dreh droh drung dräng drück duck
+    dusch dünst ehr eil entscheid erb erlaub ess fahn fahr fall fand fang farm fass fehl feier fessel feuer filter find
+    flamm flieg flog fluch flüster folg forder frag fress freu frier friss fror fummel fund funk fähr fäll fälsch fäng
+    förder fühl füll fürcht fütter gaff gammel gang geb gegn geh gess gewöhn gib gieß ging giss glaub gleich glich goss grab
+    greif griff grill grins größer gründ grüß guck gähn gönn hab hack half halt handel hang hass heil heirat heiz helf hetz
+    heul hielt hilf hinder hing hoff hol holf humpel hust häng hör hüpf impf inner interess irr iss jag jammer join joinn
+    jubel juck kam kann kapier kapitulier kapp kassier kauf kehr keif kenn kicher kick kiff kill klang klapp klatsch klau
+    kleb kleid kleiner klemm kletter klick kling klingel klopf klung klär knack knall knick knips knot knutsch koch kokel
+    komm komplimentier konn konter kost kotz krach kratz kreisch kreuz kriech krieg kuschel kält kämpf könn kümmer kündig
+    kürz küss lach lad lager lagg land langweil las lass lauf lausch leb leck ledig leer leg lehn lehr leid leidig leih
+    leist lenk lern les letz leucht level lieb lief liefer lieg lieh lier lies ließ lob lock log lor lud läss läster läuf
+    lös lösch lüft lüg mach mal mampf mecker meid mein meld merk miet misch mix mobb moch modd motz murmel muss mut mäh mögl
+    münz müss nahm nann nasch neck nehm nenn nerf nerv nick nieß nimm nomm nutz näh obacht pack paddel park pass pausier
+    peil penn pfeif pfiff pfleg pfusch ping plag plan plapper platz plauder plünder polier prahl prall predig prüf pump pups
+    putz puzzel quatsch quäl raid rann rapp rasch raschel rast rat rauch rechn red reg regel regn reib reich reim reis reiz
+    reiß renn rett richt rieb riech rief riet riss ritz roch rubbel ruf ruh rutsch räch rätsel räum rück rüst rüttel sabber
+    sag sah sammel sand sauf saug saß schad schaff schalt schau schaufel schaukel scheid scheiter schenk schick schieb
+    schied schieß schimmel schimpf schlaf schlag schlechter schleich schleif schlender schlepp schleuder schlich schlief
+    schließ schliff schloss schluck schlug schläf schläg schlürf schmatz schmeck schmeiß schmelz schmilz schmiss schmoll
+    schmolz schmuggel schnapp schnarch schnauf schnei schneid schnief schnitt schnüff schnüffel schob schock schoss schraub
+    schrei schreib schrie schrieb schrumpf schubs schuldig schummel schunkel schwand schwank schweb schweig schwenk schwer
+    schwieg schwimm schwind schwitz schwomm schwor schwund schwänz schwärm schwör schädig schäl schäm schärf schüttel schütz
+    seh send sess setz seufz sieg sieh sing sink sitz skipp sorg spar spawn spend sperr spieg spiegel spiel spinn spott
+    sprach sprang sprech sprich spring sproch sprung sprüh spuck spuk spät spül spür stach stammel stampf stand stapel start
+    stauch staun steck steh steig stell sterb steuer stich stieg stift stimm stink stirb stoch stolper stopf stopp storb
+    stoß strahl stream streich streif streik streit streu strich strick stritt stärk stätig stöhn stör stöß stürm stürz
+    stütz such summ sung sunk surf säg säuf tank tanz tauch taug taumel tausch teidig teil test tipp tob tracht traf trag
+    trampel trank trapp trat trau trauer treff treib trenn tret trieb triff trink trockn troff troll tropf trug trunk träg
+    träum trödel tröst täusch töpfer töt verarsch wach wachs wackel wag wand wander warf wart wasch wechsel weck weiger weih
+    wein weis welk wend werd werf wickel wieg wies wink winsel wirb wirbel wirf wirk wirr wisch wog wohn woll wollt wonn
+    word worf wunder wurd wuss wächs wäg wähl wälz wärm wäsch wässer wöhn wühl wünsch würfel würg würz zahl zapf zauber
+    zeichn zeig zerleg zerr zeug zicht zieh ziel zier zirp zisch zitier zitter zock zoff zog zuck zwang zweifel zwick zwing
+    zwitscher zwung zähl zöger zück zünd änder ärger öffentlich öffn üb überleg übertreib
+""".casefold().split()
+GERMAN_FORM = re.compile(rf"""
+    (?:ab|an|auf|aus|bei|da|durch|ein|fest|(?:her|hin)(?:auf|aus|ein|unter)?|hoch|kaputt|los|mit|nach|raus|rein|rüber|rum|runter|teil|
+       um|vor|vorbei|weg|weiter|wieder|zu|zurück|zusammen)?
+    (?:ge|zu)?(?:be|ent|er|miss|über|unter|ver|zer)?(?:{"|".join(GERMAN_VERBS)})(?:e|e?n|e?st|t|ten?|(?<=[dtn])et(?:en?)?) |
+    [^\W\d_]{{3,16}}(?:(?:lich|isch|haft)(?:e[mnrs]?)?|(?:ung|heit|keit|schaft)(?:en)?|weise|iert|ieren)(?<!samsung)""", re.X)
+# Was nur wie ein Wort aussieht, dazu Zahlen und Gelächter: gecarried, Lasagnen, 20uhr, haha. Das genügt vor „.live“ oder
+# „.top“, wo ein fehlendes Leerzeichen häufiger ist als eine Adresse.
 ORDINARY_FORM = re.compile(r"""(?:
     (?:ab|an|auf|aus|bei|durch|ein|fest|her|hin|hoch|los|mit|nach|raus|rein|rum|runter|um|un|vor|weg|weiter|zu|zurück)?
         (?:ge(?!t)|ver|zer)[^\W\d_]{2,10}(?:t|en) |
@@ -300,7 +409,9 @@ PROTOCOL = re.compile(r"https?://|(?<!\w)www\.\w")
 # Ohne Rücksprünge (++), damit auch sehr lange Texte sofort geprüft sind.
 HOST = re.compile(r"(?<![\w-])[\w-]++(?:\.[\w-]++)++")
 ENDING = re.compile(r"[a-z]{2,24}")
-WORD_BEFORE = re.compile(r"([@.]?)(\w+)\s\Z")
+WORD_BEFORE = re.compile(r"(@?)(\w+)([^\w@]+)\Z")
+# Erwähnungen, Grüße und weitere Adressen am Anfang: Dahinter beginnt die Nachricht erst.
+OPENING = re.compile(rf"(?:(?<![\w-])[\w-]++(?:\.[\w-]++)++|(?:{'|'.join(GREETINGS)})(?!\w)|@\w*+|[^\w@])*+")
 APOSTROPHE = re.compile(r"\w['’`´]\Z")
 # Kurze Smileys und Erwähnungen führen den Satz nicht fort.
 WORD_AFTER = re.compile(r"(?<!@)\b\w\w")
@@ -318,14 +429,19 @@ SPACE_HINT = re.compile(r"\b(?:(?:remove|delete|without)\s(?:the\s)?spaces?|ohne
                         r"leerzeichen\s(?:weg|raus|entfernen|löschen))\b")
 
 
-def ordinary(word: str) -> bool:
-    return any(candidate in ORDINARY_WORDS or ORDINARY_FORM.fullmatch(candidate) for candidate in
-               {word, STRETCHED.sub(r"\1", word), STRETCHED.sub(r"\1\1", word)})
+def spellings(word: str) -> set[str]:
+    """„guuuut“ und „Bettt“ auch so, wie sie eigentlich geschrieben werden."""
+    return {word, STRETCHED.sub(r"\1", word), STRETCHED.sub(r"\1\1", word)}
 
 
 def plain_word(name: str) -> bool:
-    """Ohne die Formen mit Ziffern: „1000x“, „4k“ und „24“ sind vor „.casino“ oder „.to“ eher ein Seitenname."""
-    return name in ORDINARY_WORDS or ordinary(name) and not any(c.isdigit() for c in name)
+    """Nur echte Wörter: „spinbig“, „1000x“, „4k“ und „24“ sind vor „.casino“ oder „.to“ eher ein Seitenname."""
+    return any(candidate in ORDINARY_WORDS or GERMAN_FORM.fullmatch(candidate) for candidate in spellings(name))
+
+
+def ordinary(word: str) -> bool:
+    """Ein gewöhnliches Wort oder etwas, das so aussieht."""
+    return plain_word(word) or any(ORDINARY_FORM.fullmatch(candidate) for candidate in spellings(word))
 
 
 def spoken_path(text: str, end: int, name: str, ending: str, short: bool) -> bool:
@@ -348,16 +464,26 @@ def everyday(name: str, ending: str, alone: bool) -> bool:
         return True
     if name in FAMILIAR:
         return not alone or ending == "link"
-    if ADVERTISING.fullmatch(name) or GOODS.fullmatch(name):
+    if OFFER_WORD.fullmatch(name):
         return not alone
     parts = name.split("-")
     return len(parts) > 1 and all(len(part) == 1 or ordinary(part) for part in parts) and not BRAND.search(name)
 
 
-def spaced_address(text: str) -> bool:
+def pitched(text: str, start: int, end: int, opening: int) -> bool:
+    """Steht direkt vor oder hinter der Adresse ein Angebot?"""
+    if PITCH_AFTER.match(text, end):
+        return True
+    offer = OFFER_BEFORE.search(text, max(0, start - 80), start)
+    # „danke für die gratis skins Kevin.top“: Ohne Überleitung muss der Satz mit dem Angebot anfangen.
+    return bool(offer and (offer["lead"] or offer.start() <= opening or OFFER_START.search(text, max(0, offer.start() - 2), offer.start()))
+                and (not WORD_AFTER.search(text, end) or GOES_ON.match(text, end)))
+
+
+def spaced_address(text: str, opening: int) -> bool:
     """Eine Lücke vor der Endung zählt nur bei eindeutiger Werbung: „ich mag .com domains“ ist keine."""
     hint = SPACE_HINT.search(text)
-    if not (hint or "visit " in text or OFFER.search(text) and GOODS.search(text)):
+    if not (hint or "visit " in text or OFFERED.search(text)):
         return False
     for match in SPACED.finditer(text):
         name, ending = match[1], match[2] or match[3]
@@ -366,19 +492,23 @@ def spaced_address(text: str) -> bool:
         if hint:
             if ending in PATH_ENDINGS:
                 return True
-        elif ending in ADDRESS_ENDINGS and ending != "net" and not (
-                name in FAMILIAR or OFFER.fullmatch(name) or GOODS.fullmatch(name)):
+            continue
+        # Von „.net“ und von Spielen wie „agar .io“ ist auch sonst die Rede.
+        if ending not in ADDRESS_ENDINGS or ending in {"net", "io"} or name in FAMILIAR or OFFER_WORD.fullmatch(name):
+            continue
+        visit = text.startswith("visit ", max(0, match.start() - 6))
+        if visit and (not WORD_AFTER.search(text, match.end()) or GOES_ON.match(text, match.end())) or (
+                pitched(text, match.start(), match.end(), opening)):
             return True
     return False
 
 
 def has_link(text: str) -> bool:
     """Erwartet normalisierten Text. Die Regel steht für Streamer in docs/twitch-chat.md."""
-    if PROTOCOL.search(text) or spaced_address(text):
+    opening = OPENING.match(text).end()
+    if PROTOCOL.search(text) or spaced_address(text, opening):
         return True
-    inviting = bool(INVITING.search(text))
-    # Ende des ersten ungeklärten Namens: Dahinter entscheidet sich, ob die Nachricht wirbt.
-    doubtful = announced = None
+    inviting, offered = bool(INVITING.search(text)), bool(OFFERED.search(text))
     for match in HOST.finditer(text):
         labels = [label.strip("-_") for label in match[0].split(".")]
         after_apostrophe = APOSTROPHE.search(text, max(0, match.start() - 2), match.start())
@@ -406,11 +536,11 @@ def has_link(text: str) -> bool:
                 if not (name.isdigit() and len(name) < 3 or f"{name}.{ending}" in PRODUCTS):
                     return True
                 continue
-            before = WORD_BEFORE.search(text, max(0, match.start() - 40), match.start()) if index == 1 else None
-            # Nach einer Erwähnung, einem Gruß oder einer weiteren Adresse beginnt die Nachricht erst.
-            previous = before[2] if before and not before[1] and before[2] not in GREETINGS else ""
+            before = WORD_BEFORE.search(text, max(0, match.start() - 40), match.start())
+            previous = before[2] if before and not before[1] else ""
+            starts = match.start() <= opening
             at_end = last and not WORD_AFTER.search(text, match.end())
-            alone = index == 1 and not previous and at_end
+            alone = index == 1 and starts and at_end
             introduced = previous in POINTERS or previous in PREPOSITIONS
             if ending in SITE_ENDINGS:
                 if alone or not plain_word(name):
@@ -423,17 +553,22 @@ def has_link(text: str) -> bool:
                 # „steht im discord.info findest du dort“
                 if not (plain_word(name) or CLOCK.fullmatch(name) or name == "discord" and previous and not introduced):
                     return True
-            elif not everyday(name, ending, alone):
+            elif not (everyday(name, ending, alone) or not alone and SHORT_NAME.fullmatch(name)):
+                end = match.end()
+                promoted = PROMOTION.search(name)
+                # „danke @Kevin.top“: Hinter einem @ steht ein Twitch-Name.
+                if index == 1 and not promoted and match.start() and text[match.start() - 1] == "@":
+                    continue
+                goes_on = at_end and not NO_ADDRESS.match(text, end) or last and GOES_ON.match(text, end)
                 called = previous in POINTERS or introduced and inviting
-                clear = ending in RARE_ENDINGS or bool(PROMOTION.search(name))
-                if (alone or not SHORT_NAME.fullmatch(name)) and (
-                        clear and (at_end or not previous or introduced) or
-                        called and BRAND.search(name) or previous == "visit" or
-                        (called or not previous) and at_end and not NO_ADDRESS.match(text, match.end())):
+                # Nach „!“ und „?“ fängt ein neuer Satz an; ein unauffälliger Name ist dort aber eher ein Zuruf.
+                anew = starts or before and re.search(r"[!?]", before[3])
+                rare = ending in RARE_ENDINGS and not (ending == "bet" and BET_NEXT.match(text, end))
+                if (rare and (at_end or anew or introduced)
+                        or promoted and (at_end or goes_on and (anew or introduced))
+                        or goes_on and (previous == "visit" or (called or anew) and BRAND.search(name))
+                        or at_end and goes_on and (called or starts)
+                        or OFFER_AFTER.match(text, end) or offered and introduced and GOODS_AFTER.match(text, end)
+                        or offered and pitched(text, match.start(), end, opening)):
                     return True
-                # Vermutlich ein fehlendes Leerzeichen, außer die Nachricht wirbt für etwas.
-                doubtful = doubtful or match.end()
-                if introduced:
-                    announced = announced or match.end()
-    return bool(doubtful and (ADVERTISING.search(text, doubtful) or OFFER.search(text) and GOODS.search(text)) or
-                announced and GOODS.search(text, announced))
+    return False

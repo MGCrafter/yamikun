@@ -583,6 +583,67 @@ get the bot .exe
 mehr viewer .danke
 get more viewers. it works
 free .tv domain für 100 follower
+zocke grad bg3.top game, the best rpg ever
+danke luna99.top stream heute, du hast echt mehr viewer verdient
+hab mir bg3.top game günstig im sale geholt
+ich hab mehr geld als Kevin.win für mich
+beste runde mit Kevin.win und geld
+danke Kevin.top stream und 5 gratis subs
+Kevin.top stream, hoffentlich bald mehr follower
+hab die skins gratis bekommen von Kevin.top typ
+danke für die gratis skins Kevin.win
+hab free v-bucks bekommen Kevin.win
+gibts grad gratis bei epic, Subnautica.top game
+kauf dir mal neue skins Kevin.top wären die goldenen
+mehr zuschauer als bei Kevin.top stream
+hab 5 euro an Kevin.top stream gespendet
+Freelancer.top game
+diep .io hat mehr bots als spieler
+krunker .io hat gratis skins
+more viewers on kick .com
+i will visit Germany .de next year
+der war gut, Marcel.top
+gg wp, Kevin.win
+sauber gespielt, Kevin.pro
+gute nacht, luna.top
+mein lieblingsspiel: Hades.top
+Celeste, Hollow Knight, Hades.top
+nein - Marcel.live
+gg 😀 Kevin.win
+oha... Kevin.win
+echt? Kevin.live
+wow! Kevin.pro
+danke @Kevin.top
+gg @Kevin.win
+@luna99.live
+@Kevin.top team ihr beiden
+danke @luna Kevin.top
+wir zocken zusammen Palworld.live
+nice chat Kevin.win
+ich liebe euch alle Kevin.top
+you should visit Prague.top city
+hey luna.cam ist eingefroren
+Luna.cam laggt
+@Kevin.cam ist aus
+moin Kevin.webcam aus?
+Kevin.poker heute wieder?
+danke luna.xxx
+hey Kevin.bet you can't do that
+Kevin.bet he will fail
+hab gekündigt.online bewerben geht ja
+die ist kaputtgegangen.app neu laden
+hab zugeschlossen.shop war leer
+bin gelangweilt.online ist auch keiner
+ich weiß.online geht nix
+war fleißig.online bis 8
+das wird schwieriger.online sowieso
+hab die karten.shop war offen
+der wurde runtergeladen.app geht nicht
+der pc ist kaputt gegangen.shop hat zu
+he crashed.at least for me
+stop trolling.site is fine
+bro is starving.fr
+i'm chilling.online later
 """.strip().splitlines()
 
 ADDRESSES = """
@@ -1007,6 +1068,29 @@ streamboo .live ( remove the space )
 top viewers on streamboo .net (remove space)
 streamboo .gg ohne leerzeichen
 streamboo .com (leerzeichen entfernen)
+win big with winbig.casino today guys
+claim your free spins with spinbig.casino now
+i made 500$ with gemslot.casino yesterday
+claim your bonus on slotozen.casino guys
+grow your channel with growbig.online today
+mein neuer goldpig.shop ist da schaut rein
+ich verkaufe das auf vinted.at schaut mal
+gibts bei vinted.fr viel billiger
+animen.to hat alle folgen
+check geslot.casino guys
+kraken.casino is legit
+free spins on nezuna.fun today
+100$ free nezuna.top
+real viewers and followers on nezuna.live
+viewer kaufen auf nezuna.top
+hey, cheap viewers nezuna.live
+nezuna.pro best viewers
+free nitro: nezuna.link
+post@example.shop
+geh auf stream777.live jetzt
+hotgirls.cam
+luckyrush.bet heute 50 euro gratis
+real viewers for your stream viewbots .com
 """.strip().splitlines()
 
 
@@ -1032,6 +1116,16 @@ def test_an_unknown_name_before_a_common_ending_counts_wherever_it_stands(ending
             assert has_link(normalize_text(text)), text
 
 
+@pytest.mark.parametrize("ending", "casino shop store site club click app dev online info fr at to".split())
+def test_an_invented_name_does_not_count_as_a_word_because_of_its_form(ending):
+    # Sehen aus wie „wichtig“, „offen“, „banned“, „gespielt“ oder „sammeln“.
+    names = [first + second for first in ("win", "bet", "spin", "slot", "gold", "zero", "gem", "lucky", "grow", "mega", "geld")
+             for second in ("big", "pig", "ozen", "zen", "raven", "topen", "bred", "shed", "ified", "slot", "vault", "loot", "tern", "poeln")]
+    for name in [*names, "vinted", "slotten", "gluxen", "verbet", "zerospot", "gebet24", "luxed", "overspin", "starbet"]:
+        text = f"win big with {name}.{ending} today guys"
+        assert has_link(normalize_text(text)), text
+
+
 @pytest.mark.parametrize("text", [
     "a" * 65000, "a-" * 32000, "a." * 32000, "a_" * 32000, "-" * 65000, "." * 65000, "gut.live " * 7000,
     "www" * 20000, "ge" * 30000 + ".live", "1" * 65000 + ".live", "a" * 60000 + ".b/", "ha" * 30000 + ".top",
@@ -1042,6 +1136,8 @@ def test_an_unknown_name_before_a_common_ending_counts_wherever_it_stands(ending
     "remove the space " + "a" * 60000 + " .com", "best " * 13000,
     "1" * 65000 + " euro viewers", "1 " * 32000 + "viewers", "zz.live" + "\\" * 60000, "zz.live?" + "a" * 60000, "zz.at least " * 6000,
     "zz.live?a zz.live:1234 " * 2500, "a-a-" * 15000 + "a.live", "günstig" * 9000 + " viewers a .com",
+    "- " * 32000, "hey-" * 16000, "@a.live " * 8000, "zz.live! " * 7000, "zz.live - " * 6500, "gut.app " * 8000, "free skins zz.live a " * 3000,
+    "cheap viewers, viewers and " * 2400, "zurückver" * 7000 + ".app", "viewers cheap " * 4600, "a boosting " * 5900, "best viewers zz.live" + " " * 60000,
     "gut.so/" + "a" * 60000, "gut.so/a " * 7000, "a-" * 30000 + "b.live", "zz.at the " * 6000,
 ])
 def test_link_check_stays_fast_on_long_input(text):

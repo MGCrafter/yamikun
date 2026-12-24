@@ -398,16 +398,19 @@ Twitch als normalen Text; sie zählen deshalb als Buchstaben.
    entscheidet, was drum herum steht, siehe unten,
 7. eine Adresse mit Lücke vor der Endung, wenn die Nachricht eindeutig wirbt:
    `Best viewers on streamboo .com`, `streamboo .live ( remove the space )`. Eindeutig
-   ist der Hinweis auf das Leerzeichen, „visit“ oder ein Angebot zusammen mit einer
-   typischen Ware („cheap viewers“, „free skins“). `ich mag .com domains` und
-   `.net 8 ist schnell` sind kein Link.
+   ist der Hinweis auf das Leerzeichen, „visit“ oder ein Angebot direkt vor oder hinter
+   der Adresse („cheap viewers“, „free skins“). `ich mag .com domains`,
+   `.net 8 ist schnell` und `krunker .io hat gratis skins` sind kein Link.
 
 Bei 4 bis 6 fehlt oft nur ein Leerzeichen nach dem Punkt. Steht vor dem Punkt ein
 gewöhnliches deutsches oder englisches Wort, ein bekanntes Spiel oder eine Uhrzeit, ist
 es deshalb kein Link: `bin wieder da.online bis 8`, `look.at this`, `Absolut.top`,
-`um 20uhr.online`. Besteht die ganze Nachricht nur aus so einem Wort und einer Endung
-wie `.casino` oder `.shop`, ist sie trotzdem ein Link: `mega.casino`. Bei `.at` und
-`.to` muss der Satz danach weitergehen.
+`um 20uhr.online`. Bei 4 und 5 muss es ein echtes Wort aus der Liste oder eine gebeugte
+Form davon sein (`der server ist abgestürzt.online geht nix`). Erfundene Namen, die nur
+so klingen, zählen als Seite: `spinbig.casino`, `slotozen.casino`. Besteht die ganze
+Nachricht nur aus einem gewöhnlichen Wort und einer Endung wie `.casino` oder `.shop`,
+ist sie trotzdem ein Link: `mega.casino`. Bei `.at` und `.to` muss der Satz danach
+weitergehen.
 
 Bei 6 zählt ein Name,
 
@@ -416,14 +419,18 @@ Bei 6 zählt ein Name,
   „bei“, „on“ oder „at“ gilt das nur zusammen mit einer Aufforderung: `komm auf
   nezuna.live`, aber nicht `freu mich auf Hamburg.live`. Mit einem Fragezeichen
   dahinter ist es eine Frage und kein Link: `mauspad.link?`,
-- wenn er selbst nach Werbung klingt oder eine Endung wie `.bet`, `.poker` oder `.cam`
-  hat und am Anfang, am Ende oder nach einem dieser Wörter steht: `csgo-skins.bet`,
-- wenn die Nachricht wirbt: `cheap viewers viewzone.live`, `nezuna.fun is the best`.
+- wenn er selbst nach Werbung klingt oder auf `.bet`, `.porn`, `.sex` oder `.icu` endet
+  und am Anfang, am Ende oder nach einem dieser Wörter steht: `csgo-skins.bet`,
+- wenn das Angebot direkt davor oder dahinter steht: `cheap viewers on viewzone.live`,
+  `nezuna.fun is the best`, `nezuna.live für 5 euro`. Wörter wie „geld“, „viewer“ oder
+  „gratis“ an anderer Stelle im Satz genügen nicht.
 
 Mitten in einem Satz ohne Werbung ist es kein Link: `danke Kevin.top stream`,
-`zocke grad bg3.top game`, `Spider-Man.top game`. Plattformen wie Twitch, YouTube oder
-Netflix gelten im Satz als Wort (`auf Youtube.live auch`), allein als Link
-(`twitch.live`). Eine Erwähnung oder ein Gruß davor ändert nichts:
+`zocke grad bg3.top game, the best rpg ever`, `Spider-Man.top game`. Das gilt auch nach
+einem Komma oder Doppelpunkt (`der war gut, Marcel.top`) und für einen Namen direkt
+hinter einem `@` (`danke @Kevin.top`). Plattformen wie Twitch, YouTube oder Netflix
+gelten im Satz als Wort (`auf Youtube.live auch`), allein als Link (`twitch.live`).
+Stehen vor der Adresse nur Erwähnungen und Grüße, ändert das nichts:
 `@luna hellcase.bet` und `hey leute bestviewers.live` zählen wie die Adresse allein.
 
 Alle übrigen Endungen brauchen Regel 1 oder 2, zum Beispiel `.gg`, `.me`, `.so`
