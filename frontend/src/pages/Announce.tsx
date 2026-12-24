@@ -217,6 +217,7 @@ export default function Announce() {
         // Die Nachricht gibt es nicht mehr: Der Text bleibt als neuer Entwurf stehen.
         setEditingId(null);
         setExistingImage(null);
+        setRemoveImage(false);
         draft.current = null;
         void reload();
       }
