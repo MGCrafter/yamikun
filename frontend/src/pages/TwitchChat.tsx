@@ -83,10 +83,11 @@ function Toggle({ title, hint, value, onChange }: { title: string; hint: string;
 }
 
 // Die Liste bleibt beim Tippen Rohtext und wird erst zum Absenden zerlegt. Die Version sagt,
-// auf welchem gespeicherten Stand die Eingaben beruhen.
-const readSettings = (channel: Channel | null) => ({
+// auf welchem gespeicherten Stand die Eingaben beruhen. Alles steht in einem Feld, weil useServerForm
+// jedes Feld für sich auffrischt: Die Version wäre sonst neuer als die Eingaben daneben.
+const readSettings = (channel: Channel | null) => ({ input: {
   settings: channel?.settings ?? null, words: channel?.settings.blocked_words.join("\n") ?? "", version: channel?.version,
-});
+} });
 
 // Der Server speichert Texte ohne Leerraum am Rand.
 const same = (a: unknown, b: unknown) => {
@@ -98,7 +99,7 @@ export default function TwitchChat() {
   const [params] = useSearchParams();
   const [data, setData] = useState<Data | null>(null);
   const draft = useServerForm(data?.channel ?? null, readSettings);
-  const { settings, words, version } = draft.values;
+  const { settings, words, version } = draft.values.input;
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [notice, setNotice] = useState("");
@@ -133,7 +134,7 @@ export default function TwitchChat() {
   }, [retry]);
 
   function update<K extends keyof Settings>(key: K, value: Settings[K]) {
-    draft.set(current => current.settings ? { settings: { ...current.settings, [key]: value } } : {});
+    draft.set(({ input }) => input.settings ? { input: { ...input, settings: { ...input.settings, [key]: value } } } : {});
     setNotice("");
   }
 
@@ -175,7 +176,7 @@ export default function TwitchChat() {
   const outdated = !busy && draft.dirty && channel !== undefined && channel.version !== version;
   // Genau diese Eingaben sind schon gespeichert, zum Beispiel weil beim Speichern nur die Antwort verloren ging.
   if (outdated && same(formSettings(), channel.settings)) {
-    const stored = { ...draft.values, version: channel.version };
+    const stored = { input: { ...draft.values.input, version: channel.version } };
     draft.set(stored);
     draft.saved(stored);
     setError("");
@@ -294,7 +295,7 @@ export default function TwitchChat() {
                 <Section title="AutoMod">
                   <Toggle title="AutoMod aktivieren" hint="Eigene Chat-Filter zusätzlich zu Twitchs integriertem AutoMod. Broadcaster und Moderatoren sind ausgenommen." value={settings.automod_enabled} onChange={v => update("automod_enabled", v)} />
                   <div className="mt-4 space-y-3"><Toggle title="Links filtern" hint="Webadressen aus Zuschauernachrichten entfernen." value={settings.block_links} onChange={v => update("block_links", v)} /><Toggle title="Spam filtern" hint="6 Nachrichten oder 3 gleiche Nachrichten in 8 Sekunden." value={settings.block_spam} onChange={v => update("block_spam", v)} /><Toggle title="Großbuchstaben filtern" hint="Ab 12 Buchstaben und mindestens 80 % Großbuchstaben." value={settings.block_caps} onChange={v => update("block_caps", v)} /></div>
-                  <div className="mt-5 space-y-4"><Field label="Gesperrte Begriffe" htmlFor="twitch-words" hint="Ein Begriff pro Zeile, maximal 100 mit je 80 Zeichen. Treffer auch innerhalb längerer Wörter."><textarea id="twitch-words" rows={4} className="field" value={words} onChange={e => draft.set({ words: e.target.value })} /></Field><Field label="Timeout (Sekunden)" htmlFor="twitch-timeout" hint="0 = nur die Nachricht löschen. Maximal 1.209.600 Sekunden (14 Tage)."><input id="twitch-timeout" type="number" required min={0} max={1209600} className="field" value={settings.timeout_seconds} onChange={e => update("timeout_seconds", Number(e.target.value))} /></Field></div>
+                  <div className="mt-5 space-y-4"><Field label="Gesperrte Begriffe" htmlFor="twitch-words" hint="Ein Begriff pro Zeile, maximal 100 mit je 80 Zeichen. Treffer auch innerhalb längerer Wörter."><textarea id="twitch-words" rows={4} className="field" value={words} onChange={e => draft.set(({ input }) => ({ input: { ...input, words: e.target.value } }))} /></Field><Field label="Timeout (Sekunden)" htmlFor="twitch-timeout" hint="0 = nur die Nachricht löschen. Maximal 1.209.600 Sekunden (14 Tage)."><input id="twitch-timeout" type="number" required min={0} max={1209600} className="field" value={settings.timeout_seconds} onChange={e => update("timeout_seconds", Number(e.target.value))} /></Field></div>
                 </Section>
                 {outdated && <div className="twitch-feedback twitch-feedback-error" role="alert">
                   <p>Diese Einstellungen wurden inzwischen an anderer Stelle geändert, deine Eingaben lassen sich so nicht speichern. Kopiere, was du behalten möchtest, und lade dann den aktuellen Stand.</p>
