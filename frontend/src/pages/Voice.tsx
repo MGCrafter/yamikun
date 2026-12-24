@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, ApiError, errText } from "../lib/api";
 import { useApiData } from "../lib/useApiData";
-import { knownId, useServerForm } from "../lib/useServerForm";
+import { knownId, same, useServerForm } from "../lib/useServerForm";
 import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { useToast } from "../components/ui/Toast";
 import { InfoBanner, PageHeader, Panel } from "../components/common";
@@ -38,16 +38,25 @@ const read = (d: VoiceData | null) => {
     deleteLobby: "", // ID der Lobby, für die der Haken gesetzt wurde
   };
 };
+type Values = ReturnType<typeof read>;
+
+/** Der Haken gilt nur für die Lobby, die beim Setzen eingestellt war. */
+const deleteTicked = (v: Values, d: VoiceData | null) => v.deleteLobby !== "" && v.deleteLobby === d?.lobby_id;
+
+/** Was gerade zu sehen ist und beim Speichern zählt. */
+const shown = (v: Values, d: VoiceData | null) =>
+  v.enabled ? [v.lobbyId, v.category.id, v.lobbyId ? "" : v.lobbyName] : [deleteTicked(v, d)];
 
 export default function Voice() {
   const { gid } = useParams();
   const { push } = useToast();
   const { data, error, reload, fresh, patch } = useApiData<VoiceData>(`/api/g/${gid}/voice`);
   const form = useServerForm(data, read);
-  const { enabled, lobbyId, category: { id: categoryId }, lobbyName, deleteLobby } = form.values;
+  const { enabled, lobbyId, category: { id: categoryId }, lobbyName } = form.values;
   const [busy, setBusy] = useState(false);
 
-  useUnsavedWarning(form.dirty);
+  // Ausgeblendete Eingaben bleiben erhalten, aber gefragt wird nur nach dem, was man auch findet.
+  useUnsavedWarning(form.dirty && !same(shown(form.values, data), shown(read(data), data)));
 
   if (!data) return <LoadState error={error} onRetry={reload} />;
 
@@ -58,7 +67,7 @@ export default function Voice() {
       const values = form.merged(data);
       const { enabled, lobbyId, category: { id: categoryId } } = values;
       const wantsDelete = !enabled && values.deleteLobby !== "" && data.lobby_id !== null;
-      const deleteLobby = wantsDelete && values.deleteLobby === data.lobby_id;
+      const deleteLobby = wantsDelete && deleteTicked(values, data);
       const newName = values.lobbyName.trim() || DEFAULT_LOBBY;
       const r = await api.post(`/api/g/${gid}/voice`, {
         enabled,
@@ -204,7 +213,7 @@ export default function Voice() {
             <input
               type="checkbox"
               className="mt-1 accent-danger"
-              checked={deleteLobby !== "" && deleteLobby === data.lobby_id}
+              checked={deleteTicked(form.values, data)}
               onChange={(event) => form.set({ deleteLobby: (event.target.checked && data.lobby_id) || "" })}
               disabled={!data.lobby_id}
             />
