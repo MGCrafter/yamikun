@@ -134,8 +134,11 @@ aus. Frontend-Quellcode und Lockfile bleiben enthalten; Docker baut daraus die A
 | Inhalt | Lokal | CapRover |
 | --- | --- | --- |
 | SQLite inklusive WAL/SHM | `bot.db*` | `/data/bot.db*` |
-| Hochgeladene Bilder | `static/` | `/data/static/` |
+| Hochgeladene Bilder und Ticket-Anhänge | `static/` | `/data/static/` |
 | Laufzeitkonfiguration | `config.json` | `/data/config.json` |
+
+Für Ticket-Anhänge pro Server, der das Ticket-System nutzt, bis zu 500 MB einplanen
+([Einzelheiten](setup.md#ticket-anhänge)).
 
 Vor größeren Updates ein konsistentes SQLite-Backup erstellen:
 
