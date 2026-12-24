@@ -128,6 +128,31 @@ _DISCORD_ERRORS = (discord.HTTPException, aiohttp.ClientError, asyncio.TimeoutEr
 _OAUTH_TIMEOUT = aiohttp.ClientTimeout(total=15)
 
 
+_LINK = re.compile(r"https?://[^\s<>`\"]+")
+
+
+def _split_link(link: str, before: str) -> tuple[str, str]:
+    """Trennt Satzzeichen und schließende Formatierung vom Ende eines Links ab.
+
+    ``before`` ist der Text davor: In „**Siehe https://…**“ sind die Sternchen dort noch offen,
+    also gehören sie nicht zum Link.
+    """
+    url = link
+    for _round in range(10):  # begrenzt, damit präparierte Texte nicht endlos rechnen
+        trimmed = url.rstrip(".,:;!?'")
+        for opening, closing in ("()", "[]"):
+            if trimmed.endswith(closing) and trimmed.count(closing) > trimmed.count(opening):
+                trimmed = trimmed[:-1]
+        for mark in ("**", "*", "__", "~~", "||"):
+            if trimmed.endswith(mark) and before.count(mark) % 2:
+                trimmed = trimmed[:-len(mark)]
+                break
+        if trimmed == url:
+            break
+        url = trimmed
+    return url, link[len(url):]
+
+
 def _game_pack_type(game: str) -> str:
     return "game:" + game.strip().lower()
 
@@ -170,6 +195,7 @@ class WebPanelCog(commands.Cog):
         # für alle anderen, und nie liegen viele große Bilder gleichzeitig im Speicher.
         self._check_locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._check_slots = asyncio.Semaphore(2)
+        self._transcript_lock = asyncio.Lock()
         self._twitch_panel = None
 
     def _local_card_image_path(self, url: str | None) -> Path | None:
@@ -2037,7 +2063,7 @@ class WebPanelCog(commands.Cog):
                 "title": r["title"] or "",
                 "content": r["content"] or "",
                 "color": r["color"] or "#7C3AED",
-                "image": r["image_url"],
+                "image": _local_static_url(r["image_url"]),
                 "ping_roles": [x for x in (r["ping_roles"] or "").split(",") if x],
                 "created_at": r["created_at"],
                 "link": f"https://discord.com/channels/{gid}/{r['channel_id']}/{r['message_id']}",
@@ -2597,30 +2623,45 @@ class WebPanelCog(commands.Cog):
 
     async def h_transcript(self, request: web.Request) -> web.Response:
         token = request.match_info.get("token", "")
-        row = self.db.get_ticket_transcript(token)
-        if not row:
-            return web.Response(
-                text=self._transcript_error_html(), status=404, content_type="text/html"
-            )
-        guild = self.bot.get_guild(row["guild_id"])
-        page = self._render_transcript_html(row, guild.name if guild else "Server")
-        return web.Response(text=page, content_type="text/html")
+        # Lange Tickets ergeben Seiten mit vielen Megabyte. Eine nach der anderen und außerhalb
+        # des Event-Loops, sonst steht so lange der ganze Bot.
+        async with self._transcript_lock:
+            row = self.db.get_ticket_transcript(token)
+            if not row:
+                return web.Response(
+                    text=self._transcript_error_html(), status=404, content_type="text/html"
+                )
+            guild = self.bot.get_guild(row["guild_id"])
+            name = guild.name if guild else "Server"
+            page = await asyncio.to_thread(lambda: self._render_transcript_html(row, name).encode())
+        return web.Response(
+            body=page, content_type="text/html", charset="utf-8", zlib_executor_size=64 * 1024,
+        )
 
     @staticmethod
     def _md_inline(text: str) -> str:
         """HTML-sicheres Mini-Markdown: escapen, dann **fett**/*kursiv*/`code`/Links/Zeilen."""
-        s = html.escape(text)
+        links: list[str] = []
+
+        def keep_link(match: re.Match) -> str:
+            url, rest = _split_link(match.group(), text[:match.start()])
+            links.append(url)
+            return f"\0{len(links) - 1}\0{rest}"
+
+        # Links zuerst herausnehmen: Sternchen und Unterstriche darin sind keine Formatierung.
+        text = text.replace("\0", "")
+        s = html.escape(_LINK.sub(keep_link, text))
         s = re.sub(r"```([^`]+)```", r"<pre>\1</pre>", s, flags=re.S)
         s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
         s = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", s)
         s = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<i>\1</i>", s)
         s = re.sub(r"__([^_]+)__", r"<u>\1</u>", s)
-        s = re.sub(
-            r"(https?://[^\s<]+)",
-            r'<a href="\1" target="_blank" rel="noreferrer noopener">\1</a>',
-            s,
-        )
-        return s.replace("\n", "<br>")
+
+        def link(match: re.Match) -> str:
+            url = html.escape(links[int(match.group(1))])
+            return f'<a href="{url}" target="_blank" rel="noreferrer noopener">{url}</a>'
+
+        return re.sub("\0(\\d+)\0", link, s).replace("\n", "<br>")
 
     def _render_transcript_html(self, row: dict, guild_name: str) -> str:
         try:
@@ -2637,8 +2678,12 @@ class WebPanelCog(commands.Cog):
             body = self._md_inline(m.get("content", "")) if m.get("content") else ""
             atts = []
             for a in m.get("attachments", []):
-                url = html.escape(str(a.get("url", "")))
-                if a.get("is_image"):
+                url = html.escape(str(a.get("url") or ""))
+                if a.get("expired") or not url:
+                    # Wegen der Speichergrenze gelöscht, siehe cogs/tickets.py.
+                    nm = html.escape(str(a.get("name") or "Datei"))
+                    atts.append(f'<span class="att-file att-gone">📎 {nm} (nicht mehr gespeichert)</span>')
+                elif a.get("is_image"):
                     atts.append(f'<a href="{url}" target="_blank" rel="noreferrer noopener">'
                                 f'<img class="att-img" src="{url}" alt=""></a>')
                 else:
@@ -2847,6 +2892,7 @@ class WebPanelCog(commands.Cog):
         r = res["result"]
         r["rarity_label"] = _rarity_label(r["rarity"])
         r["color"] = _color(r["rarity"])
+        r["url"] = _local_static_url(r["url"])
         return web.json_response({"ok": True, "result": r})
 
     # --- SPA-Auslieferung -----------------------------------------------------

@@ -192,6 +192,8 @@ async def test_the_running_server_never_unpacks_requests(panel, monkeypatch, tmp
                                        ("/api/twitch/settings", "application/json")):
                 status, pause = await longest_pause(send(path, content_type))
                 assert 400 <= status < 500 and pause < 0.5, path
+            async with client.get(url + "/static/nope.png") as response:
+                assert (response.status, response.headers["Cache-Control"]) == (404, "no-store")
     finally:
         await cog.cog_unload()
 

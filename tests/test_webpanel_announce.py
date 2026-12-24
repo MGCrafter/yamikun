@@ -203,3 +203,12 @@ async def test_two_edits_at_the_same_time_leave_only_the_current_image(panel, ch
     release.set()
     assert [status for status, _body in await asyncio.gather(*edits)] == [200, 200]
     assert images(panel) == [panel.cog.db.get_announcement(111, message_id)["image_url"].rpartition("/")[2]]
+
+
+@pytest.mark.asyncio
+async def test_images_are_shown_after_the_panel_moved_to_another_domain(panel, channel):
+    panel.cog.base_url = "https://frueher.test"
+    assert (await announce(panel, image=OLD, content="Alt"))[0] == 200
+    panel.guild.emojis = []
+    image, = [m["image"] for m in (await (await panel.client.get("/api/g/111/announce")).json())["messages"]]
+    assert await (await panel.client.get(image)).read() == OLD

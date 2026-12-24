@@ -99,6 +99,7 @@ header h1{{margin:0 0 6px;font-size:1.5rem}}
 .atts{{margin-top:6px;display:flex;flex-wrap:wrap;gap:8px}}
 .att-img{{max-width:320px;max-height:260px;border-radius:10px;border:1px solid var(--bd)}}
 .att-file{{display:inline-block;background:var(--surf2);border:1px solid var(--bd);border-radius:8px;padding:8px 12px;color:#a78bfa;text-decoration:none}}
+.att-gone{{color:var(--mut);border-style:dashed}}
 .empty{{color:var(--mut);text-align:center;padding:40px}}
 footer{{margin-top:30px;text-align:center;color:var(--mut);font-size:.8rem}}
 </style></head><body><div class="wrap">
