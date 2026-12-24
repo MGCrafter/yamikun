@@ -307,6 +307,19 @@ async def test_trade_result_is_shown_when_the_answer_to_the_click_fails(db):
 
 
 @pytest.mark.asyncio
+async def test_declined_trade_is_shown_when_the_answer_to_the_click_fails(db):
+    cog, bot, _guild, buyer, seller = _setup(db, 1, 2)
+    view = await _open_sale(db, bot, cog, buyer, seller)
+    log: list[dict] = []
+    view.message = Message(log)
+
+    await click(view.decline, Interaction(seller, bot, error=http_error()))
+
+    assert "abgebrochen" in log[-1]["content"]
+    assert all(child.disabled for child in log[-1]["view"].children)
+
+
+@pytest.mark.asyncio
 async def test_trade_explains_a_shortened_dropdown(db):
     cog, bot, _guild, buyer, seller = _setup(db, 1, 2)
     _forty_cards(db, 2)
@@ -460,6 +473,24 @@ async def test_queued_discard_clicks_count_only_once(db, buttons, left):
 
     assert db.get_collection(0, 1) == {"c": left}
     assert len(log) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("button", "text", "left"), [("confirm", "entfernt", 7), ("cancel", "Abgebrochen", 10)])
+async def test_discard_answer_is_shown_when_the_answer_to_the_click_fails(db, button, text, left):
+    cog, bot, _guild, member = _setup(db, 1)
+    db.add_card(0, 1, "c", 10)
+    interaction = Interaction(member, bot)
+    await GameCardsCog.discard.callback(cog, interaction, "c", 3)
+    view = interaction.last["view"]
+    listen(view)
+    log: list[dict] = []
+    view.message = Message(log)
+
+    await click(getattr(view, button), Interaction(member, bot, error=http_error()))
+
+    assert text in log[-1]["content"]
+    assert db.get_collection(0, 1) == {"c": left}
 
 
 @pytest.mark.asyncio

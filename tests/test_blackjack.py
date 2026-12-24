@@ -406,6 +406,22 @@ async def test_duel_takes_no_stake_when_one_player_is_short(db, table):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("button", "text"), [("decline", "abgelehnt"), ("accept", "nicht mehr genug Coins")])
+async def test_cancelled_duel_is_shown_when_the_answer_to_the_click_fails(db, table, button, text):
+    bot, cog, anna, ben = table
+    challenge = DuelChallengeView(cog, anna, ben, 300)
+    listen(challenge)
+    log: list[dict] = []
+    challenge.message = Message(log)
+    db.spend_coins(0, 2, 900)
+
+    await click(getattr(challenge, button), Interaction(ben, bot, error=http_error()))
+
+    assert text in log[-1]["content"]
+    assert all(child.disabled for child in log[-1]["view"].children)
+
+
+@pytest.mark.asyncio
 async def test_failed_duel_start_refunds_both_players(db, table):
     bot, cog, anna, ben = table
     challenge = DuelChallengeView(cog, anna, ben, 300)

@@ -13,6 +13,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from cogs.pages import send_pages
+from cogs.results import answer_click
 
 logger = logging.getLogger("oaken-tower-bot")
 
@@ -87,7 +88,7 @@ class FriendAcceptButton(
             color=0x22C55E,
         )
         embed.set_footer(text="Yamikun bewahrt diese Verbindung serverübergreifend auf.")
-        await interaction.response.edit_message(embed=embed, view=self.view)
+        await answer_click(interaction, interaction.message, embed=embed, view=self.view)
 
 
 class FriendRequestView(discord.ui.View):

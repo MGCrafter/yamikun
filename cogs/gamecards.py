@@ -394,8 +394,9 @@ class TradeView(discord.ui.View):
             await interaction.response.defer()
             return
         self._finish()
-        await interaction.response.edit_message(
-            content=f"❌ Handel von {interaction.user.mention} abgebrochen.", embed=None, view=self
+        await answer_click(
+            interaction, self.message,
+            content=f"❌ Handel von {interaction.user.mention} abgebrochen.", embed=None, view=self,
         )
 
 
@@ -471,7 +472,7 @@ class ConfirmDiscardView(discord.ui.View):
     async def cancel(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
         if not await self._decide(interaction):
             return
-        await interaction.response.edit_message(content="↩️ Abgebrochen.", embed=None, view=self)
+        await answer_click(interaction, self.message, content="↩️ Abgebrochen.", embed=None, view=self)
 
 
 class RewardServerSelect(discord.ui.Select):

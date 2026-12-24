@@ -16,7 +16,7 @@ async def answer_click(
     """Bearbeitet die Nachricht eines Buttons.
 
     Scheitert die Antwort auf den Klick, wird die Nachricht direkt bearbeitet. Sonst bliebe
-    der alte Stand stehen, obwohl Coins oder Karten schon gebucht sind.
+    der alte Stand mit toten Buttons stehen, obwohl die Entscheidung schon gefallen ist.
     """
     try:
         await interaction.response.edit_message(**changes)

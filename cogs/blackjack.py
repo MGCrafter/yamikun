@@ -363,7 +363,8 @@ class DuelChallengeView(discord.ui.View):
         """Duell absagen, weil `member` den Einsatz nicht aufbringen kann."""
         for child in self.children:
             child.disabled = True  # type: ignore[attr-defined]
-        await interaction.response.edit_message(
+        await answer_click(
+            interaction, self.message,
             content=f"⚠️ {member.mention} hat nicht mehr genug Coins für den Einsatz — Duell abgesagt.",
             embed=None, view=self,
         )
@@ -431,8 +432,8 @@ class DuelChallengeView(discord.ui.View):
         for child in self.children:
             child.disabled = True  # type: ignore[attr-defined]
         who = "abgelehnt" if interaction.user.id == self.opponent.id else "zurückgezogen"
-        await interaction.response.edit_message(
-            content=f"❌ Duell {who}.", embed=None, view=self
+        await answer_click(
+            interaction, self.message, content=f"❌ Duell {who}.", embed=None, view=self
         )
 
 

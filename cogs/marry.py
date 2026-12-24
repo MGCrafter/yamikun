@@ -61,39 +61,45 @@ class ProposalView(discord.ui.View):
         self.stop()
         return True
 
+    async def _show_answer(
+        self, interaction: discord.Interaction, embed: discord.Embed, gif_category: str
+    ) -> None:
+        """Sperrt die Buttons und zeigt das Ergebnis, sobald das GIF geladen ist."""
+        edit = interaction.edit_original_response
+        try:
+            await interaction.response.edit_message(view=self)
+        except Exception:  # noqa: BLE001 - neben HTTPException auch Verbindungsfehler
+            if self.message is None:
+                raise
+            # Ohne angekommene Antwort hat der Klick keinen Zugang zur Nachricht.
+            logger.warning("Antwort auf den Heiratsantrag fehlgeschlagen, bearbeite die Nachricht.", exc_info=True)
+            edit = self.message.edit
+        gif = await self.cog._fetch_gif(gif_category)
+        if gif:
+            embed.set_image(url=f"attachment://{gif.filename}")
+        await edit(content=None, embed=embed, view=self, attachments=[gif] if gif else [])
+
     @discord.ui.button(label="Ja, ich will!", style=discord.ButtonStyle.success, emoji="💍")
     async def yes(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if not await self._decide(interaction):
             return
         self.cog.db.add_marriage(interaction.guild_id, self.proposer.id, self.target.id, time.time())
-        await interaction.response.edit_message(view=self)
-        gif = await self.cog._fetch_gif(MARRY_GIF_CATEGORY)
         embed = discord.Embed(
             title="💖 Eine Hochzeit! 🎉",
             description=f"{self.proposer.mention} 💞 {self.target.mention} sind jetzt **verheiratet**!\nHerzlichen Glückwunsch! 🥂",
             color=0xFF6FA5,
         )
-        if gif:
-            embed.set_image(url=f"attachment://{gif.filename}")
-        await interaction.edit_original_response(
-            content=None, embed=embed, view=self, attachments=[gif] if gif else []
-        )
+        await self._show_answer(interaction, embed, MARRY_GIF_CATEGORY)
 
     @discord.ui.button(label="Nein…", style=discord.ButtonStyle.secondary, emoji="💔")
     async def no(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if not await self._decide(interaction):
             return
-        await interaction.response.edit_message(view=self)
-        gif = await self.cog._fetch_gif(REJECT_GIF_CATEGORY)
         embed = discord.Embed(
             description=f"💔 {self.target.mention} hat den Antrag von {self.proposer.mention} (vorerst) abgelehnt.",
             color=0x95A5A6,
         )
-        if gif:
-            embed.set_image(url=f"attachment://{gif.filename}")
-        await interaction.edit_original_response(
-            content=None, embed=embed, view=self, attachments=[gif] if gif else []
-        )
+        await self._show_answer(interaction, embed, REJECT_GIF_CATEGORY)
 
     async def on_timeout(self) -> None:
         if self.done or self.message is None:
