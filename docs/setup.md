@@ -105,7 +105,7 @@ CARD_IMAGE_MAX_BYTES=6291456
 
 `GUILD_ID` ist optional. Wenn gesetzt, werden Slash-Commands sofort auf diesem Server synchronisiert. Ohne `GUILD_ID` synchronisiert Discord global, was bis zu etwa einer Stunde dauern kann.
 
-Hochgeladene Sammel- und Yami-Karten werden automatisch als kompakte WebP-Dateien gespeichert. Zu große Bilder werden verkleinert, lange Animationen auf höchstens 80 Frames begrenzt und Animationen über dem Dateilimit als schnelles Standbild abgelegt. Beim ersten Start nach dem Update migriert der Bot vorhandene lokale PNG-, JPEG-, GIF- und übergroße WebP-Karten unter `/data/static/` und aktualisiert deren URLs in der Datenbank. Die `CARD_IMAGE_*`-Variablen sind optional; ohne Einträge gelten die oben gezeigten Standardwerte.
+Hochgeladene Sammel- und Yami-Karten werden automatisch als kompakte WebP-Dateien gespeichert. Zu große Bilder werden verkleinert, lange Animationen auf höchstens 80 Frames begrenzt und Animationen über dem Dateilimit als schnelles Standbild abgelegt. Originale über 50 Megapixel, mit mehr als 1500 Einzelbildern oder mit insgesamt über 800 Megapixeln in allen Einzelbildern lehnt das Panel ab. Beim ersten Start nach dem Update migriert der Bot vorhandene lokale PNG-, JPEG-, GIF- und übergroße WebP-Karten unter `/data/static/` und aktualisiert deren URLs in der Datenbank. Die `CARD_IMAGE_*`-Variablen sind optional; ohne Einträge gelten die oben gezeigten Standardwerte.
 
 ## WebPanel/OAuth
 

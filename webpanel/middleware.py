@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 
 from aiohttp import web
@@ -14,6 +15,19 @@ RATE_LIMITS = {
     "api": (300, 60),
 }
 _rate_state: dict[tuple[str, str], tuple[float, int]] = {}
+_PRUNE_INTERVAL = 60
+_last_prune = 0.0
+
+
+def _trusted_proxies() -> int:
+    """Anzahl eigener Reverse-Proxys vor dem Panel (WEB_TRUSTED_PROXIES, Standard 1)."""
+    try:
+        return max(0, int(os.environ.get("WEB_TRUSTED_PROXIES", "") or 1))
+    except ValueError:
+        return 1
+
+
+TRUSTED_PROXIES = _trusted_proxies()
 
 
 def rate_bucket(path: str) -> str | None:
@@ -25,15 +39,18 @@ def rate_bucket(path: str) -> str | None:
 
 
 def client_ip(request: web.Request) -> str:
-    # Hinter dem CapRover-Reverse-Proxy ist die echte IP in X-Forwarded-For.
-    xff = request.headers.get("X-Forwarded-For", "")
-    if xff:
-        return xff.split(",")[0].strip()
+    # Jeder Proxy hängt die Adresse, von der die Anfrage kam, rechts an X-Forwarded-For an.
+    # Alles links davon kann der Aufrufer frei erfinden und so das Limit umgehen.
+    header = ",".join(request.headers.getall("X-Forwarded-For", []))
+    hops = [hop.strip() for hop in header.split(",") if hop.strip()]
+    if TRUSTED_PROXIES and hops:
+        return hops[-min(TRUSTED_PROXIES, len(hops))]
     return request.remote or "?"
 
 
 @web.middleware
 async def rate_limit_middleware(request: web.Request, handler):
+    global _last_prune
     bucket = rate_bucket(request.path)
     if bucket is None:
         return await handler(request)
@@ -46,9 +63,10 @@ async def rate_limit_middleware(request: web.Request, handler):
     count += 1
     _rate_state[key] = (start, count)
     # Gelegentlich abgelaufene Einträge wegräumen (begrenzt das Wachstum des Dicts).
-    if len(_rate_state) > 2000:
+    if now - _last_prune >= _PRUNE_INTERVAL:
+        _last_prune = now
         for k, (s, _c) in list(_rate_state.items()):
-            if now - s >= 300:
+            if now - s >= RATE_LIMITS[k[1]][1]:
                 _rate_state.pop(k, None)
     if count > max_req:
         retry = max(int(window - (now - start)), 1)
@@ -83,6 +101,8 @@ COMPRESSIBLE_EXACT = {"application/x-javascript", "image/svg+xml"}
 # FileResponse kennt seinen Content-Type erst beim prepare() – in der Middleware
 # ist er noch leer. Für statische Dateien daher zusätzlich per Endung entscheiden.
 COMPRESSIBLE_EXT = (".js", ".mjs", ".css", ".html", ".json", ".svg", ".map", ".xml", ".txt")
+# Mit diesen Headern kann eine Dateiantwort leer oder nur ein Ausschnitt sein.
+_BODY_CONDITIONS = ("Range", "If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since")
 
 
 @web.middleware
@@ -97,7 +117,9 @@ async def cache_compress_middleware(request: web.Request, handler):
             resp.headers["Cache-Control"] = "public, max-age=86400"
         elif path.startswith("/api/") or path == "/overlay.html":
             resp.headers["Cache-Control"] = "no-store"
-        elif resp.content_type == "text/html":
+        elif resp.content_type == "text/html" or isinstance(resp, web.FileResponse):
+            # index.html und andere Dateien ohne Hash im Namen. Ohne Angabe raten Browser
+            # selbst und laden nach einem Deploy Dateien, die es nicht mehr gibt.
             resp.headers["Cache-Control"] = "no-cache"
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("Referrer-Policy", "same-origin")
@@ -107,7 +129,7 @@ async def cache_compress_middleware(request: web.Request, handler):
         "default-src 'self'; "
         "script-src 'self'; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-        "img-src 'self' data: https:; "
+        "img-src 'self' data: blob: https:; "
         "font-src 'self' data: https://fonts.gstatic.com; "
         "connect-src 'self'; "
         "base-uri 'self'; "
@@ -118,6 +140,11 @@ async def cache_compress_middleware(request: web.Request, handler):
     compressible = ctype.startswith(COMPRESSIBLE_PREFIXES) or ctype in COMPRESSIBLE_EXACT
     if not compressible:
         compressible = path.endswith(COMPRESSIBLE_EXT)
-    if compressible:
+    # FileResponse entscheidet erst beim Senden, ob sie einen Body hat. Mit gzip schickt
+    # aiohttp auch bei HEAD und 304 ein paar Bytes und zerstört die nächste Antwort.
+    partial = isinstance(resp, web.FileResponse) and (
+        request.method == "HEAD" or any(name in request.headers for name in _BODY_CONDITIONS)
+    )
+    if compressible and not partial:
         resp.enable_compression()
     return resp

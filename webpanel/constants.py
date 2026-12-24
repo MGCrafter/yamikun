@@ -30,6 +30,7 @@ MSG_MAX = 2000
 EMBED_TITLE_MAX = 256
 EMBED_DESC_MAX = 4096
 NICK_MAX = 32
+NAME_MAX = 100  # Karten- und Spielnamen stehen in Discord-Auswahllisten
 COIN_AMOUNT_MAX = 1_000_000_000
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -43,7 +44,7 @@ FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 
 # Fehlercodes für Uploads -> Klartext (Frontend kann eigene Texte nutzen).
 UPLOAD_ERRORS = {
-    "size": "Datei zu groß — maximal 70 MB erlaubt.",
+    "size": "Datei zu groß — maximal 70 MB, 50 Megapixel und 1500 Einzelbilder.",
     "type": "Dateityp nicht unterstützt — erlaubt sind PNG, JPG, GIF und WebP.",
     "fields": "Bitte Spiel, Name und Seltenheit ausfüllen.",
     "noimg": "Bitte ein Bild auswählen.",

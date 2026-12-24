@@ -21,6 +21,9 @@ import shutil
 import sqlite3
 import time
 from pathlib import Path
+from types import SimpleNamespace
+
+import discord
 
 PROJECT = Path(__file__).resolve().parent
 SRC_DB = PROJECT / "bot.db"
@@ -28,14 +31,20 @@ DEV_DIR = Path("/tmp/devpanel")
 DEV_DB = DEV_DIR / "bot.db"
 PORT = 8099
 
-# --- DB-Kopie anlegen (inkl. WAL/SHM, damit alle Daten mitkommen) ---------
-DEV_DIR.mkdir(parents=True, exist_ok=True)
-(DEV_DIR / "static").mkdir(exist_ok=True)
-for suffix in ("", "-wal", "-shm"):
-    src = Path(str(SRC_DB) + suffix)
-    if src.exists():
-        shutil.copy2(src, str(DEV_DB) + suffix)
-print(f"[dev] bot.db -> {DEV_DB} kopiert (Original bleibt unangetastet)")
+
+def copy_database(source: Path, target: Path) -> None:
+    """Kopiert die DB inkl. WAL/SHM, damit alle Daten mitkommen.
+
+    Alte Zieldateien müssen vorher weg: Ein übrig gebliebenes -wal einer abgebrochenen
+    Vorschau würde SQLite sonst über die frische Kopie spielen.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    for suffix in ("", "-wal", "-shm"):
+        old, src = Path(str(target) + suffix), Path(str(source) + suffix)
+        old.unlink(missing_ok=True)
+        if src.exists():
+            shutil.copy2(src, old)
+
 
 # --- Env für den Cog setzen, BEVOR er importiert wird ---------------------
 os.environ.update({
@@ -103,15 +112,8 @@ class FakeRole:
     def __lt__(self, other):
         return self.position < other.position
 
-
-class FakeMember:
-    def __init__(self, top_role):
-        self.top_role = top_role
-        self.guild_permissions = type(
-            "FakePermissions",
-            (),
-            {"manage_channels": True, "move_members": True, "manage_guild": True, "manage_roles": True},
-        )()
+    def __ge__(self, other):
+        return self.position >= other.position
 
 
 class _FakeAsset:
@@ -120,21 +122,33 @@ class _FakeAsset:
 
 class FakeUser:
     def __init__(self, uid: int):
-        self.display_name = f"User-{str(uid)[-4:]}"
+        self.id = uid
+        self.name = self.display_name = f"User-{str(uid)[-4:]}"
         # Default-Discord-Avatar als Vorschau-Profilbild.
         self.display_avatar = _FakeAsset(
             f"https://cdn.discordapp.com/embed/avatars/{(uid >> 22) % 6}.png"
         )
 
 
+class FakeMember(FakeUser):
+    nick = None
+
+    def __init__(self, uid: int, top_role):
+        super().__init__(uid)
+        self.top_role = top_role
+        self.guild_permissions = discord.Permissions.all()
+
+
 class FakeGuild:
     unavailable = False
     owner_id = None
+    premium_subscriber_role = None
 
     def __init__(self, gid: int, name: str, drop_channel: int | None):
         self.id = gid
         self.name = name
         self.emojis = []
+        self.members = []
         self.text_channels = [
             FakeChannel(1, "allgemein"),
             FakeChannel(2, "bot-spam"),
@@ -156,16 +170,17 @@ class FakeGuild:
             FakeRole(222, "Gamer", 2, 0x2ECC71),
             FakeRole(333, "VIP", 3, 0xF1C40F),
         ]
-        self.me = FakeMember(FakeRole(900, "YamiBot", 900))
+        self.me = FakeMember(900, FakeRole(900, "YamiBot", 900))
 
     def get_channel(self, cid: int):
-        return next((c for c in [*self.text_channels, *self.categories] if c.id == cid), None)
+        channels = [*self.text_channels, *self.categories, *self.voice_channels]
+        return next((c for c in channels if c.id == cid), None)
+
+    get_channel_or_thread = get_channel
 
     def get_member(self, uid: int):
         # Dummy-Admin mit allen Rechten, wie im Dev-Panel vorgesehen.
-        member = FakeMember(FakeRole(901, "Dev Admin", 901))
-        member.id = uid
-        return member
+        return FakeMember(uid, FakeRole(901, "Dev Admin", 901))
 
     def get_role(self, rid: int):
         return next((r for r in self.roles if r.id == rid), None)
@@ -179,6 +194,11 @@ class FakeBot:
             for gid, ch in guild_channels.items()
         ]
         self._by_id = {g.id: g for g in self.guilds}
+        self.user = FakeUser(900)
+        # Alle User der DB gelten auf jedem Server als Mitglied, sonst wäre die Economy-Seite leer.
+        rows = self.db.conn.execute("SELECT user_id FROM levels").fetchall()
+        for guild in self.guilds:
+            guild.members = [SimpleNamespace(id=int(row[0])) for row in rows]
 
     def is_ready(self) -> bool:
         return True
@@ -194,7 +214,27 @@ class FakeBot:
         return None
 
 
+def skip_login(cog: WebPanelCog, bot: FakeBot, uid: int) -> None:
+    """OAuth überspringen: jede Anfrage = eingeloggter Dummy-Admin mit allen Servern."""
+    guilds = {g.id: g.name for g in bot.guilds}
+    session = {
+        "user_id": uid,
+        "username": "Dev Admin",
+        "avatar": f"https://cdn.discordapp.com/embed/avatars/{(uid >> 22) % 6}.png",
+        "guilds": guilds,
+        "member_guilds": dict(guilds),
+        "csrf": "dev-csrf-token",
+        "exp": time.time() + 10**9,
+    }
+    cog._session = lambda request: session  # type: ignore[assignment]
+    cog.owner_ids = {uid}  # Dummy-Admin darf auch Karten und Coins bearbeiten.
+
+
 async def main():
+    copy_database(SRC_DB, DEV_DB)
+    (DEV_DIR / "static").mkdir(exist_ok=True)
+    print(f"[dev] bot.db -> {DEV_DB} kopiert (Original bleibt unangetastet)")
+
     guild_channels = discover_guilds()
     if not guild_channels:
         print("[dev] Keine Guild-IDs in der DB gefunden — nichts anzuzeigen.")
@@ -204,7 +244,6 @@ async def main():
     bot = FakeBot(guild_channels)
     cog = WebPanelCog(bot)
 
-    # OAuth überspringen: jede Anfrage = eingeloggter Dummy-Admin mit allen Servern.
     # Für eine sinnvolle Vorschau: Dummy-Konto = größter Karten-Sammler der DB.
     demo_uid = 1
     try:
@@ -218,17 +257,7 @@ async def main():
     except sqlite3.Error:
         pass
 
-    dummy_session = {
-        "user_id": demo_uid,
-        "username": "Dev Admin",
-        "avatar": f"https://cdn.discordapp.com/embed/avatars/{(demo_uid >> 22) % 6}.png",
-        "guilds": {g.id: g.name for g in bot.guilds},
-        "member_guilds": {g.id: g.name for g in bot.guilds},
-        "csrf": "dev-csrf-token",
-        "exp": time.time() + 10**9,
-    }
-    cog._session = lambda request: dummy_session  # type: ignore[assignment]
-    cog.owner_ids = {demo_uid}  # Dummy-Admin darf auch Karten und Coins bearbeiten.
+    skip_login(cog, bot, demo_uid)
 
     await cog.cog_load()
     first = bot.guilds[0].id
