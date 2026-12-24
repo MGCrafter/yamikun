@@ -12,6 +12,7 @@
   line-height: 1.26;
   overflow: hidden;
   pointer-events: none;
+  container-type: size;
 }
 .ov-frame *, .ov-frame *::before { box-sizing: border-box; }
 .ov-frame[data-font="serif"] { font-family: Georgia, serif; }
@@ -58,7 +59,8 @@
   object-fit: cover;
   background: var(--ov-background);
 }
-.ov-alert-copy, .ov-activity-copy { min-width: 0; overflow-wrap: anywhere; }
+/* Right-to-left text keeps its own order, but the layout decides where it is aligned. */
+.ov-alert-copy, .ov-activity-copy { min-width: 0; overflow-wrap: anywhere; text-align: left; }
 .ov-alert-title { font-weight: 750; }
 .ov-event-label { color: var(--ov-accent); font-size: .64em; font-weight: 700; }
 .ov-alert .ov-event-label { margin-bottom: .28em; }
@@ -75,7 +77,7 @@
 }
 .ov-frame[data-position^="top"] .ov-chat { justify-content: flex-end; }
 .ov-frame:is([data-position="left"], [data-position="center"], [data-position="right"]) .ov-chat { justify-content: center; }
-.ov-chat-row { display: flex; flex: none; width: 100%; max-height: 100%; }
+.ov-chat-row { display: flex; flex: none; width: 100%; max-height: 100%; text-align: left; }
 .ov-frame:is([data-position="top"], [data-position="center"], [data-position="bottom"]) .ov-chat-row { justify-content: center; text-align: center; }
 .ov-frame[data-position$="right"] .ov-chat-row { justify-content: flex-end; text-align: right; }
 .ov-chat-message {
@@ -105,8 +107,24 @@
 }
 .ov-chat-badge[hidden] { display: none; }
 .ov-emote { display: inline-block; height: 1.28em; width: auto; max-width: 100%; vertical-align: -.23em; object-fit: contain; }
-.ov-activity { width: min(100%, 28em); max-height: 100%; overflow: hidden; }
+/* As in the chat, rows that do not fit completely wrap out of the visible area.
+   The font only shrinks if not even one row would fit. */
+.ov-activity {
+  display: flex;
+  flex-flow: column wrap;
+  align-content: flex-start;
+  width: min(100%, 28em);
+  max-height: 100%;
+  overflow: hidden;
+  overflow: clip;
+  font-size: min(1em, 100cqw / 10, 100cqh / 3.1);
+}
+.ov-activity-copy strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+@container (max-height: 5.65em) { .ov-activity-copy strong { -webkit-line-clamp: 2; } }
+@container (max-height: 4.4em) { .ov-activity-copy strong { -webkit-line-clamp: 1; } }
 .ov-activity-row {
+  flex: 1 0 auto;
+  width: 100%;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
