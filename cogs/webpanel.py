@@ -683,6 +683,7 @@ class WebPanelCog(commands.Cog):
                 self._store_access(sess, guild, member)
         return web.json_response({
             "authenticated": True,
+            "user_id": str(sess["user_id"]),
             "username": sess["username"],
             "avatar": sess.get("avatar"),
             "can_edit_cards": self._can_edit_cards(sess),
