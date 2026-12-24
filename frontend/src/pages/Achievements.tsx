@@ -46,24 +46,24 @@ function AchievementCard({ item, index }: { item: Achievement; index: number }) 
       transition={{ delay: Math.min(index * 0.035, 0.35) }}
       className={`relative overflow-hidden rounded-2xl border p-5 transition-colors ${
         item.unlocked
-          ? "border-amber-400/35 bg-gradient-to-br from-amber-400/[0.12] to-violet-500/[0.06]"
-          : "border-white/[0.07] bg-white/[0.025]"
+          ? "border-legendary/40 bg-gradient-to-br from-legendary/10 to-epic/5 bg-surface"
+          : "border-border bg-surface"
       }`}
     >
-      {item.unlocked && <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-amber-300 to-transparent" />}
+      {item.unlocked && <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-legendary to-transparent" />}
       <div className="flex items-start gap-4">
         <div className={`grid h-14 w-14 shrink-0 place-items-center rounded-2xl text-2xl ${
-          item.unlocked ? "bg-amber-300/15 shadow-[0_0_28px_rgba(251,191,36,.12)]" : "bg-white/[0.05] grayscale"
+          item.unlocked ? "bg-legendary/15" : "bg-surface-2 grayscale"
         }`}>
           {item.emoji}
         </div>
         <div className="min-w-0 flex-1">
           <div className="mb-1 flex flex-wrap items-center gap-2">
-            <h3 className={`font-display text-[16px] font-bold ${item.unlocked ? "text-amber-100" : "text-muted"}`}>
+            <h3 className={`font-display text-[16px] font-bold ${item.unlocked ? "text-txt" : "text-muted"}`}>
               {item.title || "Geheimes Achievement"}
             </h3>
             {item.secret && (
-              <span className="rounded-full border border-violet-400/20 bg-violet-400/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.16em] text-violet-300">
+              <span className="rounded-full border border-epic/40 bg-epic/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.16em] text-txt">
                 geheim
               </span>
             )}
@@ -71,7 +71,7 @@ function AchievementCard({ item, index }: { item: Achievement; index: number }) 
           <p className="text-[13px] leading-relaxed text-faint">{item.description}</p>
 
           {item.unlocked ? (
-            <div className="mt-3 flex items-center gap-2 text-[11px] font-semibold text-amber-300">
+            <div className="mt-3 flex items-center gap-2 text-[11px] font-semibold text-warning">
               <Icon name="check" size={13} /> Freigeschaltet
               {item.unlocked_at && (
                 <span className="font-normal text-faint">
@@ -85,9 +85,9 @@ function AchievementCard({ item, index }: { item: Achievement; index: number }) 
                 <span>{item.progress.current.toLocaleString("de-DE")} / {item.progress.target.toLocaleString("de-DE")}</span>
                 <span>{item.progress.percent}%</span>
               </div>
-              <div className="h-1.5 overflow-hidden rounded-full bg-black/30">
+              <div className="h-1.5 overflow-hidden rounded-full bg-surface-3">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-violet-500 to-amber-300 transition-all duration-700"
+                  className="h-full rounded-full bg-gradient-to-r from-epic to-legendary transition-all duration-700"
                   style={{ width: `${item.progress.percent}%` }}
                 />
               </div>
@@ -98,7 +98,7 @@ function AchievementCard({ item, index }: { item: Achievement; index: number }) 
                 <Icon name="shield" size={12} /> Verborgene Bedingung
               </div>
               {item.hint && (
-                <div className="rounded-xl border border-amber-300/15 bg-amber-300/[0.06] px-3 py-2 text-[12px] leading-relaxed text-amber-100/80">
+                <div className="rounded-xl border border-legendary/30 bg-legendary/10 px-3 py-2 text-[12px] leading-relaxed text-txt">
                   <span className="mr-1.5">💡</span><strong>Tipp:</strong> {item.hint}
                 </div>
               )}
@@ -106,7 +106,7 @@ function AchievementCard({ item, index }: { item: Achievement; index: number }) 
           )}
         </div>
       </div>
-      {lockedSecret && <div className="pointer-events-none absolute -bottom-16 -right-12 h-36 w-36 rounded-full bg-violet-500/[0.07] blur-2xl" />}
+      {lockedSecret && <div className="pointer-events-none absolute -bottom-16 -right-12 h-36 w-36 rounded-full bg-epic/10 blur-2xl" />}
     </motion.article>
   );
 }
@@ -141,12 +141,12 @@ export default function Achievements() {
         <div className="ml-auto"><ThemeToggle /></div>
       </header>
 
-      <section className="relative mb-7 overflow-hidden rounded-[28px] border border-amber-300/15 bg-gradient-to-br from-violet-950/70 via-[var(--panel)] to-amber-950/25 p-6 md:p-8">
-        <div className="absolute -right-20 -top-24 h-64 w-64 rounded-full bg-amber-300/10 blur-3xl" />
+      <section className="relative mb-7 overflow-hidden rounded-[28px] border border-legendary/30 bg-gradient-to-br from-epic/15 via-transparent to-legendary/10 bg-surface p-6 md:p-8">
+        <div className="absolute -right-20 -top-24 h-64 w-64 rounded-full bg-legendary/10 blur-3xl" />
         <div className="relative flex flex-wrap items-center gap-6">
-          <Avatar src={selected.avatar} name={selected.username} size={88} className="!rounded-[24px] ring-2 ring-amber-300/30" />
+          <Avatar src={selected.avatar} name={selected.username} size={88} className="!rounded-[24px] ring-2 ring-legendary/40" />
           <div className="min-w-[220px] flex-1">
-            <div className="mb-2 font-mono text-[10px] uppercase tracking-[0.24em] text-amber-300">Achievement Hall</div>
+            <div className="mb-2 font-mono text-[10px] uppercase tracking-[0.24em] text-warning">Achievement Hall</div>
             <h1 className="font-display text-3xl font-extrabold md:text-4xl">{selected.username}</h1>
             <p className="mt-2 max-w-xl text-sm text-muted">
               {selected.id === data.user.id
@@ -154,9 +154,9 @@ export default function Achievements() {
                 : "Hier siehst du nur die öffentlichen Spuren dieses Weges. Geheime Achievements bleiben vollständig privat – auch wenn sie bereits errungen wurden."}
             </p>
           </div>
-          <div className="grid h-28 w-28 shrink-0 place-items-center rounded-full p-[7px]" style={{ background: `conic-gradient(#fbbf24 ${percent}%, rgba(255,255,255,.07) 0)` }}>
-            <div className="grid h-full w-full place-items-center rounded-full bg-[var(--panel)] text-center">
-              <div><div className="font-display text-2xl font-black text-amber-300">{percent}%</div><div className="font-mono text-[9px] uppercase tracking-wider text-faint">{selected.unlocked_count}/{total}</div></div>
+          <div className="grid h-28 w-28 shrink-0 place-items-center rounded-full p-[7px]" style={{ background: `conic-gradient(var(--r-legendary) ${percent}%, var(--surface-3) 0)` }}>
+            <div className="grid h-full w-full place-items-center rounded-full bg-surface text-center">
+              <div><div className="font-display text-2xl font-black text-warning">{percent}%</div><div className="font-mono text-[9px] uppercase tracking-wider text-faint">{selected.unlocked_count}/{total}</div></div>
             </div>
           </div>
         </div>
@@ -172,8 +172,9 @@ export default function Achievements() {
             <button
               key={person.id}
               onClick={() => setSelectedId(person.id)}
+              aria-pressed={person.id === selected.id}
               className={`flex min-w-[190px] items-center gap-3 rounded-2xl border p-3 text-left transition-all ${
-                person.id === selected.id ? "border-amber-300/35 bg-amber-300/10" : "border-white/[0.07] bg-white/[0.025] hover:border-white/15"
+                person.id === selected.id ? "border-legendary bg-legendary/10" : "border-border bg-surface hover:border-border-strong"
               }`}
             >
               <Avatar src={person.avatar} name={person.username} size={38} />
@@ -194,10 +195,10 @@ export default function Achievements() {
           <section key={category}>
             <div className="mb-3 flex items-center gap-3">
               <h2 className="font-display text-[17px] font-bold">{category}</h2>
-              <span className="rounded-full bg-white/[0.05] px-2 py-0.5 font-mono text-[10px] text-faint">
+              <span className="rounded-full bg-surface-3 px-2 py-0.5 font-mono text-[10px] text-muted">
                 {items.filter((item) => item.unlocked).length}/{items.length}
               </span>
-              <span className="h-px flex-1 bg-white/[0.06]" />
+              <span className="h-px flex-1 bg-border" />
             </div>
             <div className="grid gap-3 md:grid-cols-2">
               {items.map((item, index) => <AchievementCard key={item.id} item={item} index={index} />)}

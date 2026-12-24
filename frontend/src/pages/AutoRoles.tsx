@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { useApiData } from "../lib/useApiData";
 import { api, errText } from "../lib/api";
-import { useServerForm } from "../lib/useServerForm";
+import { sortedIds, toggled, useServerForm } from "../lib/useServerForm";
+import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { useToast } from "../components/ui/Toast";
 import { PageHeader, Panel, InfoBanner } from "../components/common";
 import { LoadState } from "../components/LoadState";
@@ -22,30 +23,32 @@ type AutoRolesData = {
 };
 
 // Unbekannte Rollen-IDs bleiben stehen; gelöschte sortiert der Server beim Speichern aus.
-const read = (d: AutoRolesData | null) => ({ enabled: d?.enabled ?? false, selected: d?.role_ids ?? [] });
+const read = (d: AutoRolesData | null) => ({ enabled: d?.enabled ?? false, selected: sortedIds(d?.role_ids) });
 
 export default function AutoRoles() {
   const { gid } = useParams();
   const { push } = useToast();
-  const { data, error, reload, patch } = useApiData<AutoRolesData>(`/api/g/${gid}/autoroles`);
+  const { data, error, reload, fresh, patch } = useApiData<AutoRolesData>(`/api/g/${gid}/autoroles`);
 
   const form = useServerForm(data, read);
   const { enabled, selected } = form.values;
   const [busy, setBusy] = useState(false);
 
+  useUnsavedWarning(form.dirty);
+
   if (!data) return <LoadState error={error} onRetry={reload} />;
 
   function toggle(roleId: string) {
-    form.set(({ selected: prev }) => ({
-      selected: prev.includes(roleId) ? prev.filter((id) => id !== roleId) : [...prev, roleId],
-    }));
+    form.set(({ selected: prev }) => ({ selected: toggled(prev, roleId) }));
   }
 
   async function save() {
     setBusy(true);
     try {
+      const values = form.merged(await fresh());
+      const { enabled, selected } = values;
       await api.post(`/api/g/${gid}/autoroles`, { enabled, role_ids: selected });
-      form.saved(form.values);
+      form.saved(values);
       patch({ enabled, role_ids: selected });
       push("ok", "Auto-Rollen gespeichert.");
     } catch (err) {
@@ -76,7 +79,7 @@ export default function AutoRoles() {
             </span>
           </span>
           <label className="switch">
-            <input type="checkbox" checked={enabled} onChange={() => form.set({ enabled: !enabled })} />
+            <input type="checkbox" aria-label="Aktiviert" checked={enabled} onChange={() => form.set({ enabled: !enabled })} />
             <span className="track" />
             <span className="thumb" />
           </label>
@@ -98,7 +101,7 @@ export default function AutoRoles() {
                   key={role.id}
                   className={`flex cursor-pointer items-center gap-3 rounded-md border px-3 py-2.5 transition-colors ${
                     disabled
-                      ? "cursor-not-allowed border-border opacity-50"
+                      ? "cursor-not-allowed border-border text-muted"
                       : checked
                         ? "border-accent/40 bg-accent-soft"
                         : "border-border hover:border-border-strong hover:bg-surface-2"
@@ -106,7 +109,7 @@ export default function AutoRoles() {
                 >
                   <input
                     type="checkbox"
-                    className="accent-accent"
+                    className="flex-none accent-accent"
                     checked={checked}
                     disabled={disabled}
                     onChange={() => !disabled && toggle(role.id)}
@@ -120,9 +123,9 @@ export default function AutoRoles() {
                   ) : (
                     <span className="inline-block h-3 w-3 flex-none rounded-full bg-muted/40" />
                   )}
-                  <span className="flex-1 text-[14px] font-medium">{role.name}</span>
+                  <span className="min-w-0 flex-1 text-[14px] font-medium [overflow-wrap:anywhere]">{role.name}</span>
                   {!role.assignable && (
-                    <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-semibold text-warning">
+                    <span className="flex-none rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-semibold text-warning">
                       über Bot-Rolle
                     </span>
                   )}

@@ -1,13 +1,33 @@
 import { motion } from "motion/react";
 import { Link, Navigate } from "react-router-dom";
 import { Icon } from "../components/Icon";
+import { EmptyState } from "../components/common";
 import { useAuth } from "../lib/auth";
 
 // Server-Auswahl für das persönliche Dashboard (alle Server, in denen man Mitglied ist).
 export default function UserGuildPicker() {
-  const { me } = useAuth();
+  const { me, reload } = useAuth();
   const guilds = me?.member_guilds ?? [];
-  if (guilds.length === 0) return <Navigate to="/?error=no_access" replace />;
+  if (guilds.length === 0) {
+    return (
+      <div className="px-6 py-16">
+        <EmptyState>
+          <p>Du bist mit {me?.username} angemeldet, aber auf keinem Server, auf dem dieser Bot ist.</p>
+          <div className="mt-5 flex flex-wrap justify-center gap-3">
+            <button type="button" className="btn" onClick={reload}>
+              Erneut prüfen
+            </button>
+            <a href="/logout" className="btn-ghost">
+              <Icon name="logout" size={16} /> Abmelden
+            </a>
+            <Link to="/" className="btn-ghost">
+              Zur Startseite
+            </Link>
+          </div>
+        </EmptyState>
+      </div>
+    );
+  }
   if (guilds.length === 1) return <Navigate to={`/u/${guilds[0].id}`} replace />;
 
   return (

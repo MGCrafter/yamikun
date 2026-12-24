@@ -8,16 +8,17 @@ import random
 import re
 import sqlite3
 import time
-import unicodedata
 from collections import OrderedDict, deque
+from functools import lru_cache
 
 from cogs.blackjack import hand_value, RANKS, SUITS
 from cogs.economy import DAILY_CAP, DAILY_COOLDOWN, DAILY_PER_STREAK, DAILY_RESET, WEEK_BONUS
 from cogs.roulette import BETS, _is_win, _color_name
 from cogs.slots import PAYOUTS, DISPLAY, BASE_COPY
 from cogs.social import friend_level
-from twitch_chat.store import Store
-from twitch_chat.custom import BUILTIN_NAMES, permitted, render_response
+from twitch_chat.store import Store, storage_error
+from twitch_chat.custom import BUILTIN_NAMES, MODERATOR_BADGES, permitted, render_response
+from twitch_chat.text import has_link, normalize_text, visible_text
 
 logger = logging.getLogger("oaken-tower-bot")
 
@@ -25,12 +26,8 @@ SOCIAL = {"hug": "umarmt", "pat": "tätschelt", "kiss": "küsst", "slap": "gibt 
 ALIASES = {"balance": "coins", "cf": "coinflip", "bj": "blackjack", "top": "leaderboard", "commands": "help",
            "titel": "title", "spiel": "game", "category": "game", "kategorie": "game"}
 STREAM_COMMANDS = {"title", "game"}
+HAND_ACTIONS = {"hit", "stand", "double", "split"}
 GAMES = {"coinflip", "slots", "roulette", "blackjack", "blackjackduel"}
-# Without a protocol, only common endings count: "gut.aber" is a missing space, not a link.
-# Endings that are also ordinary words (gg, me, so, live, …) need a path such as discord.gg/abc.
-BARE_TLDS = ("com|net|org|info|biz|de|at|ch|li|lu|eu|uk|nl|fr|pl|cz|dk|ru|ua|tv|io|co|cc|to|ly|app|dev|xyz|"
-             "shop|store|online|site|website|club|click|casino|pw|tk|ws|cn|jp|br")
-LINK_RE = re.compile(rf"https?://|www\.|\b[^\W_](?:[\w-]*[^\W_])?\.(?:(?:{BARE_TLDS})(?![\w-])|[a-z]{{2,24}}/[^\s/])", re.I)
 LOGIN_RE = re.compile(r"[a-zA-Z0-9_]{1,25}\Z")
 
 COMMANDS = [
@@ -59,8 +56,17 @@ class CommandError(ValueError):
     pass
 
 
-def normalize_text(text: str) -> str:
-    return "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf").casefold()
+# Die Liste ist für jede Nachricht dieselbe.
+blocked_term = lru_cache(maxsize=4096)(normalize_text)
+
+
+def written_text(message: dict) -> str:
+    """Ohne Emotes, Cheermotes und Erwähnungen: Deren Großbuchstaben sucht sich niemand aus."""
+    fragments = message.get("fragments")
+    if (not isinstance(fragments, list) or not fragments
+            or any(not isinstance(part, dict) or not isinstance(part.get("text"), str) for part in fragments)):
+        return message["text"]
+    return "".join(part["text"] for part in fragments if part.get("type") not in {"emote", "cheermote", "mention"})
 
 
 class Engine:
@@ -73,6 +79,10 @@ class Engine:
         return self.db.execute("SELECT discord_id FROM twitch_chat_links WHERE twitch_id=?", (uid,)).fetchone()
 
     def touch(self, cid: str, uid: str, login: str):
+        # Twitch vergibt frei gewordene Namen neu. Wer gerade schreibt, heißt jetzt so; der frühere
+        # Besitzer bleibt erkennbar, steht einem @name aber nicht mehr im Weg.
+        self.db.execute("UPDATE twitch_chat_wallets SET login=login||' (früher)' WHERE channel_id=? AND login=? AND user_id<>?",
+                        (cid, login, uid))
         self.db.execute("""INSERT INTO twitch_chat_wallets(channel_id,user_id,login) VALUES(?,?,?)
             ON CONFLICT(channel_id,user_id) DO UPDATE SET login=excluded.login""", (cid, uid, login))
 
@@ -108,30 +118,40 @@ class Engine:
             raise CommandError("Bitte eine andere Person auswählen.")
         return target, name
 
-    def moderation(self, cfg: dict, event: dict, now: float) -> str | None:
+    def playing(self, cid: str, uid: str) -> bool:
+        return bool(self.db.execute("SELECT 1 FROM twitch_chat_games WHERE channel_id=? AND user_id=?", (cid, uid)).fetchone())
+
+    def moderation(self, cfg: dict, event: dict, received: float) -> str | None:
         if not cfg["automod_enabled"]:
             return None
         uid, cid = event["chatter_user_id"], event["broadcaster_user_id"]
         badges = {badge.get("set_id") for badge in event.get("badges", [])}
-        if uid in {cid, self.bot_id} or badges & {"broadcaster", "moderator"}:
+        if uid in {cid, self.bot_id} or badges & {"broadcaster", *MODERATOR_BADGES}:
             return None
-        text = normalize_text(event["message"]["text"])
+        raw = event["message"]["text"]
+        text = normalize_text(raw)
+        # Manche unsichtbaren Zeichen sehen wie ein Leerzeichen aus: Beide Lesarten prüfen.
+        texts = {text, normalize_text(raw, " ")}
         key = (cid, uid)
         history = self.history.setdefault(key, deque(maxlen=8))
         self.history.move_to_end(key)
-        while history and now - history[0][0] > 8:
+        while history and received - history[0][0] > 8:
             history.popleft()
-        history.append((now, text))
+        # Nach einem Schreibfehler kommt dieselbe Nachricht noch einmal; sie zählt nur einmal.
+        if all(message_id != event["message_id"] for _, _, message_id in history):
+            # Wer in einer offenen Runde mehrere Karten zieht, wiederholt sich, weil das Spiel es verlangt.
+            move = text.removeprefix(normalize_text(cfg["prefix"])) in HAND_ACTIONS and self.playing(cid, uid)
+            history.append((received, None if move else text, event["message_id"]))
         if len(self.history) > 10000:
             self.history.popitem(last=False)
-        if cfg["block_links"] and LINK_RE.search(text):
+        if cfg["block_links"] and any(map(has_link, texts)):
             return "Linkfilter"
-        if any(normalize_text(word) in text for word in cfg["blocked_words"]):
+        if any(term in text for term in map(blocked_term, cfg["blocked_words"]) if term for text in texts):
             return "Gesperrter Begriff"
-        letters = [c for c in event["message"]["text"] if c.isalpha()]
+        letters = [c for c in visible_text(written_text(event["message"])) if c.isalpha()]
         if cfg["block_caps"] and len(letters) >= 12 and sum(c.isupper() for c in letters) / len(letters) >= .8:
             return "Zu viele Großbuchstaben"
-        if cfg["block_spam"] and (len(history) >= 6 or sum(t == text for _, t in history) >= 3):
+        if cfg["block_spam"] and (len(history) >= 6 or sum(entry[1] == text for entry in history) >= 3):
             return "Spam / Wiederholungen"
         return None
 
@@ -150,7 +170,8 @@ class Engine:
             if channel and channel["enabled"] and uid != self.bot_id and now - row["created"] < 120:
                 cfg = channel["settings"]
                 self.touch(cid, uid, event["chatter_user_login"])
-                reason = self.moderation(cfg, event, now)
+                # Eingangszeit statt Uhrzeit: Nach einer Störung werden viele Nachrichten auf einmal geprüft.
+                reason = self.moderation(cfg, event, row["created"])
                 if reason:
                     action = "timeout" if cfg["timeout_seconds"] else "delete"
                     log = self.db.execute("INSERT INTO twitch_chat_modlog(channel_id,login,reason,action,created) VALUES(?,?,?,?,?)",
@@ -168,10 +189,9 @@ class Engine:
                                            and parts[0].lower() in [c["name"], *c["aliases"]]
                                            and permitted(c, event)), None)
                             # Resolve open hands even if the channel disabled the gambling module.
-                            actions = {"hit", "stand", "double", "split"}
                             last = self.db.execute("SELECT command_at FROM twitch_chat_wallets WHERE channel_id=? AND user_id=?", (cid, uid)).fetchone()[0]
                             ready = (self.custom_ready(cid, uid, custom, now) if custom else
-                                     command in BUILTIN_NAMES and now - last >= (1 if command in actions else cfg["command_cooldown"]))
+                                     command in BUILTIN_NAMES and now - last >= (1 if command in HAND_ACTIONS else cfg["command_cooldown"]))
                             if ready and not self.store.reply_capacity(cid, now):
                                 outcome = "overloaded"
                             elif ready:
@@ -199,8 +219,9 @@ class Engine:
                                 except CommandError as exc:
                                     self.db.execute("ROLLBACK TO command")
                                     reply = str(exc)
-                                finally:
-                                    self.db.execute("RELEASE command")
+                                # Kein finally: Ein Speicherfehler kann den Savepoint schon verworfen haben,
+                                # und der Folgefehler würde ihn verdecken. Zurückgerollt wird außen.
+                                self.db.execute("RELEASE command")
                                 if reply or stream_update:
                                     if custom:
                                         result = {"reply": reply, "custom_command_id": custom["id"]}
@@ -209,8 +230,9 @@ class Engine:
                                         result = {"reply": f"@{event['chatter_user_login']} {reply}"[:500]}
                                         if stream_update:
                                             result["stream_update"] = stream_update
-            self.db.execute("UPDATE twitch_chat_events SET processed=1,result=?,payload=?,delivered=?,outcome=? WHERE id=?",
-                            (json.dumps(result), json.dumps(event) if result else "{}", int(not result), "" if result else outcome, row["id"]))
+            self.db.execute("UPDATE twitch_chat_events SET processed=1,result=?,payload=?,delivered=?,outcome=?,person=? WHERE id=?",
+                            (json.dumps(result), json.dumps(event) if result else "{}", int(not result), "" if result else outcome,
+                             uid if "moderate" in result else "", row["id"]))
             return result
 
     def stream_command(self, command: str, value: str, event: dict) -> dict:
@@ -221,7 +243,7 @@ class Engine:
                 raise CommandError("Bitte Titel oder Kategorie in einer Zeile angeben.")
             if command == "title" and len(value) > 140:
                 raise CommandError("Der Streamtitel darf höchstens 140 Zeichen haben.")
-            if not "".join(c for c in value if unicodedata.category(c) != "Cf").strip():
+            if not visible_text(value).strip():
                 raise CommandError("Bitte einen sichtbaren Titel oder Kategorienamen angeben.")
         return {"command": command, "value": value}
 
@@ -272,6 +294,7 @@ class Engine:
             login = self.db.execute("SELECT login FROM twitch_chat_wallets WHERE channel_id=? AND user_id=?", (cid, uid)).fetchone()[0]
             if not code or code["twitch_login"] != login.lower():
                 raise CommandError("Code ungültig, abgelaufen oder für einen anderen Twitch-Login. Starte /twitch-link in Discord erneut.")
+            self.expire_rounds(uid, now)
             if self.db.execute("SELECT 1 FROM twitch_chat_games WHERE user_id=?", (uid,)).fetchone() or self.db.execute("SELECT 1 FROM twitch_chat_duels WHERE challenger=? OR target=?", (uid, uid)).fetchone():
                 raise CommandError("Beende zuerst deine offenen Blackjack-Runden und Duellanfragen, bevor du Konten verbindest.")
             try:
@@ -294,7 +317,7 @@ class Engine:
         if cmd == "daily":
             return self.claim_daily(cid, uid, cfg, now)
         if cmd == "leaderboard":
-            rows = self.store.dashboard(cid)["leaderboard"][:5]
+            rows = self.store.leaderboard(cid, 5)
             return " | ".join(f"{i+1}. {r['login']}: {r['coins']}" for i, r in enumerate(rows)) or "Noch keine Coins."
         if cmd == "pay":
             if len(args) != 2:
@@ -409,11 +432,12 @@ class Engine:
         self.rng.shuffle(cards)
         return cards
 
-    def busy(self, cid, uid):
-        return self.db.execute("SELECT 1 FROM twitch_chat_games WHERE channel_id=? AND user_id=?", (cid, uid)).fetchone() or self.db.execute("SELECT 1 FROM twitch_chat_duels WHERE channel_id=? AND (challenger=? OR target=?)", (cid, uid, uid)).fetchone()
+    def busy(self, cid, uid, now):
+        self.expire_rounds(uid, now)
+        return self.playing(cid, uid) or self.db.execute("SELECT 1 FROM twitch_chat_duels WHERE channel_id=? AND (challenger=? OR target=?)", (cid, uid, uid)).fetchone()
 
     def blackjack_start(self, cid, uid, bet, now, p):
-        if self.busy(cid, uid):
+        if self.busy(cid, uid, now):
             raise CommandError("Du hast bereits eine Runde oder Duellanfrage offen.")
         self.money(cid, uid, -bet)
         deck = self.deck()
@@ -527,7 +551,7 @@ class Engine:
         target, name = self.target(cid, uid, args[0])
         if bool(self.linked(uid)) != bool(self.linked(target)):
             raise CommandError("Für Duelle müssen beide denselben Coin-Typ nutzen.")
-        if self.busy(cid, uid) or self.busy(cid, target):
+        if self.busy(cid, uid, now) or self.busy(cid, target, now):
             raise CommandError("Eine Person hat bereits eine offene Runde / Duellanfrage.")
         bet = self.bet(args[1], cfg)
         self.money(cid, uid, -bet)
@@ -590,16 +614,24 @@ class Engine:
                 if row["expires"] <= now or row["channel_id"] == channel_id:
                     self.expire_one(self.expire_hand, row)
 
+    def expire_rounds(self, uid, now):
+        """Der Abgleich läuft nur einmal pro Minute; so lange soll eine abgelaufene Runde niemanden aufhalten."""
+        for row in self.db.execute("SELECT * FROM twitch_chat_duels WHERE (challenger=? OR target=?) AND expires<=?", (uid, uid, now)).fetchall():
+            self.expire_one(self.expire_duel, row)
+        for row in self.db.execute("SELECT * FROM twitch_chat_games WHERE user_id=? AND expires<=?", (uid, now)).fetchall():
+            self.expire_one(self.expire_hand, row)
+
     def expire_one(self, action, row):
         """Eine defekte Runde darf die übrigen und den Abgleich danach nicht aufhalten."""
         self.db.execute("SAVEPOINT expire")
         try:
             action(row)
-        except Exception:
+        except Exception as exc:
+            if storage_error(exc):
+                raise
             self.db.execute("ROLLBACK TO expire")
             logger.exception("Twitch-Chat: Runde konnte nicht beendet werden (channel=%s, user=%s).", row["channel_id"], row[1])
-        finally:
-            self.db.execute("RELEASE expire")
+        self.db.execute("RELEASE expire")
 
     def expire_duel(self, row):
         if row["state"]:

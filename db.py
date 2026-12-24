@@ -11,6 +11,8 @@ import json
 import os
 import sqlite3
 import time
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from typing import Optional
 
 # Speicherort der Datenbank. Über DATA_DIR umlenkbar (z.B. /data in Containern),
@@ -25,16 +27,57 @@ DB_FILE: str = os.path.join(os.environ.get("DATA_DIR", "."), "bot.db")
 # sowie Profil- und Statistik-Tabellen. Freundschaften und Friendship-XP sind global.
 GLOBAL_GID: int = 0
 
+# Discord erlaubt in Vorschlägen und Auswahllisten höchstens 100 Zeichen je Wert. Neue
+# Karten-IDs bleiben darunter, damit noch eine Nummer dahinter passt.
+CARD_ID_LIMIT: int = 100
+CARD_ID_BASE_LIMIT: int = 80
+# Alle Spalten, in denen Karten-IDs stehen.
+CARD_ID_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("custom_cards", "card_id"),
+    ("card_inventory", "card_id"),
+    ("fav_game_cards", "card_id"),
+    ("profiles", "fav_card"),
+    ("server_cards", "card_id"),
+    ("server_inventory", "card_id"),
+)
+
+
+class _Connection(sqlite3.Connection):
+    """Verbindung, deren commit() sich anhalten lässt (siehe ``Database.transaction``)."""
+
+    held = False
+
+    def commit(self) -> None:
+        if not self.held:
+            super().commit()
+
 
 class Database:
     """Dünner Wrapper um eine SQLite-Verbindung mit den nötigen Tabellen."""
 
     def __init__(self, path: str = DB_FILE) -> None:
-        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.conn = sqlite3.connect(path, check_same_thread=False, factory=_Connection)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
         self._create_tables()
         self._migrate()
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Alle Schreibvorgänge im Block gelten zusammen oder gar nicht.
+
+        Im Block darf kein ``await`` stehen, sonst hängen fremde Schreibvorgänge mit drin.
+        """
+        self.conn.held = True
+        try:
+            yield
+            self.conn.held = False
+            self.conn.commit()
+        except BaseException:
+            self.conn.rollback()
+            raise
+        finally:
+            self.conn.held = False
 
     def _create_tables(self) -> None:
         self.conn.executescript(
@@ -373,6 +416,12 @@ class Database:
             CREATE INDEX IF NOT EXISTS idx_web_sessions_exp
                 ON web_sessions (exp);
 
+            -- Einzelne Merkposten des Bots, z. B. wo GUILD_ID Commands angelegt hat.
+            CREATE TABLE IF NOT EXISTS bot_state (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
             -- Globale Steam-artige Achievements. Definitionen leben im Cog;
             -- SQLite speichert nur Freischaltungen und den Backfill-Status.
             CREATE TABLE IF NOT EXISTS achievements (
@@ -701,6 +750,37 @@ class Database:
             (g, g),
         )
         self.conn.execute("DELETE FROM fav_game_cards WHERE guild_id != ?", (g,))
+
+        self._shorten_card_ids()
+        self._trim_game_names()
+
+    def _shorten_card_ids(self) -> None:
+        """Ersetzt Karten-IDs, die Discord in Auswahllisten ablehnt, überall durch kurze."""
+        used = self._used_card_ids()
+        for old in sorted(card_id for card_id in used if len(card_id) > CARD_ID_LIMIT):
+            new = self._free_card_id(old, used)
+            used.add(new)
+            for table, column in CARD_ID_COLUMNS:
+                self.conn.execute(f"UPDATE {table} SET {column} = ? WHERE {column} = ?", (new, old))
+
+    def _trim_game_names(self) -> None:
+        """Entfernt Leerzeichen um Spielnamen. Mit ihnen passt kein Name zur Discord-Aktivität.
+
+        Gibt es den richtigen Namen schon, bleibt dessen Eintrag.
+        """
+        # SQLs TRIM kennt nur das normale Leerzeichen. Commands und Panel entfernen wie strip()
+        # auch geschützte und Tabs. Bliebe so ein Name stehen, könnte ihn niemand löschen.
+        self.conn.create_function("STRIP", 1, lambda text: text and text.strip())
+        for table, *columns in (
+            ("reward_games", "game"), ("reward_game_aliases", "alias", "game"),
+            ("custom_cards", "game"), ("fav_game_cards", "game"),
+        ):
+            values = ", ".join(f"{column} = STRIP({column})" for column in columns)
+            untrimmed = " OR ".join(f"{column} != STRIP({column})" for column in columns)
+            self.conn.execute(f"UPDATE OR IGNORE {table} SET {values} WHERE {untrimmed}")
+            if table != "custom_cards":  # dort gehört der Spielname nicht zum Schlüssel
+                self.conn.execute(f"DELETE FROM {table} WHERE {untrimmed}")
+        self.conn.execute("DELETE FROM reward_games WHERE game = ''")
 
     def close(self) -> None:
         self.conn.close()
@@ -1513,17 +1593,20 @@ class Database:
         self.conn.commit()
 
     def get_feed_known_ids(self, feed_id: int) -> Optional[list[str]]:
-        """IDs der bekannten Beiträge, neueste zuerst (None = noch nie gespeichert)."""
+        """IDs der bekannten Beiträge, neueste zuerst.
+
+        None = noch nie gespeichert, [] = die Quelle hatte bisher keinen Beitrag.
+        """
         row = self.conn.execute(
             "SELECT known_entry_ids FROM feeds WHERE id = ?", (feed_id,)
         ).fetchone()
         return json.loads(row["known_entry_ids"]) if row and row["known_entry_ids"] else None
 
     def set_feed_known_ids(self, feed_id: int, entry_ids: list[str]) -> None:
-        """Merkt sich die bekannten Beiträge (mindestens einer, neueste zuerst)."""
+        """Merkt sich die bekannten Beiträge, neueste zuerst."""
         self.conn.execute(
             "UPDATE feeds SET known_entry_ids = ?, last_entry_id = ? WHERE id = ?",
-            (json.dumps(entry_ids), entry_ids[0], feed_id),
+            (json.dumps(entry_ids), entry_ids[0] if entry_ids else None, feed_id),
         )
         self.conn.commit()
 
@@ -2120,24 +2203,24 @@ class Database:
                 (guild_id, uid, cid),
             )
 
-        if card_a:
-            _dec(user_a, card_a)
-            _inc(user_b, card_a)
-        if card_b:
-            _dec(user_b, card_b)
-            _inc(user_a, card_b)
-        if coins_a_to_b > 0:
-            self.conn.execute("INSERT OR IGNORE INTO levels (guild_id, user_id) VALUES (?, ?)", (guild_id, user_a))
-            self.conn.execute("INSERT OR IGNORE INTO levels (guild_id, user_id) VALUES (?, ?)", (guild_id, user_b))
-            self.conn.execute(
-                "UPDATE levels SET coins = coins - ? WHERE guild_id = ? AND user_id = ?",
-                (coins_a_to_b, guild_id, user_a),
-            )
-            self.conn.execute(
-                "UPDATE levels SET coins = coins + ? WHERE guild_id = ? AND user_id = ?",
-                (coins_a_to_b, guild_id, user_b),
-            )
-        self.conn.commit()
+        with self.transaction():
+            if card_a:
+                _dec(user_a, card_a)
+                _inc(user_b, card_a)
+            if card_b:
+                _dec(user_b, card_b)
+                _inc(user_a, card_b)
+            if coins_a_to_b > 0:
+                self.conn.execute("INSERT OR IGNORE INTO levels (guild_id, user_id) VALUES (?, ?)", (guild_id, user_a))
+                self.conn.execute("INSERT OR IGNORE INTO levels (guild_id, user_id) VALUES (?, ?)", (guild_id, user_b))
+                self.conn.execute(
+                    "UPDATE levels SET coins = coins - ? WHERE guild_id = ? AND user_id = ?",
+                    (coins_a_to_b, guild_id, user_a),
+                )
+                self.conn.execute(
+                    "UPDATE levels SET coins = coins + ? WHERE guild_id = ? AND user_id = ?",
+                    (coins_a_to_b, guild_id, user_b),
+                )
         return True
 
     def new_custom_card_id(self, base_id: str, name: str, game: str) -> str | None:
@@ -2149,17 +2232,29 @@ class Database:
         cards = self.list_custom_cards(GLOBAL_GID)
         if any(c[1].casefold() == name.casefold() and (c[4] or "").casefold() == game.casefold() for c in cards):
             return None
-        return self._free_card_id(base_id, {c[0] for c in cards})
+        return self._free_card_id(base_id, self._used_card_ids())
 
     def new_server_card_id(self, base_id: str, name: str) -> str | None:
         """Wie new_custom_card_id, aber für Yami-Karten."""
         cards = self.list_server_cards(GLOBAL_GID)
         if any(c[1].casefold() == name.casefold() for c in cards):
             return None
-        return self._free_card_id(base_id, {c[0] for c in cards})
+        return self._free_card_id(base_id, self._used_card_ids())
+
+    def _used_card_ids(self) -> set[str]:
+        """Alle vergebenen Karten-IDs, auch von gelöschten Karten, die noch jemand besitzt.
+
+        Bekäme eine neue Karte so eine ID, gehörte sie sofort allen früheren Besitzern.
+        """
+        used: set[str] = set()
+        for table, column in CARD_ID_COLUMNS:
+            rows = self.conn.execute(f"SELECT DISTINCT {column} FROM {table} WHERE {column} IS NOT NULL")
+            used.update(row[0] for row in rows)
+        return used
 
     @staticmethod
     def _free_card_id(base_id: str, used: set[str]) -> str:
+        base_id = base_id[:CARD_ID_BASE_LIMIT]
         card_id, number = base_id, 2
         while card_id in used:
             card_id, number = f"{base_id}_{number}", number + 1
@@ -2218,7 +2313,7 @@ class Database:
         guild_id = GLOBAL_GID
         rows = self.conn.execute(
             "SELECT card_id, name, rarity, image_url FROM custom_cards WHERE guild_id = ? AND game = ?",
-            (guild_id, game.lower()),
+            (guild_id, game.strip().lower()),
         ).fetchall()
         return [(r["card_id"], r["name"], r["rarity"], r["image_url"]) for r in rows]
 
@@ -2526,7 +2621,7 @@ class Database:
 
     def match_reward_game(self, guild_id: int, activity_name: str) -> str | None:
         """Löst einen Discord-Aktivitätsnamen auf das echte Reward-Spiel auf."""
-        name = activity_name.lower()
+        name = activity_name.strip().lower()
         row = self.conn.execute(
             "SELECT game FROM reward_games WHERE guild_id = ? AND game = ?",
             (guild_id, name),
@@ -2662,6 +2757,16 @@ class Database:
             for r in rows
         ]
 
+    # --- Merkposten des Bots --------------------------------------------------
+
+    def get_bot_state(self, key: str) -> Optional[str]:
+        row = self.conn.execute("SELECT value FROM bot_state WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def set_bot_state(self, key: str, value: str) -> None:
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO bot_state (key, value) VALUES (?, ?)", (key, value))
+
     # --- Join-to-Create Voice -------------------------------------------------
 
     def get_voice_config(self, guild_id: int) -> dict:
@@ -2702,13 +2807,13 @@ class Database:
         *,
         created_at: float | None = None,
     ) -> None:
-        self.conn.execute(
-            "INSERT INTO temp_voice_channels (channel_id, guild_id, owner_id, created_at) "
-            "VALUES (?, ?, ?, ?) ON CONFLICT(channel_id) DO UPDATE SET "
-            "guild_id = excluded.guild_id, owner_id = excluded.owner_id",
-            (channel_id, guild_id, owner_id, time.time() if created_at is None else created_at),
-        )
-        self.conn.commit()
+        with self.conn:  # Bei voller Platte zurückrollen, der Channel wird dann wieder gelöscht.
+            self.conn.execute(
+                "INSERT INTO temp_voice_channels (channel_id, guild_id, owner_id, created_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(channel_id) DO UPDATE SET "
+                "guild_id = excluded.guild_id, owner_id = excluded.owner_id",
+                (channel_id, guild_id, owner_id, time.time() if created_at is None else created_at),
+            )
 
     def get_temp_voice_channel(self, channel_id: int) -> sqlite3.Row | None:
         return self.conn.execute(
@@ -2811,6 +2916,7 @@ class Database:
     # --- Audit-Log ------------------------------------------------------------
 
     AUDIT_RETENTION = 2000  # max. gespeicherte Einträge pro Server
+    AUDIT_HIDDEN_TEXT = "Text nicht sichtbar, weil die Nachricht aus einem privaten Thread stammt."
 
     def set_audit_channel(self, guild_id: int, channel_id: Optional[int]) -> None:
         self._ensure_settings(guild_id)
@@ -2882,7 +2988,13 @@ class Database:
                 "SELECT * FROM audit_log WHERE guild_id = ? ORDER BY id DESC LIMIT ?",
                 (guild_id, limit),
             ).fetchall()
-        return [dict(r) for r in rows]
+        # Ältere Versionen haben auch den Text aus Tickets gespeichert.
+        tickets = {r[0] for r in self.conn.execute("SELECT thread_id FROM tickets WHERE guild_id = ?", (guild_id,))}
+        return [
+            {**r, "detail": self.AUDIT_HIDDEN_TEXT}
+            if r["category"] == "messages" and r["detail"] and r["channel_id"] in tickets else dict(r)
+            for r in rows
+        ]
 
     def clear_audit_log(self, guild_id: int) -> None:
         self.conn.execute("DELETE FROM audit_log WHERE guild_id = ?", (guild_id,))
@@ -3015,14 +3127,14 @@ class Database:
         self, thread_id: int, guild_id: int, channel_id: int, opener_id: int,
         category_id: Optional[int], category_label: str, number: int, created_at: float,
     ) -> None:
-        self.conn.execute(
-            "INSERT OR REPLACE INTO tickets (thread_id, guild_id, channel_id, opener_id, "
-            "category_id, category_label, claimed_by, status, number, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, NULL, 'open', ?, ?)",
-            (thread_id, guild_id, channel_id, opener_id, category_id, category_label,
-             number, created_at),
-        )
-        self.conn.commit()
+        with self.conn:  # Bei voller Platte zurückrollen, sonst speichert es ein späterer Commit mit.
+            self.conn.execute(
+                "INSERT OR REPLACE INTO tickets (thread_id, guild_id, channel_id, opener_id, "
+                "category_id, category_label, claimed_by, status, number, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, NULL, 'open', ?, ?)",
+                (thread_id, guild_id, channel_id, opener_id, category_id, category_label,
+                 number, created_at),
+            )
 
     def get_ticket(self, thread_id: int) -> Optional[dict]:
         row = self.conn.execute(
@@ -3036,11 +3148,16 @@ class Database:
         )
         self.conn.commit()
 
+    def delete_ticket(self, thread_id: int) -> None:
+        """Vergisst ein Ticket, das nie fertig erstellt wurde."""
+        with self.conn:
+            self.conn.execute("DELETE FROM tickets WHERE thread_id = ?", (thread_id,))
+
     def close_ticket(self, thread_id: int) -> None:
-        self.conn.execute(
-            "UPDATE tickets SET status = 'closed' WHERE thread_id = ?", (thread_id,)
-        )
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute(
+                "UPDATE tickets SET status = 'closed' WHERE thread_id = ?", (thread_id,)
+            )
 
     def close_channel_tickets(self, channel_id: int) -> None:
         """Schließt alle Tickets, deren Panel-Channel gelöscht wurde."""
@@ -3082,15 +3199,28 @@ class Database:
         closed_by_id: int, closed_by_name: str, closed_at: float,
         message_count: int, data: str,
     ) -> None:
-        self.conn.execute(
-            "INSERT OR REPLACE INTO ticket_transcripts "
-            "(token, thread_id, guild_id, number, category_label, opener_id, opener_name, "
-            "closed_by_id, closed_by_name, closed_at, message_count, data) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (token, thread_id, guild_id, number, category_label, opener_id, opener_name,
-             closed_by_id, closed_by_name, closed_at, message_count, data),
-        )
-        self.conn.commit()
+        with self.conn:  # wie bei create_ticket
+            self.conn.execute(
+                "INSERT OR REPLACE INTO ticket_transcripts "
+                "(token, thread_id, guild_id, number, category_label, opener_id, opener_name, "
+                "closed_by_id, closed_by_name, closed_at, message_count, data) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (token, thread_id, guild_id, number, category_label, opener_id, opener_name,
+                 closed_by_id, closed_by_name, closed_at, message_count, data),
+            )
+
+    def set_transcript_data(self, token: str, data: str) -> None:
+        with self.conn:
+            self.conn.execute("UPDATE ticket_transcripts SET data = ? WHERE token = ?", (data, token))
+
+    def get_transcript_owners(self, tokens: Iterable[str]) -> dict[str, sqlite3.Row]:
+        """Server, Ersteller und Schließzeit dieser Transcripts, ohne den großen Text."""
+        rows = self.conn.execute(
+            "SELECT token, guild_id, opener_id, closed_at FROM ticket_transcripts "
+            "WHERE token IN (SELECT value FROM json_each(?))",
+            (json.dumps(list(tokens)),),
+        ).fetchall()
+        return {row["token"]: row for row in rows}
 
     def get_ticket_transcript(self, token: str) -> Optional[dict]:
         row = self.conn.execute(

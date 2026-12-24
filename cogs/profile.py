@@ -12,7 +12,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from cogs.gamecards import RARITIES
+from cogs.gamecards import NAME_MAX, RARITIES
 from cogs.leveling import level_from_total, xp_needed
 
 COIN_EMOJI_NAME = "YamiToken"
@@ -106,7 +106,9 @@ class FavGameSelect(discord.ui.Select):
         self.db = db
         self.owner_id = owner_id
         self.by_game = by_game
-        options = [discord.SelectOption(label=g[:100], value=g, emoji="🎮") for g in list(by_game)[:25]]
+        # Ein zu langer alter Spielname würde die ganze Auswahl ungültig machen.
+        games = [g for g in by_game if len(g) <= NAME_MAX][:25]
+        options = [discord.SelectOption(label=g, value=g, emoji="🎮") for g in games]
         super().__init__(placeholder="Für welches Spiel?", min_values=1, max_values=1, options=options)
 
     async def callback(self, interaction: discord.Interaction) -> None:

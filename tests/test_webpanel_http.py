@@ -11,6 +11,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 import cogs.webpanel as webpanel
 import webpanel.middleware as middleware
 from test_access_control import db, panel  # noqa: F401
+from webpanel.routes import register_routes
 
 
 @pytest.fixture(autouse=True)
@@ -147,3 +148,21 @@ async def test_responses_without_a_body_do_not_break_the_connection(site):
     assert [headers.split()[1] for headers, _sep, _body in bodies] == [b"200", b"304", b"206", b"200"]
     assert [body for _headers, _sep, body in bodies[:3]] == [b"", b"", b"var app = "]
     assert b"content-encoding: gzip" in bodies[3][0].lower()
+
+
+@pytest.mark.asyncio
+async def test_a_missing_file_is_not_remembered_by_the_browser(panel):
+    app = web.Application(middlewares=[middleware.cache_compress_middleware])
+    (panel.static / "assets").mkdir()
+    register_routes(app, panel.cog, static_dir=panel.static, assets_dir=panel.static / "assets")
+    file = panel.static / "yami" / "bild.webp"
+    async with TestClient(TestServer(app)) as client:
+        for path in ("/static/yami/bild.webp", "/assets/fehlt.png", "/appassets/alt.js", "/api/g/111/audit"):
+            response = await client.get(path)
+            assert response.status >= 400 and response.headers["Cache-Control"] == "no-store", path
+        file.write_bytes(b"x" * 100)
+        for headers, status in (({}, 200), ({"Range": "bytes=0-9"}, 206), ({"If-None-Match": "etag"}, 304)):
+            if status == 304:
+                headers = {"If-None-Match": (await client.get("/static/yami/bild.webp")).headers["ETag"]}
+            response = await client.get("/static/yami/bild.webp", headers=headers)
+            assert (response.status, response.headers["Cache-Control"]) == (status, "public, max-age=86400")

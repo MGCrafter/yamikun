@@ -1,7 +1,9 @@
 import { useRef, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { Icon } from "../Icon";
-import { cn } from "../../lib/utils";
+import { UPLOAD_ERRORS } from "../../lib/api";
+import { cn, IMAGE_ACCEPT, isAllowedImage } from "../../lib/utils";
+import { useToast } from "./Toast";
 
 /**
  * Moderne Glassmorphism-Upload-Zone für ein einzelnes Bild/Banner.
@@ -28,18 +30,24 @@ export function ImageDropzone({
   /** Größenhinweis, falls Discord weniger erlaubt als der Upload. */
   limit?: string;
 }) {
+  const { push } = useToast();
   const inputRef = useRef<HTMLInputElement>(null);
   const [drag, setDrag] = useState(false);
 
   const pick = (f: File | null) => {
-    if (!busy && f && f.type.startsWith("image/")) onFile(f);
+    if (busy || !f) return;
+    if (isAllowedImage(f)) onFile(f);
+    else push("err", UPLOAD_ERRORS.type);
   };
   const input = (
     <input
       ref={inputRef}
       type="file"
-      accept="image/*"
-      hidden
+      accept={IMAGE_ACCEPT}
+      // Mit Bild öffnet „Ersetzen“ das Auswahlfenster. Ohne Bild bekommt das Feld selbst den Tastaturfokus.
+      hidden={!!imageUrl}
+      disabled={busy}
+      className="sr-only"
       onChange={(e) => {
         const f = e.target.files?.[0] ?? null;
         e.target.value = ""; // dieselbe Datei nach einem Fehler erneut wählbar machen
@@ -69,7 +77,7 @@ export function ImageDropzone({
             type="button"
             disabled={busy}
             onClick={() => inputRef.current?.click()}
-            className="btn-ghost px-3 py-1.5 text-[0.82rem]"
+            className="btn px-3 py-1.5 text-[0.82rem]"
           >
             <Icon name="upload" size={15} /> Ersetzen
           </button>
@@ -77,7 +85,7 @@ export function ImageDropzone({
             type="button"
             disabled={busy}
             onClick={onRemove}
-            className="btn px-3 py-1.5 text-[0.82rem] border border-danger/40 bg-danger/10 text-[#ffb4b4] hover:bg-danger/20"
+            className="btn px-3 py-1.5 text-[0.82rem] border-danger/40 bg-surface text-danger hover:border-danger hover:bg-surface-2"
           >
             <Icon name="trash" size={15} /> Entfernen
           </button>
@@ -88,8 +96,7 @@ export function ImageDropzone({
   }
 
   return (
-    <motion.div
-      onClick={() => !busy && inputRef.current?.click()}
+    <motion.label
       aria-busy={busy}
       onDragOver={(e) => {
         e.preventDefault();
@@ -103,7 +110,7 @@ export function ImageDropzone({
       }}
       animate={drag ? { scale: 1.01 } : { scale: 1 }}
       className={cn(
-        "relative flex flex-col items-center justify-center gap-3 rounded-md border-[1.6px] border-dashed px-6 py-12 text-center transition-all duration-300",
+        "relative flex flex-col items-center justify-center gap-3 rounded-md border-[1.6px] border-dashed px-6 py-12 text-center transition-all duration-300 has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-txt",
         busy ? "cursor-progress" : "cursor-pointer",
         drag
           ? "border-accent/60 bg-[var(--accent-soft)]"
@@ -138,6 +145,6 @@ export function ImageDropzone({
         </motion.div>
       </AnimatePresence>
       {input}
-    </motion.div>
+    </motion.label>
   );
 }

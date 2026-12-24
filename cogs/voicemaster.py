@@ -15,11 +15,12 @@ import sqlite3
 import time
 from typing import Awaitable, Optional
 
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from cogs.permissions import guild_permissions_required
+from cogs.permissions import ChannelForbidden, guild_permissions_required, may_manage
 
 logger = logging.getLogger("oaken-tower-bot")
 
@@ -27,6 +28,12 @@ DEFAULT_CATEGORY_NAME = "Yami Voice"
 DEFAULT_LOBBY_NAME = "➕ Eigenen Channel erstellen"
 RENAME_TIMEOUT = 8.0  # Discord bremst ab der dritten Umbenennung in 10 Minuten minutenlang
 NEW_CHANNEL_GRACE = 60.0  # frisch erstellte Channels sind leer, bis das Mitglied verschoben ist
+LOBBY_CHECK_SECONDS = 30.0  # so oft wird nach Leuten gesehen, die in der Lobby festsitzen
+LOBBY_RETRY_MAX = 600.0  # längste Pause, wenn das Erstellen auf einem Server immer wieder scheitert
+MAX_QUICK_JOINS = 3  # nach so vielen Fehlschlägen löst nicht mehr jeder Beitritt einen Versuch aus,
+JOIN_PAUSE = 10.0  # sondern nur noch einer in dieser Zeit (Sekunden)
+# Bricht die Verbindung ab, wirft discord.py keinen eigenen Fehler, sondern den von aiohttp.
+DISCORD_ERRORS = (discord.DiscordException, aiohttp.ClientError, OSError)
 # Ohne eigene Freigabe sperrt sich der Bot mit aus, sobald ein Besitzer seinen Channel
 # sperrt oder versteckt. Dann könnte er ihn weder verwalten noch löschen.
 BOT_ACCESS = {
@@ -72,6 +79,18 @@ def limit_overwrite(
         own &= ~discord.Permissions(manage_roles=True)  # setzen dürfen das nur Administratoren
     allow, deny = overwrite.pair()
     return discord.PermissionOverwrite.from_pair(allow & own, deny & own)
+
+
+def allowed_access(
+    category: discord.CategoryChannel | None, member: discord.Member, access: dict[str, bool]
+) -> dict[str, bool | None]:
+    """Der Teil von ``access``, den der Bot dieser Person geben kann und darf.
+
+    Was ein Admin ihr in der Kategorie ausdrücklich verboten hat, bleibt verboten.
+    """
+    given = category.overwrites_for(member) if category else discord.PermissionOverwrite()
+    wanted = limit_overwrite(member.guild, discord.PermissionOverwrite(**access))
+    return {name: getattr(wanted, name) for name in access if getattr(given, name) is not False}
 
 
 class RenameVoiceModal(discord.ui.Modal, title="Voice-Channel umbenennen"):
@@ -190,14 +209,19 @@ class VoiceMasterCog(commands.Cog):
         self.bot = bot
         self.db = bot.db  # type: ignore[attr-defined]
         self._creation_locks: set[int] = set()
+        self._lobby_tasks: dict[int, asyncio.Task] = {}  # Server, deren Lobby gerade versorgt wird
+        self._lobby_retry: dict[int, tuple[float, float]] = {}  # Server -> (nächster Versuch, Pause)
+        self._join_failures: dict[int, tuple[int, float]] = {}  # Server -> (Fehlschläge in Folge, zuletzt)
         self._diagnostics_done = False
 
     async def cog_load(self) -> None:
         self.bot.add_view(VoiceControlView(self))
         self.cleanup_loop.start()
+        self.lobby_loop.start()
 
     async def cog_unload(self) -> None:
         self.cleanup_loop.cancel()
+        self.lobby_loop.cancel()
 
     def _member_voice_channel(self, interaction: discord.Interaction) -> discord.VoiceChannel | None:
         user = interaction.user
@@ -261,6 +285,7 @@ class VoiceMasterCog(commands.Cog):
         config = self.db.get_voice_config(member.guild.id)
         if (
             isinstance(after.channel, discord.VoiceChannel)
+            and after.channel.id != getattr(before.channel, "id", None)  # nicht bei Stummschalten usw.
             and is_join_to_create_trigger(config, after.channel.id)
         ):
             logger.info(
@@ -269,7 +294,7 @@ class VoiceMasterCog(commands.Cog):
                 config["lobby_id"],
                 member.guild.id,
             )
-            await self._create_for_member(member, after.channel, config)
+            await self._create_after_join(member, after.channel, config)
 
         if (
             isinstance(before.channel, discord.VoiceChannel)
@@ -328,33 +353,61 @@ class VoiceMasterCog(commands.Cog):
                     guild.id,
                 )
 
+    async def _create_after_join(
+        self, member: discord.Member, lobby: discord.VoiceChannel, config: dict
+    ) -> None:
+        guild_id = member.guild.id
+        failures, last = self._join_failures.get(guild_id, (0, 0.0))
+        if failures >= MAX_QUICK_JOINS and time.monotonic() - last < JOIN_PAUSE:
+            return  # Wer dann noch in der Lobby sitzt, ist beim nächsten Versuch von lobby_loop dran.
+        created = await self._create_for_member(member, lobby, config)
+        if created:
+            self._creation_works(guild_id)
+        elif created is False:
+            now = time.monotonic()
+            self._join_failures[guild_id] = (self._join_failures.get(guild_id, (0, 0.0))[0] + 1, now)
+            self._lobby_retry.setdefault(guild_id, (now + LOBBY_CHECK_SECONDS, LOBBY_CHECK_SECONDS))
+
+    def _creation_works(self, guild_id: int) -> None:
+        self._join_failures.pop(guild_id, None)
+        self._lobby_retry.pop(guild_id, None)
+
     async def _create_for_member(
         self,
         member: discord.Member,
         lobby: discord.abc.Connectable,
         config: dict,
-    ) -> None:
+        channel: discord.VoiceChannel | None = None,
+    ) -> bool | None:
+        """Erstellt einen Channel (oder nimmt ``channel``) und verschiebt das Mitglied hinein.
+
+        False, wenn das gescheitert ist und ein neuer Versuch nötig wird. None, wenn sich
+        nicht sagen lässt, ob das Erstellen auf diesem Server klappt: Es läuft noch ein
+        Versuch, oder das Mitglied hat die Lobby vor dem Verschieben verlassen.
+        """
         if member.id in self._creation_locks:
-            return
+            return None
         self._creation_locks.add(member.id)
-        channel: discord.VoiceChannel | None = None
         try:
-            category = member.guild.get_channel(config["category_id"])
-            if not isinstance(category, discord.CategoryChannel):
-                category = getattr(lobby, "category", None)
-            channel = await member.guild.create_voice_channel(
-                default_voice_name(member.display_name),
-                category=category,
-                overwrites=self._new_channel_overwrites(member, category),
-                reason=f"Yami Join-to-Create für {member} ({member.id})",
-            )
-            self.db.add_temp_voice_channel(member.guild.id, channel.id, member.id)
+            if channel is None:
+                category = member.guild.get_channel(config["category_id"])
+                if not isinstance(category, discord.CategoryChannel):
+                    category = getattr(lobby, "category", None)
+                channel = await member.guild.create_voice_channel(
+                    default_voice_name(member.display_name),
+                    category=category,
+                    overwrites=self._new_channel_overwrites(member, category),
+                    reason=f"Yami Join-to-Create für {member} ({member.id})",
+                )
+                self.db.add_temp_voice_channel(member.guild.id, channel.id, member.id)
             await member.move_to(channel, reason="Yami Join-to-Create")
-        except (discord.Forbidden, discord.HTTPException) as exc:
-            logger.warning("Join-to-Create für %s fehlgeschlagen: %s", member.id, exc)
-            if channel is not None:
-                await self._delete_temp_channel(channel, "Join-to-Create fehlgeschlagen")
-            return
+        except Exception as exc:  # noqa: BLE001 - auch ein nicht gespeicherter Channel muss wieder weg
+            logger.warning("Join-to-Create für %s fehlgeschlagen: %r", member.id, exc)
+            if channel is None:
+                return False
+            left = member not in lobby.members
+            await self._delete_temp_channel(channel, "Join-to-Create fehlgeschlagen")
+            return None if left else False
         finally:
             # Vor Steuerpult und Audit freigeben: Wer sofort zurück in die Lobby geht,
             # soll wieder einen Channel bekommen.
@@ -367,6 +420,49 @@ class VoiceMasterCog(commands.Cog):
             actor=member,
             channel=channel,
         )
+        return True
+
+    @tasks.loop(seconds=LOBBY_CHECK_SECONDS)
+    async def lobby_loop(self) -> None:
+        """Versorgt Leute, die schon in der Lobby sitzen, z. B. nach einem Neustart oder Fehlversuch.
+
+        Die Lobby hat nur einen Platz: Wer darin festsitzt, versperrt sie allen anderen.
+        """
+        for guild in self.bot.guilds:
+            config = self.db.get_voice_config(guild.id)
+            if not config["enabled"] or guild.unavailable or guild.id in self._lobby_tasks:
+                continue
+            lobby = guild.get_channel(config["lobby_id"] or 0)
+            if not isinstance(lobby, discord.VoiceChannel) or all(member.bot for member in lobby.members):
+                self._lobby_retry.pop(guild.id, None)
+                continue
+            if time.monotonic() < self._lobby_retry.get(guild.id, (0.0, 0.0))[0]:
+                continue
+            # Eigene Aufgabe: Bremst Discord einen Server aus, warten die anderen nicht mit.
+            task = asyncio.create_task(self._serve_lobby(lobby, config))
+            self._lobby_tasks[guild.id] = task
+            task.add_done_callback(lambda _task, gid=guild.id: self._lobby_tasks.pop(gid, None))
+
+    async def _serve_lobby(self, lobby: discord.VoiceChannel, config: dict) -> None:
+        guild = lobby.guild
+        results = set()
+        for member in lobby.members:
+            if member.bot or member not in lobby.members or member.id in self._creation_locks:
+                continue
+            own = [row for row in self.db.list_temp_voice_channels(guild.id) if row["owner_id"] == member.id]
+            if any(time.time() - row["created_at"] < NEW_CHANNEL_GRACE for row in own):
+                continue  # gerade erst verschoben, das steht nur noch nicht im Cache
+            # Ein leerer eigener Channel ist von einem abgebrochenen Versuch übrig.
+            channels = [guild.get_channel(row["channel_id"]) for row in own]
+            unused = next(
+                (c for c in channels if isinstance(c, discord.VoiceChannel) and all(m.bot for m in c.members)), None
+            )
+            results.add(await self._create_for_member(member, lobby, config, unused))
+        if False in results:
+            pause = min(self._lobby_retry.get(guild.id, (0.0, LOBBY_CHECK_SECONDS / 2))[1] * 2, LOBBY_RETRY_MAX)
+            self._lobby_retry[guild.id] = (time.monotonic() + pause, pause)
+        elif True in results:
+            self._creation_works(guild.id)
 
     @staticmethod
     def _new_channel_overwrites(
@@ -382,7 +478,9 @@ class VoiceMasterCog(commands.Cog):
             for target, overwrite in (category.overwrites.items() if category else ())
             if isinstance(target, (discord.Role, discord.Member))
         }
-        for target, access in ((member.guild.me, BOT_ACCESS), (member, OWNER_ACCESS)):
+        for target, access in (
+            (member.guild.me, BOT_ACCESS), (member, allowed_access(category, member, OWNER_ACCESS))
+        ):
             if target is not None:
                 overwrites.setdefault(target, discord.PermissionOverwrite()).update(**access)
         return {
@@ -409,7 +507,7 @@ class VoiceMasterCog(commands.Cog):
                 view=VoiceControlView(self),
                 allowed_mentions=discord.AllowedMentions(users=True),
             )
-        except (discord.Forbidden, discord.HTTPException):
+        except DISCORD_ERRORS:
             logger.warning("Voice-Steuerpult konnte in Channel %s nicht gesendet werden.", channel.id)
 
     async def _delete_if_empty(self, channel: discord.VoiceChannel) -> None:
@@ -426,7 +524,7 @@ class VoiceMasterCog(commands.Cog):
             await channel.delete(reason=reason)
         except discord.NotFound:
             pass
-        except discord.HTTPException as exc:
+        except DISCORD_ERRORS as exc:
             logger.warning("Temporärer Voice-Channel %s konnte nicht gelöscht werden: %s", channel.id, exc)
             return
         self.db.remove_temp_voice_channel(channel.id)
@@ -446,7 +544,7 @@ class VoiceMasterCog(commands.Cog):
                 "⚠️ Mir fehlen Rechte für diesen Channel. Ich brauche **Kanäle verwalten** "
                 "und **Rollen verwalten**."
             )
-        except discord.HTTPException:
+        except DISCORD_ERRORS:
             logger.exception("Voice-Änderung fehlgeschlagen.")
             success = "⚠️ Discord hat die Änderung abgelehnt. Versuch es gleich noch mal."
         await interaction.followup.send(
@@ -515,6 +613,17 @@ class VoiceMasterCog(commands.Cog):
                 overwrite.update(**{permission: value})
                 await channel.set_permissions(role, overwrite=overwrite, reason=reason)
 
+    @staticmethod
+    async def _change_access(
+        channel: discord.VoiceChannel, member: discord.Member, access: dict[str, bool | None], reason: str
+    ) -> None:
+        """Ändert nur diese Rechte. Alles andere, z. B. eine Sprechsperre, bleibt, wie es ist."""
+        overwrite = channel.overwrites_for(member)
+        overwrite.update(**access)
+        await channel.set_permissions(
+            member, overwrite=None if overwrite.is_empty() else overwrite, reason=reason
+        )
+
     async def set_owned_access(
         self, interaction: discord.Interaction, permission: str, closed: bool | None = None
     ) -> None:
@@ -574,17 +683,20 @@ class VoiceMasterCog(commands.Cog):
         new_owner: discord.Member,
     ) -> None:
         """Tauscht die Channel-Rechte; der Besitzer steht dann schon in der Datenbank."""
-        guild = channel.guild
-        old_owner = guild.get_member(old_owner_id)
-        overwrite = channel.overwrites_for(new_owner)
-        overwrite.update(**OWNER_ACCESS)
+        old_owner = channel.guild.get_member(old_owner_id)
+        reason = "Voice-Besitz übertragen"
         try:
             if old_owner is not None and old_owner in channel.overwrites:
-                await channel.set_permissions(old_owner, overwrite=None, reason="Voice-Besitz übertragen")
-            await channel.set_permissions(
-                new_owner, overwrite=limit_overwrite(guild, overwrite), reason="Voice-Besitz übertragen"
+                # Nur die Besitzer-Rechte zurücknehmen, dafür gilt wieder der Stand der Kategorie.
+                # Hat ein Admin eines davon inzwischen verboten, bleibt das Verbot.
+                current = channel.overwrites_for(old_owner)
+                source = channel.category.overwrites_for(old_owner) if channel.category else None
+                access = {name: getattr(source, name, None) for name in OWNER_ACCESS if getattr(current, name)}
+                await self._change_access(channel, old_owner, access, reason)
+            await self._change_access(
+                channel, new_owner, allowed_access(channel.category, new_owner, OWNER_ACCESS), reason
             )
-        except discord.HTTPException:
+        except DISCORD_ERRORS:
             self.db.set_temp_voice_owner(channel.id, old_owner_id)
             raise
 
@@ -592,6 +704,7 @@ class VoiceMasterCog(commands.Cog):
         self,
         guild: discord.Guild,
         *,
+        actor: discord.Member,
         actor_label: str,
         category_id: int | None = None,
         lobby_id: int | None = None,
@@ -601,7 +714,8 @@ class VoiceMasterCog(commands.Cog):
         """Nutzt eine vorhandene Lobby oder erstellt eine neue und aktiviert Join-to-Create.
 
         ``create_lobby`` erstellt immer eine neue; die bisherige Lobby bleibt als
-        normaler Channel stehen.
+        normaler Channel stehen. Wirft ChannelForbidden, wenn ``actor`` einen Channel
+        ändern will, den er selbst nicht verwalten darf. Was schon eingerichtet ist, bleibt erlaubt.
         """
         config = self.db.get_voice_config(guild.id)
         if create_lobby:
@@ -627,6 +741,25 @@ class VoiceMasterCog(commands.Cog):
             category = lobby.category
         if not isinstance(category, discord.CategoryChannel):
             category = discord.utils.get(guild.categories, name=DEFAULT_CATEGORY_NAME)
+
+        has_lobby = isinstance(lobby, discord.VoiceChannel)
+        new_lobby = has_lobby and lobby.id != config["lobby_id"]
+        # Ist die gespeicherte Kategorie oder Lobby verschwunden, sorgt der Bot nur für Ersatz.
+        found_category = (
+            has_lobby and not new_lobby and category_id is None
+            and guild.get_channel(config["category_id"] or 0) is None
+        )
+        new_category = category is not None and category.id != config["category_id"] and not found_category
+        second_lobby = create_lobby and guild.get_channel(config["lobby_id"] or 0) is not None
+        changed = []
+        if has_lobby and (new_lobby or new_category or lobby_name not in (None, lobby.name)):
+            changed.append(lobby)
+        moved_in = new_lobby and lobby.category != category
+        if category is not None and (new_category or second_lobby or moved_in):
+            changed.append(category)
+        if not all(may_manage(actor, channel) for channel in changed):
+            raise ChannelForbidden
+
         if category is None:
             category = await guild.create_category(
                 DEFAULT_CATEGORY_NAME, reason=f"Voice-System eingerichtet durch {actor_label}"
@@ -675,13 +808,22 @@ class VoiceMasterCog(commands.Cog):
         if guild is None:
             return
         await interaction.response.defer(ephemeral=True)
-        _category, configured_lobby = await self.ensure_voice_setup(
-            guild,
-            actor_label=str(interaction.user),
-            category_id=kategorie.id if kategorie else None,
-            lobby_id=lobby.id if lobby else None,
-            lobby_name=str(lobby_name) if lobby_name is not None else None,
-        )
+        try:
+            _category, configured_lobby = await self.ensure_voice_setup(
+                guild,
+                actor=interaction.user,  # type: ignore[arg-type]
+                actor_label=str(interaction.user),
+                category_id=kategorie.id if kategorie else None,
+                lobby_id=lobby.id if lobby else None,
+                lobby_name=str(lobby_name) if lobby_name is not None else None,
+            )
+        except ChannelForbidden:
+            await interaction.followup.send(
+                "⛔ Diese Lobby oder Kategorie darfst du selbst nicht verwalten, deshalb ändere ich dort "
+                "auch nichts für dich.",
+                ephemeral=True,
+            )
+            return
         await interaction.followup.send(
             f"✅ Join-to-Create ist aktiv: {configured_lobby.mention}\n"
             "Wer den Channel betritt, bekommt automatisch einen persönlichen Voice-Channel.",
@@ -700,17 +842,35 @@ class VoiceMasterCog(commands.Cog):
             return
         config = self.db.get_voice_config(guild.id)
         lobby = guild.get_channel(config["lobby_id"]) if config["lobby_id"] else None
-        lobby_id = config["lobby_id"]
+        # Zuerst abschalten: Das muss auch klappen, wenn sich die Lobby nicht löschen lässt.
+        self.db.set_voice_config(guild.id, **{**config, "enabled": False})
+        await interaction.response.defer(ephemeral=True)
+        text = "✅ Join-to-Create wurde deaktiviert."
         if lobby_loeschen and isinstance(lobby, discord.VoiceChannel):
-            await lobby.delete(reason=f"Voice-System deaktiviert durch {interaction.user}")
-            lobby_id = None
-        self.db.set_voice_config(
-            guild.id,
-            enabled=False,
-            lobby_id=lobby_id,
-            category_id=config["category_id"],
-        )
-        await interaction.response.send_message("✅ Join-to-Create wurde deaktiviert.", ephemeral=True)
+            if not may_manage(interaction.user, lobby):  # type: ignore[arg-type]
+                await interaction.followup.send(
+                    f"{text}\n⛔ Die Lobby {lobby.mention} bleibt stehen, denn löschen darfst du selbst nicht.",
+                    ephemeral=True,
+                )
+                return
+            try:
+                await lobby.delete(reason=f"Voice-System deaktiviert durch {interaction.user}")
+            except discord.NotFound:
+                pass
+            except DISCORD_ERRORS as exc:
+                logger.warning("Voice-Lobby %s konnte nicht gelöscht werden: %s", lobby.id, exc)
+                reason = (
+                    "Mir fehlt das Recht **Kanäle verwalten**." if isinstance(exc, discord.Forbidden)
+                    else "Discord hat das abgelehnt."
+                )
+                await interaction.followup.send(
+                    f"{text}\n⚠️ Die Lobby {lobby.mention} konnte ich aber nicht löschen. {reason} "
+                    "Lösche sie bitte von Hand.",
+                    ephemeral=True,
+                )
+                return
+            self.db.set_voice_config(guild.id, **{**config, "enabled": False, "lobby_id": None})
+        await interaction.followup.send(text, ephemeral=True)
 
     @voice.command(name="status", description="Zeigt den Status des Voice-Systems.")
     async def voice_status(self, interaction: discord.Interaction) -> None:
@@ -771,9 +931,17 @@ class VoiceMasterCog(commands.Cog):
         channel, _row = await self.require_owner(interaction)
         if channel is None:
             return
+        access = allowed_access(channel.category, user, {"view_channel": True, "connect": True})
+        if len(access) < 2:
+            await interaction.response.send_message(
+                f"⛔ Ein Admin hat {user.mention} aus dieser Kategorie ausgesperrt. "
+                "Das kannst du nicht aufheben.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
         await self._apply(
             interaction,
-            channel.set_permissions(user, view_channel=True, connect=True),
+            self._change_access(channel, user, access, f"Voice-Freigabe durch {interaction.user}"),
             f"✅ {user.mention} darf den Channel betreten.",
         )
 
@@ -795,7 +963,10 @@ class VoiceMasterCog(commands.Cog):
             return
 
         async def reject() -> None:
-            await channel.set_permissions(user, view_channel=False, connect=False)
+            await self._change_access(
+                channel, user, {"view_channel": False, "connect": False},
+                f"Voice-Sperre durch {interaction.user}",
+            )
             if user.voice and user.voice.channel and user.voice.channel.id == channel.id:
                 await user.move_to(None, reason=f"Aus Voice entfernt durch {interaction.user}")
 
@@ -834,14 +1005,17 @@ class VoiceMasterCog(commands.Cog):
             # Bei einer Discord-Störung fehlen die Channels nur im Cache.
             if guild is None or guild.unavailable or time.time() - row["created_at"] < NEW_CHANNEL_GRACE:
                 continue
+            if int(row["owner_id"]) in self._creation_locks:
+                continue  # wird gerade in diesen Channel verschoben
             channel = guild.get_channel(int(row["channel_id"]))
             if channel is None:
                 self.db.remove_temp_voice_channel(int(row["channel_id"]))
             elif isinstance(channel, discord.VoiceChannel):
                 await self._delete_if_empty(channel)
 
+    @lobby_loop.before_loop
     @cleanup_loop.before_loop
-    async def before_cleanup_loop(self) -> None:
+    async def before_loops(self) -> None:
         await self.bot.wait_until_ready()
 
 

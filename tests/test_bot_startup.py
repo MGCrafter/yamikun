@@ -8,8 +8,13 @@ import signal
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
+import aiohttp
+import discord
 import pytest
+
+from discord_stubs import http_error
 
 ROOT = Path(__file__).resolve().parents[1]
 posix_only = pytest.mark.skipif(os.name != "posix", reason="SIGTERM gibt es nur unter POSIX")
@@ -161,3 +166,136 @@ def test_missing_permissions_are_named_correctly(tmp_path, missing, expected):
         env={**os.environ, "DATA_DIR": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8"},
     )
     assert result.stdout.strip() == f"⛔ {expected}", result.stderr
+
+
+def test_the_test_run_never_uses_the_real_database():
+    """Vor einem Push laufen die Tests oft im Ordner eines lokalen Bots."""
+    import db
+    from webpanel import constants
+
+    assert ROOT not in Path(db.DB_FILE).resolve().parents
+    assert ROOT not in constants.STATIC_DIR.resolve().parents
+
+
+# --- GUILD_ID ---------------------------------------------------------------------
+
+
+class Discord:
+    """Merkt sich wie Discord, welche Commands global und auf welchem Server registriert sind."""
+
+    def __init__(self, monkeypatch, tmp_path):
+        import bot
+        monkeypatch.setattr(bot, "DB_FILE", str(tmp_path / "bot.db"))
+        monkeypatch.setattr(bot, "COGS", ())
+        self.monkeypatch, self.module = monkeypatch, bot
+        self.commands: dict[int | None, list[str]] = {None: []}
+        self.requests: list[tuple[str, int | None]] = []
+        self.errors: dict[int, Exception] = {}
+
+    def _request(self, kind, guild_id):
+        self.requests.append((kind, guild_id))
+        if guild_id in self.errors:
+            raise self.errors[guild_id]
+
+    async def start(self, guild_id="", guilds=(111, 222)):
+        """Ein Start des Bots bis on_ready mit diesem GUILD_ID."""
+        self.monkeypatch.setenv("GUILD_ID", guild_id)
+        self.requests.clear()
+        instance = self.module.OakenTowerBot()
+
+        async def put(_app, guild_id, payload):
+            self._request("put", guild_id)
+            self.commands[guild_id] = [command["name"] for command in payload]
+            return []
+
+        async def put_global(_app, payload):
+            return await put(_app, None, payload)
+
+        async def get(_app, guild_id):
+            self._request("get", guild_id)
+            return [{"id": "1", "application_id": "1", "name": name, "description": "x", "type": 1, "options": []}
+                    for name in self.commands.get(guild_id, [])]
+        http = instance.http
+        http.bulk_upsert_guild_commands, http.bulk_upsert_global_commands = put, put_global
+        http.get_guild_commands = get
+        instance._connection.application_id = 1
+        instance._connection._guilds = {gid: SimpleNamespace(id=gid) for gid in guilds}
+        instance.tree.command(name="rank", description="x")(rank)
+        try:
+            await instance.setup_hook()
+            await instance.remove_old_guild_commands()
+        finally:
+            instance.db.close()
+
+    def seen(self, guild_id):
+        return self.commands[None] + self.commands.get(guild_id, [])
+
+
+async def rank(interaction: discord.Interaction) -> None:
+    pass
+
+
+@pytest.fixture
+def commands(monkeypatch, tmp_path):
+    return Discord(monkeypatch, tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_commands_of_the_test_server_disappear_with_guild_id(commands, caplog):
+    await commands.start("111")
+    assert commands.seen(111) == ["rank"] and commands.seen(222) == []
+    assert any("GUILD_ID" in record.message and record.levelname == "WARNING" for record in caplog.records)
+    await commands.start("")
+    assert commands.seen(111) == commands.seen(222) == ["rank"]
+    await commands.start("")
+    assert commands.requests == [("put", None)]
+
+
+@pytest.mark.asyncio
+async def test_changing_guild_id_cleans_up_the_previous_server(commands):
+    await commands.start("111")
+    await commands.start("222")
+    assert commands.seen(111) == [] and commands.seen(222) == ["rank"]
+
+
+@pytest.mark.asyncio
+async def test_leftovers_from_older_versions_are_searched_once(commands):
+    commands.commands[111] = ["rank"]  # damals hat sich der Bot den Server nicht gemerkt
+    await commands.start("")
+    assert commands.seen(111) == commands.seen(222) == ["rank"]
+    assert ("put", 222) not in commands.requests
+    await commands.start("")
+    assert commands.requests == [("put", None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [http_error(503), aiohttp.ServerDisconnectedError()])
+async def test_failed_cleanup_is_repeated_on_the_next_start(commands, error):
+    commands.commands[222] = ["rank"]
+    await commands.start("111")
+    commands.errors = {111: error, 222: error}
+    await commands.start("")
+    assert commands.seen(111) == commands.seen(222) == ["rank", "rank"]
+    commands.errors = {}
+    await commands.start("")
+    assert commands.seen(111) == commands.seen(222) == ["rank"]
+    await commands.start("")
+    assert commands.requests == [("put", None)]
+
+
+@pytest.mark.asyncio
+async def test_server_the_bot_has_left_is_not_asked_again(commands):
+    await commands.start("111")
+    commands.errors = {111: http_error(403, discord.Forbidden)}
+    await commands.start("", guilds=(222,))
+    await commands.start("", guilds=(222,))
+    assert commands.requests == [("put", None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("guild_id", ["abc", "0", "-5", "111"])
+async def test_unusable_guild_id_falls_back_to_global_commands(commands, guild_id):
+    commands.commands[222] = ["rank"]
+    commands.errors = {111: http_error(403, discord.Forbidden)}
+    await commands.start(guild_id)
+    assert commands.seen(111) == commands.seen(222) == ["rank"]

@@ -4,6 +4,7 @@ import { Icon } from "../components/Icon";
 import { ThemeToggle } from "../components/ui/ThemeToggle";
 import { Field } from "../components/ui/Field";
 import { useServerForm } from "../lib/useServerForm";
+import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { TwitchAutoMessages, type AutoMessage } from "../components/TwitchAutoMessages";
 import { TwitchCustomCommands, commandErrors, type CustomCommand } from "../components/TwitchCustomCommands";
 import { TwitchDiagnostics, type Diagnostics } from "../components/TwitchDiagnostics";
@@ -15,11 +16,15 @@ type Settings = {
   max_bet: number; daily_coins: number; auto_messages: AutoMessage[];
   custom_commands: CustomCommand[];
 };
+type Channel = {
+  enabled: boolean; status: string; error: string; connection_error?: string; connection_status?: string;
+  settings: Settings; version: string;
+};
 type Data = {
   authenticated: boolean; configured: boolean; bot_ready: boolean; bot_login: string | null;
   can_setup_bot?: boolean;
   csrf?: string; user?: { id: string; login: string; display_name: string };
-  channel?: { enabled: boolean; status: string; error: string; connection_error?: string; connection_status?: string; settings: Settings };
+  channel?: Channel;
   commands: { usage: string; description: string }[];
   discord_link?: { id: string; name: string; coins: number } | null;
   discord_session?: { id: string; name: string } | null;
@@ -42,18 +47,23 @@ const ERRORS: Record<string, string> = {
   discord_login_required: "Bitte melde dich zuerst auch mit Discord an.",
   account_already_linked: "Eines dieser Konten ist bereits verknüpft. Trenne zuerst die bestehende Verbindung.",
   game_in_progress: "Beende zuerst deine offenen Blackjack-Runden und Duellanfragen.",
+  network: "Keine Verbindung zum Server. Prüfe dein Internet und versuche es noch einmal.",
+  settings_changed: "Nicht gespeichert: Die Einstellungen wurden inzwischen an anderer Stelle geändert, zum Beispiel in einem zweiten Tab.",
 };
 const STATUS: Record<string, string> = {
   connected: "Im Chat verbunden", connecting: "Verbindung wird aufgebaut", disabled: "Bot ist pausiert",
   error: "Verbindung prüfen", reauth: "Erneut anmelden",
 };
 
-async function request(path: string, csrf?: string, body?: unknown): Promise<Data> {
+async function request(path: string, csrf?: string, body?: unknown, version?: string): Promise<Data> {
   const res = await fetch(`/api/twitch/${path}`, {
     credentials: "same-origin", method: body === undefined ? "GET" : "POST",
-    headers: body === undefined ? undefined : { "Content-Type": "application/json", "X-CSRF-Token": csrf ?? "" },
+    headers: body === undefined ? undefined : {
+      "Content-Type": "application/json", "X-CSRF-Token": csrf ?? "",
+      ...(version === undefined ? {} : { "X-Settings-Version": version }),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  }).catch(() => { throw new Error(ERRORS.network); });
   if (!res.ok) {
     const payload = await res.json().catch(() => ({}));
     throw new Error(ERRORS[payload.error] ?? "Die Anfrage konnte nicht abgeschlossen werden. Bitte erneut versuchen.");
@@ -72,19 +82,33 @@ function Toggle({ title, hint, value, onChange }: { title: string; hint: string;
   </label>;
 }
 
-// Die Liste bleibt beim Tippen Rohtext und wird erst zum Absenden zerlegt.
-const readSettings = (settings: Settings | null) => ({ settings, words: settings?.blocked_words.join("\n") ?? "" });
+// Die Liste bleibt beim Tippen Rohtext und wird erst zum Absenden zerlegt. Die Version sagt,
+// auf welchem gespeicherten Stand die Eingaben beruhen. Alles steht in einem Feld, weil useServerForm
+// jedes Feld für sich auffrischt: Die Version wäre sonst neuer als die Eingaben daneben.
+const readSettings = (channel: Channel | null) => ({ input: {
+  settings: channel?.settings ?? null, words: channel?.settings.blocked_words.join("\n") ?? "", version: channel?.version,
+} });
+
+// Der Server speichert Texte ohne Leerraum am Rand.
+const same = (a: unknown, b: unknown) => {
+  const [left, right] = [a, b].map(value => JSON.stringify(value, (_, item) => typeof item === "string" ? item.trim() : item));
+  return left === right;
+};
 
 export default function TwitchChat() {
   const [params] = useSearchParams();
   const [data, setData] = useState<Data | null>(null);
-  const draft = useServerForm(data?.channel?.settings ?? null, readSettings);
-  const { settings, words } = draft.values;
+  const draft = useServerForm(data?.channel ?? null, readSettings);
+  const { settings, words, version } = draft.values.input;
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [loggedOut, setLoggedOut] = useState(false);
+  useUnsavedWarning(draft.dirty && !loggedOut);
+  // Erst nach dem Hook oben: Beim Abmelden wurde schon gefragt.
+  useEffect(() => { if (loggedOut) window.location.assign("/twitch"); }, [loggedOut]);
   const form = useRef<HTMLFormElement>(null);
   const revision = useRef(0);
 
@@ -102,18 +126,21 @@ export default function TwitchChat() {
       }
     };
     void load();
-    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 15000);
-    return () => { active = false; window.clearInterval(timer); };
+    // Beim Zurückkommen sofort laden, sonst beginnt die nächste Änderung auf einem alten Stand.
+    const refresh = () => { if (!document.hidden) void load(); };
+    const timer = window.setInterval(refresh, 15000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
   }, [retry]);
 
   function update<K extends keyof Settings>(key: K, value: Settings[K]) {
-    draft.set(current => current.settings ? { settings: { ...current.settings, [key]: value } } : {});
+    draft.set(({ input }) => input.settings ? { input: { ...input, settings: { ...input.settings, [key]: value } } } : {});
     setNotice("");
   }
 
-  async function action(path: string, body: unknown, success: string, preserveDraft = false) {
+  async function action(path: string, body: unknown, success: string, savesDraft = false) {
     if (busy) return;
-    if (path === "settings" && !preserveDraft) {
+    if (savesDraft) {
       if (form.current && !form.current.reportValidity()) return;
       const index = commandErrors(settings?.custom_commands ?? [], data?.reserved_command_names ?? []).findIndex(Boolean);
       if (index >= 0) {
@@ -125,24 +152,44 @@ export default function TwitchChat() {
     revision.current += 1;
     setBusy(true); setError(""); setNotice("");
     try {
-      const next = await request(path, data?.csrf, body);
+      const next = await request(path, data?.csrf, body, savesDraft ? version : undefined);
       revision.current += 1;
-      if (path === "logout") { window.location.assign("/twitch"); return; }
-      if (path === "settings" && !preserveDraft) draft.saved(draft.values);
+      if (path === "logout") { setLoggedOut(true); return; }
+      if (savesDraft) draft.saved(draft.values);
       setData(next);
       setNotice(success);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Aktion fehlgeschlagen.");
+      setRetry(v => v + 1);
     } finally { setBusy(false); }
   }
 
+  const formSettings = () => ({ ...settings, blocked_words: [...new Set(words.split("\n").map(w => w.trim()).filter(Boolean))] });
+
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    void action("settings", { enabled: data?.channel?.enabled ?? false, settings: { ...settings, blocked_words: words.split("\n").map(w => w.trim()).filter(Boolean) } }, "Einstellungen gespeichert.");
+    void action("settings", { settings: formSettings() }, "Einstellungen gespeichert.", true);
   }
 
   const auth = Boolean(data?.authenticated);
   const channel = data?.channel;
+  const outdated = !busy && draft.dirty && channel !== undefined && channel.version !== version;
+  // Genau diese Eingaben sind schon gespeichert, zum Beispiel weil beim Speichern nur die Antwort verloren ging.
+  if (outdated && same(formSettings(), channel.settings)) {
+    const stored = { input: { ...draft.values.input, version: channel.version } };
+    draft.set(stored);
+    draft.saved(stored);
+    setError("");
+    setNotice("Einstellungen gespeichert.");
+  }
+
+  function loadCurrent() {
+    if (!channel) return;
+    const current = readSettings(channel);
+    draft.set(current);
+    draft.saved(current);
+    setError("");
+  }
   const prefix = settings?.prefix ?? "!";
   const queryError = params.get("error");
   const setupBot = params.get("setup") === "bot";
@@ -155,7 +202,9 @@ export default function TwitchChat() {
           <Link to="/twitch/overlays" className="btn btn-ghost">OBS-Overlays</Link>
           <a href="#commands" className="btn btn-ghost">Commands</a>
           <Link to="/" className="btn btn-ghost">Discord</Link>
-          {auth && <button className="btn btn-ghost" disabled={busy} onClick={() => void action("logout", {}, "")}>Abmelden</button>}
+          {auth && <button className="btn btn-ghost" disabled={busy} onClick={() => {
+            if (!draft.dirty || confirm("Du hast ungespeicherte Änderungen. Trotzdem abmelden?")) void action("logout", {}, "");
+          }}>Abmelden</button>}
           <ThemeToggle />
         </nav>
       </header>
@@ -220,7 +269,9 @@ export default function TwitchChat() {
               <fieldset disabled={busy} className="min-w-0 space-y-6 disabled:opacity-70">
                 <Section title="Yami in deinem Channel">
                   <p className="mb-5 text-muted">{channel.enabled ? `Yami antwortet als ${data?.bot_login ?? "dein Bot"}. Beim Pausieren werden offene Runden abgerechnet.` : "Füge Yami hinzu, damit er auf Commands reagiert und deine aktivierten Chat-Regeln anwendet."}</p>
-                  <button type="button" className={channel.enabled ? "btn btn-ghost" : "btn-primary"} disabled={!channel.enabled && (!data?.configured || !data?.bot_ready)} onClick={() => void action("settings", { enabled: !channel.enabled, settings: channel.enabled ? channel.settings : { ...settings, blocked_words: words.split("\n").map(w => w.trim()).filter(Boolean) } }, channel.enabled ? "Yami ist pausiert. Ungespeicherte Änderungen bleiben im Formular." : "Yami wird mit deinem Chat verbunden. Das kann etwa eine Minute dauern.", channel.enabled)}>{channel.enabled ? "Bot pausieren / entfernen" : "Bot zu meinem Channel hinzufügen"}</button>
+                  <button type="button" className={channel.enabled ? "btn btn-ghost" : "btn-primary"} disabled={!channel.enabled && (!data?.configured || !data?.bot_ready)} onClick={() => void (channel.enabled
+                    ? action("settings", { enabled: false }, "Yami ist pausiert. Ungespeicherte Änderungen bleiben im Formular.")
+                    : action("settings", { enabled: true, settings: formSettings() }, "Yami wird mit deinem Chat verbunden. Das kann etwa eine Minute dauern.", true))}>{channel.enabled ? "Bot pausieren / entfernen" : "Bot zu meinem Channel hinzufügen"}</button>
                   <p className="mt-4 text-sm leading-relaxed text-muted">Mods und du können mit <code>{prefix}title Neuer Titel</code> und <code>{prefix}game Just Chatting</code> die Streaminformationen ändern. Bei einer bestehenden Verbindung einmal die <a href="/twitch/login" className="font-semibold text-violet underline underline-offset-4">Twitch-Freigabe für Titel und Kategorie erneuern</a>. Ohne weiteren Text zeigen die Commands den aktuellen Stand.</p>
                   <div className="mt-6 grid gap-4 sm:grid-cols-2">
                     <Field label="Command-Präfix" htmlFor="twitch-prefix" hint="1–3 Zeichen aus ! ? . $"><input id="twitch-prefix" className="field" required pattern="[!?.$]{1,3}" maxLength={3} value={settings.prefix} onChange={e => update("prefix", e.target.value)} /></Field>
@@ -244,8 +295,12 @@ export default function TwitchChat() {
                 <Section title="AutoMod">
                   <Toggle title="AutoMod aktivieren" hint="Eigene Chat-Filter zusätzlich zu Twitchs integriertem AutoMod. Broadcaster und Moderatoren sind ausgenommen." value={settings.automod_enabled} onChange={v => update("automod_enabled", v)} />
                   <div className="mt-4 space-y-3"><Toggle title="Links filtern" hint="Webadressen aus Zuschauernachrichten entfernen." value={settings.block_links} onChange={v => update("block_links", v)} /><Toggle title="Spam filtern" hint="6 Nachrichten oder 3 gleiche Nachrichten in 8 Sekunden." value={settings.block_spam} onChange={v => update("block_spam", v)} /><Toggle title="Großbuchstaben filtern" hint="Ab 12 Buchstaben und mindestens 80 % Großbuchstaben." value={settings.block_caps} onChange={v => update("block_caps", v)} /></div>
-                  <div className="mt-5 space-y-4"><Field label="Gesperrte Begriffe" htmlFor="twitch-words" hint="Ein Begriff pro Zeile, maximal 100 mit je 80 Zeichen. Treffer auch innerhalb längerer Wörter."><textarea id="twitch-words" rows={4} className="field" value={words} onChange={e => draft.set({ words: e.target.value })} /></Field><Field label="Timeout (Sekunden)" htmlFor="twitch-timeout" hint="0 = nur die Nachricht löschen. Maximal 1.209.600 Sekunden (14 Tage)."><input id="twitch-timeout" type="number" required min={0} max={1209600} className="field" value={settings.timeout_seconds} onChange={e => update("timeout_seconds", Number(e.target.value))} /></Field></div>
+                  <div className="mt-5 space-y-4"><Field label="Gesperrte Begriffe" htmlFor="twitch-words" hint="Ein Begriff pro Zeile, maximal 100 mit je 80 Zeichen. Treffer auch innerhalb längerer Wörter."><textarea id="twitch-words" rows={4} className="field" value={words} onChange={e => draft.set(({ input }) => ({ input: { ...input, words: e.target.value } }))} /></Field><Field label="Timeout (Sekunden)" htmlFor="twitch-timeout" hint="0 = nur die Nachricht löschen. Maximal 1.209.600 Sekunden (14 Tage)."><input id="twitch-timeout" type="number" required min={0} max={1209600} className="field" value={settings.timeout_seconds} onChange={e => update("timeout_seconds", Number(e.target.value))} /></Field></div>
                 </Section>
+                {outdated && <div className="twitch-feedback twitch-feedback-error" role="alert">
+                  <p>Diese Einstellungen wurden inzwischen an anderer Stelle geändert, deine Eingaben lassen sich so nicht speichern. Kopiere, was du behalten möchtest, und lade dann den aktuellen Stand.</p>
+                  <button type="button" className="btn btn-ghost mt-3 whitespace-normal text-left" onClick={loadCurrent}>Meine Eingaben verwerfen und aktuellen Stand laden</button>
+                </div>}
                 <div className="flex flex-wrap items-center gap-4"><button type="submit" className="btn-primary">{busy ? "Wird gespeichert…" : "Einstellungen speichern"}</button><span className="text-sm text-muted" role="status">{draft.dirty ? "Ungespeicherte Änderungen" : "Einstellungen sind gespeichert"}</span></div>
               </fieldset>
             </form>

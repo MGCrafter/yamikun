@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Field } from "./ui/Field";
 
 export type CustomCommand = {
@@ -21,6 +21,16 @@ export function commandErrors(commands: CustomCommand[], reserved: string[]) {
     if (!command.response.trim()) error ||= "Bitte eine Antwort eingeben.";
     return error;
   });
+}
+
+const readAliases = (text: string) => text.toLowerCase().split(",").map(name => name.trim()).filter(Boolean);
+
+function Aliases({ id, aliases, onChange }: { id: string; aliases: string[]; onChange: (aliases: string[]) => void }) {
+  // Beim Tippen bleibt der Rohtext stehen, sonst ließe sich ein Komma nicht mehr löschen.
+  const [text, setText] = useState("");
+  const saved = aliases.join(", ");
+  return <input id={id} className="field" value={readAliases(text).join(", ") === saved ? text : saved} placeholder="dc, community"
+    onBlur={() => setText(saved)} onChange={e => { setText(e.target.value); onChange(readAliases(e.target.value)); }} />;
 }
 
 export function TwitchCustomCommands({ commands, prefix, channel, botName, reserved, onChange }: {
@@ -68,7 +78,7 @@ export function TwitchCustomCommands({ commands, prefix, channel, botName, reser
           <textarea id={`command-response-${command.id}`} className="field" required rows={3} maxLength={500} value={command.response} placeholder="Komm auf unseren Discord: https://…" onChange={e => update(command.id, { response: e.target.value.replace(/[\r\n\t]+/g, " ") })} />
         </Field>
         <Field label="Aliasse (optional)" htmlFor={`command-aliases-${command.id}`} hint="Weitere Namen für dieselbe Antwort, mit Komma trennen. Maximal fünf; sie teilen die Cooldowns.">
-          <input id={`command-aliases-${command.id}`} className="field" value={command.aliases.join(", ")} placeholder="dc, community" onBlur={() => update(command.id, { aliases: command.aliases.filter(Boolean) })} onChange={e => update(command.id, { aliases: e.target.value ? e.target.value.toLowerCase().split(",").map(name => name.trim()) : [] })} />
+          <Aliases id={`command-aliases-${command.id}`} aliases={command.aliases} onChange={aliases => update(command.id, { aliases })} />
         </Field>
         <Field label="Wer darf den Command nutzen?" htmlFor={`command-level-${command.id}`}>
           <select id={`command-level-${command.id}`} className="field" value={command.user_level} onChange={e => update(command.id, { user_level: e.target.value as CustomCommand["user_level"] })}>

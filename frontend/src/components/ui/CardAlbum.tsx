@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { Card } from "../../lib/api";
 
 export type AlbumGame = {
@@ -6,6 +6,7 @@ export type AlbumGame = {
   cards: Card[];
   fusable: Record<string, number>;
   booster_count: number;
+  booster_cost: number;
 };
 
 type AlbumPage = {
@@ -21,7 +22,6 @@ const PAGE_SIZE = 6;
 export function CardAlbum({
   games,
   shards,
-  boosterCost,
   dismantleRewards,
   busy,
   onDismantle,
@@ -29,7 +29,6 @@ export function CardAlbum({
 }: {
   games: AlbumGame[];
   shards: number;
-  boosterCost: number;
   dismantleRewards: Record<string, number>;
   busy: string | null;
   onDismantle: (card: Card) => Promise<boolean>;
@@ -97,6 +96,9 @@ export function CardAlbum({
     window.setTimeout(() => setTurning(null), 620);
   }
 
+  // Was nach dem Zerlegen eines Duplikats übrig ist; das letzte Exemplar bleibt immer.
+  const remaining = Math.max(1, (selected?.count ?? 1) - 1);
+
   async function dismantle() {
     if (!selected) return;
     if (await onDismantle(selected)) setSelected(null);
@@ -146,68 +148,100 @@ export function CardAlbum({
       )}
 
       {selected && (
-        <div className="album-modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && setSelected(null)}>
-          <div className="album-card-dialog" role="dialog" aria-modal="true" aria-label={selected.name}>
-            <div className="album-dialog-preview">
-              {selected.url ? (
-                <div className="album-dialog-image">
-                  <span>{selected.name.slice(0, 1)}</span>
-                  <img src={selected.url} alt={selected.name} onError={(e) => e.currentTarget.remove()} />
-                </div>
-              ) : <span>{selected.name.slice(0, 1)}</span>}
+        <Modal className="album-card-dialog" label={selected.name} onClose={() => setSelected(null)}>
+          <div className="album-dialog-preview">
+            {selected.url ? (
+              <div className="album-dialog-image">
+                <span>{selected.name.slice(0, 1)}</span>
+                <img src={selected.url} alt={selected.name} onError={(e) => e.currentTarget.remove()} />
+              </div>
+            ) : <span>{selected.name.slice(0, 1)}</span>}
+          </div>
+          <div className="album-dialog-body">
+            <button className="album-close" onClick={() => setSelected(null)} aria-label="Schließen">×</button>
+            <div className="album-kicker" style={{ color: selected.color }}>{selected.rarity_label} · Spielkarte</div>
+            <h3>{selected.name}</h3>
+            <p>
+              {(selected.count ?? 0) > 1
+                ? "Diese Karte besitzt du doppelt. Das zusätzliche Exemplar kann sicher in Arkansplitter zerlegt werden."
+                : "Dieses Exemplar bleibt sicher in deinem Album. Erst ein Duplikat kann zerlegt werden."}
+            </p>
+            <div className="album-reward-grid">
+              <div><small>Im Album</small><b>{remaining === 1 ? "1 Exemplar bleibt" : `${remaining} Exemplare bleiben`}</b></div>
+              <div><small>Du erhältst</small><b>✦ {dismantleRewards[selected.rarity] ?? 0} Splitter</b></div>
             </div>
-            <div className="album-dialog-body">
-              <button className="album-close" onClick={() => setSelected(null)} aria-label="Schließen">×</button>
-              <div className="album-kicker" style={{ color: selected.color }}>{selected.rarity_label} · Spielkarte</div>
-              <h3>{selected.name}</h3>
-              <p>
-                {(selected.count ?? 0) > 1
-                  ? "Diese Karte besitzt du doppelt. Das zusätzliche Exemplar kann sicher in Arkansplitter zerlegt werden."
-                  : "Dieses Exemplar bleibt sicher in deinem Album. Erst ein Duplikat kann zerlegt werden."}
-              </p>
-              <div className="album-reward-grid">
-                <div><small>Im Album</small><b>{Math.max(1, (selected.count ?? 1) - ((selected.count ?? 0) > 1 ? 1 : 0))} Exemplar{(selected.count ?? 1) > 2 ? "e" : ""} bleibt</b></div>
-                <div><small>Du erhältst</small><b>✦ {dismantleRewards[selected.rarity] ?? 0} Splitter</b></div>
-              </div>
-              <div className="album-dialog-actions">
-                <button className="btn" onClick={() => setSelected(null)}>Behalten</button>
-                <button
-                  className="album-dismantle"
-                  disabled={(selected.count ?? 0) <= 1 || busy === `dismantle:${selected.id}`}
-                  onClick={dismantle}
-                >
-                  {busy === `dismantle:${selected.id}` ? "Wird zerlegt…" : "✦ Duplikat zerlegen"}
-                </button>
-              </div>
+            <div className="album-dialog-actions">
+              <button className="btn" onClick={() => setSelected(null)}>Behalten</button>
+              <button
+                className="album-dismantle"
+                disabled={(selected.count ?? 0) <= 1 || busy === `dismantle:${selected.id}`}
+                onClick={dismantle}
+              >
+                {busy === `dismantle:${selected.id}` ? "Wird zerlegt…" : "✦ Duplikat zerlegen"}
+              </button>
             </div>
           </div>
-        </div>
+        </Modal>
       )}
 
       {exchangeOpen && (
-        <div className="album-modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && setExchangeOpen(false)}>
-          <div className="album-exchange" role="dialog" aria-modal="true" aria-label="Booster-Tauschkammer">
-            <button className="album-close" onClick={() => setExchangeOpen(false)} aria-label="Schließen">×</button>
-            <div className="album-kicker">Tauschkammer</div>
-            <h3>Arkansplitter gegen Spiel-Booster</h3>
-            <p>Der Booster landet im vorhandenen Booster-Inventar und kann auch über <code>/booster opengame</code> geöffnet werden.</p>
-            <div className="album-booster-grid">
-              {games.filter((game) => game.game !== "Ohne Spiel").map((game, index) => (
-                <article className="album-booster" key={game.game} style={{ ["--pack-hue" as string]: `${268 + (index % 4) * 34}` } as CSSProperties}>
-                  <div className="album-pack"><span>Y</span><small>{game.game}</small></div>
-                  <h4>{game.game}</h4>
-                  <p>{game.cards.length} mögliche Karten · {game.booster_count} im Inventar</p>
-                  <div><b>✦ {boosterCost.toLocaleString("de-DE")}</b><button
-                    disabled={shards < boosterCost || busy === `exchange:${game.game}`}
-                    onClick={() => onExchange(game)}
-                  >{busy === `exchange:${game.game}` ? "Tauscht…" : "Eintauschen"}</button></div>
-                </article>
-              ))}
-            </div>
+        <Modal className="album-exchange" label="Booster-Tauschkammer" onClose={() => setExchangeOpen(false)}>
+          <button className="album-close" onClick={() => setExchangeOpen(false)} aria-label="Schließen">×</button>
+          <div className="album-kicker">Tauschkammer</div>
+          <h3>Arkansplitter gegen Spiel-Booster</h3>
+          <p>Der Booster landet im vorhandenen Booster-Inventar und kann auch über <code>/booster opengame</code> geöffnet werden.</p>
+          <div className="album-booster-grid">
+            {games.filter((game) => game.game !== "Ohne Spiel").map((game, index) => (
+              <article className="album-booster" key={game.game} style={{ ["--pack-hue" as string]: `${268 + (index % 4) * 34}` } as CSSProperties}>
+                <div className="album-pack"><span>Y</span><small>{game.game}</small></div>
+                <h4>{game.game}</h4>
+                <p>{game.cards.length} mögliche Karten · {game.booster_count} im Inventar</p>
+                <div><b>✦ {game.booster_cost.toLocaleString("de-DE")}</b><button
+                  disabled={shards < game.booster_cost || busy === `exchange:${game.game}`}
+                  onClick={() => onExchange(game)}
+                >{busy === `exchange:${game.game}` ? "Tauscht…" : "Eintauschen"}</button></div>
+              </article>
+            ))}
           </div>
-        </div>
+        </Modal>
       )}
     </section>
+  );
+}
+
+/** Dialog über dem Album: holt den Tastaturfokus herein, hält ihn fest und gibt ihn beim Schließen zurück. */
+function Modal({ className, label, onClose, children }: {
+  className: string;
+  label: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    box.current?.focus();
+    const onTab = (event: KeyboardEvent) => {
+      if (event.key !== "Tab" || !box.current) return;
+      const items = [...box.current.querySelectorAll<HTMLElement>("button:not(:disabled)")];
+      const at = items.indexOf(document.activeElement as HTMLElement);
+      // Auch wenn der Fokus verloren ging, etwa weil der gedrückte Knopf gerade gesperrt ist.
+      if (event.shiftKey ? at <= 0 : at === -1 || at === items.length - 1) {
+        event.preventDefault();
+        items[event.shiftKey ? items.length - 1 : 0]?.focus();
+      }
+    };
+    document.addEventListener("keydown", onTab);
+    return () => {
+      document.removeEventListener("keydown", onTab);
+      before?.focus();
+    };
+  }, []);
+  return (
+    <div className="album-modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div ref={box} tabIndex={-1} className={`${className} outline-none`} role="dialog" aria-modal="true" aria-label={label}>
+        {children}
+      </div>
+    </div>
   );
 }
 

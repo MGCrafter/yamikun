@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import urllib.parse
 
 from cogs.gamecards import RARITIES, RARITY_ORDER
@@ -73,10 +74,34 @@ def local_static_url(url: str | None) -> str | None:
     return raw
 
 
+IMAGE_URL_MAX = 2048  # mehr nimmt Discord in einem Embed nicht an
+_HOST = re.compile(r"[\w-]+(\.[\w-]+)+\.?", re.ASCII)
+
+
 def is_http_url(url: str) -> bool:
-    """True nur für echte http(s)-URLs (blockt javascript:/data:/file:)."""
+    """True nur für http(s)-URLs, die Discord als Bildadresse annimmt.
+
+    Blockt auch javascript:/data:/file:. Leerzeichen, Steuerzeichen oder zu lange Adressen
+    ließen die ganze Nachricht scheitern.
+    """
+    raw = url.strip()
+    if len(raw) > IMAGE_URL_MAX or re.search(r'[\s\x00-\x1f\x7f\\<>"]', raw):
+        return False
     try:
-        parsed = urllib.parse.urlparse(url.strip())
+        parsed = urllib.parse.urlsplit(raw)
+        parsed.port  # wirft bei einem ungültigen Port
     except ValueError:
         return False
-    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+    return parsed.scheme in ("http", "https") and bool(_HOST.fullmatch(parsed.hostname or ""))
+
+
+def is_panel_page(url: str, hosts: set[str]) -> bool:
+    """True für Adressen des Panels selbst, hinter denen keine Bilddatei liegt.
+
+    Als Bild eingebunden ruft sie der Browser jedes Betrachters auf, zum Beispiel /logout.
+    """
+    parsed = urllib.parse.urlsplit(url.strip())
+    if (parsed.hostname or "").rstrip(".") not in hosts:
+        return False
+    path = urllib.parse.unquote(parsed.path)
+    return not path.startswith(("/static/", "/assets/")) or ".." in path.split("/")

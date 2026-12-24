@@ -94,7 +94,7 @@ export default function Audit() {
               <span className="tc-dot" style={{ background: CAT_COLOR[s.key] }} />
               <span className="tc-label">{s.label}</span>
               <label className="switch">
-                <input type="checkbox" checked={s.enabled} onChange={() => toggle(s)} />
+                <input type="checkbox" aria-label={`${s.label} protokollieren`} checked={s.enabled} onChange={() => toggle(s)} />
                 <span className="track" />
                 <span className="thumb" />
               </label>
@@ -116,11 +116,11 @@ export default function Audit() {
 
       <Panel title={`Verlauf (${data.entries.length})`}>
         <div className="mb-4 flex flex-wrap items-center gap-2">
-          <button className="filter-pill" data-on={filter === ""} onClick={() => setFilter("")}>
+          <button className="filter-pill" data-on={filter === ""} aria-pressed={filter === ""} onClick={() => setFilter("")}>
             Alle
           </button>
           {data.settings.map((s) => (
-            <button key={s.key} className="filter-pill" data-on={filter === s.key} onClick={() => setFilter(s.key)}>
+            <button key={s.key} className="filter-pill" data-on={filter === s.key} aria-pressed={filter === s.key} onClick={() => setFilter(s.key)}>
               {s.label}
             </button>
           ))}

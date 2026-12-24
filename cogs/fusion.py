@@ -19,7 +19,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from cogs.gamecards import RARITIES, build_game_catalog, build_full_catalog
+from cogs.gamecards import RARITIES, build_game_catalog, game_choices
 
 FUSE_COST = 5
 # Aufstiegs-Kette (Mythic bewusst NICHT enthalten → kein Mythic per Fusion).
@@ -73,10 +73,11 @@ def fuse_game(db, guild_id: int, user_id: int, game: str, from_rarity: str) -> d
     if err:
         return {"ok": False, "error": err}
     plan, target_pool, _to = res
-    for cid, amt in plan.items():
-        db.remove_card(guild_id, user_id, cid, amt)
     result_cid = random.choice(target_pool)
-    db.add_card(guild_id, user_id, result_cid)
+    with db.transaction():
+        for cid, amt in plan.items():
+            db.remove_card(guild_id, user_id, cid, amt)
+        db.add_card(guild_id, user_id, result_cid)
     name, rarity, url = catalog[result_cid]
     return {"ok": True, "result": {"id": result_cid, "name": name, "rarity": rarity, "url": url}}
 
@@ -90,10 +91,11 @@ def fuse_yami(db, guild_id: int, user_id: int, from_rarity: str) -> dict:
     if err:
         return {"ok": False, "error": err}
     plan, target_pool, _to = res
-    for cid, amt in plan.items():
-        db.remove_server_card_owned(guild_id, user_id, cid, amt)
     result_cid = random.choice(target_pool)
-    db.add_server_card_owned(guild_id, user_id, result_cid)
+    with db.transaction():
+        for cid, amt in plan.items():
+            db.remove_server_card_owned(guild_id, user_id, cid, amt)
+        db.add_server_card_owned(guild_id, user_id, result_cid)
     name, rarity, url = catalog[result_cid]
     return {"ok": True, "result": {"id": result_cid, "name": name, "rarity": rarity, "url": url}}
 
@@ -129,21 +131,9 @@ def _result_embed(member: discord.abc.User, from_rarity: str, result: dict, sour
 async def _owned_game_autocomplete(interaction: discord.Interaction, current: str):
     db = interaction.client.db  # type: ignore[attr-defined]
     owned = db.get_collection(interaction.guild_id, interaction.user.id)
-    catalog = build_full_catalog(db, interaction.guild_id)
-    games = sorted({
-        g for cid in owned
-        for g in [_game_of_card(db, interaction.guild_id, cid)]
-        if g and current.lower() in g.lower()
-    })
-    _ = catalog  # nur zur Klarheit
-    return [app_commands.Choice(name=g[:100], value=g) for g in games][:25]
-
-
-def _game_of_card(db, guild_id: int, card_id: str) -> str | None:
-    for cid, _n, _r, _u, game in db.list_custom_cards(guild_id):
-        if cid == card_id:
-            return game
-    return None
+    # Den Katalog nur einmal lesen: Vorschläge laufen bei jedem getippten Buchstaben.
+    cards = db.list_custom_cards(interaction.guild_id)
+    return game_choices(sorted({game for cid, _n, _r, _u, game in cards if game and cid in owned}), current)
 
 
 class FusionCog(commands.Cog):

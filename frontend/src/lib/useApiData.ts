@@ -20,26 +20,27 @@ function write(path: string, entry: Entry) {
   listeners.get(path)?.forEach((notify) => notify());
 }
 
-async function load(path: string, onRefreshError: (error: unknown) => void) {
+/** `current` ist false, wenn inzwischen eine neuere Anfrage oder ein Speichern zählt. */
+async function load(path: string): Promise<Entry & { current: boolean }> {
   const request = Symbol(path);
   latest.set(path, request);
   if (read(path).error) write(path, EMPTY); // Fehleransicht → Ladeanzeige
-  try {
-    const data = await api.get(path);
-    if (latest.get(path) === request) write(path, { data, error: null });
-  } catch (error) {
-    if (latest.get(path) !== request) return;
-    if (read(path).data) onRefreshError(error);
-    else write(path, { data: null, error });
-  } finally {
-    if (latest.get(path) === request) latest.delete(path);
+  const result: Entry = await api.get(path).then(
+    (data) => ({ data, error: null }),
+    (error) => ({ data: null, error }),
+  );
+  const current = latest.get(path) === request;
+  if (current) {
+    latest.delete(path);
+    if (!result.error || !read(path).data) write(path, result);
   }
+  return { ...result, current };
 }
 
 /**
  * Lädt einen GET-Endpunkt. Solange `data` null ist, zeigt die Seite <LoadState>.
  * Schlägt nur eine Aktualisierung fehl, bleiben die bisherigen Daten stehen und
- * ein Hinweis erscheint.
+ * ein Hinweis erscheint. Kommt jemand zum Tab zurück, wird neu geladen.
  */
 export function useApiData<T extends object>(path: string) {
   const { push } = useToast();
@@ -51,10 +52,17 @@ export function useApiData<T extends object>(path: string) {
   const { data, error } = useSyncExternalStore(subscribe, () => read(path));
 
   /** Holt den aktuellen Stand; die Seite bleibt dabei stehen. */
-  const reload = useCallback(
-    () => load(path, (e) => push("err", `Aktualisieren fehlgeschlagen: ${errText(e)}`)),
-    [path, push],
-  );
+  const reload = useCallback(async () => {
+    const { error, current } = await load(path);
+    if (error && current && read(path).data) push("err", `Aktualisieren fehlgeschlagen: ${errText(error)}`);
+  }, [path, push]);
+
+  /** Wie reload, liefert die Daten aber zurück und wirft bei einem Fehler. Für den Stand direkt vor dem Speichern. */
+  const fresh = useCallback(async () => {
+    const { data, error } = await load(path);
+    if (error) throw error;
+    return data as T;
+  }, [path]);
 
   /** Trägt gespeicherte Änderungen ein. Noch laufende, ältere Antworten zählen dann nicht mehr. */
   const patch = useCallback((changes: Partial<T>) => {
@@ -64,8 +72,18 @@ export function useApiData<T extends object>(path: string) {
 
   useEffect(() => {
     // Läuft schon eine Anfrage, reicht deren Antwort.
+    const refresh = () => {
+      if (!document.hidden && !latest.has(path)) void reload();
+    };
     if (!latest.has(path)) void reload();
+    // focus zusätzlich: Bei zwei Fenstern nebeneinander ist keines je verborgen.
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, [path, reload]);
 
-  return { data: data as T | null, error, reload, patch };
+  return { data: data as T | null, error, reload, fresh, patch };
 }

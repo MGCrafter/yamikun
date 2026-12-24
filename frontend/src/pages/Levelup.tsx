@@ -9,6 +9,7 @@ import { PageHeader, Panel, InfoBanner } from "../components/common";
 import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
 import { knownId, useServerForm } from "../lib/useServerForm";
+import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { useValidation } from "../lib/useValidation";
 import { DiscordMarkdown } from "../components/DiscordMarkdown";
 import { maxLen, DISCORD } from "../lib/validators";
@@ -39,13 +40,14 @@ export default function Levelup() {
   const { gid } = useParams();
   const { me } = useAuth();
   const { push } = useToast();
-  const { data, error, reload, patch } = useApiData<LevelupData>(`/api/g/${gid}/levelup`);
+  const { data, error, reload, fresh, patch } = useApiData<LevelupData>(`/api/g/${gid}/levelup`);
 
   const form = useServerForm(data, read);
   const { channelId, message, ping } = form.values;
   const [busy, setBusy] = useState(false);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const v = useValidation({ message }, { message: [maxLen(DISCORD.MESSAGE)] });
+  useUnsavedWarning(form.dirty);
 
   if (!data) return <LoadState error={error} onRetry={reload} />;
 
@@ -76,8 +78,10 @@ export default function Levelup() {
     if (!v.validateAll()) return;
     setBusy(true);
     try {
+      const values = form.merged(await fresh());
+      const { channelId, message, ping } = values;
       await api.post(`/api/g/${gid}/levelup`, { channel_id: channelId, message, ping });
-      form.saved(form.values);
+      form.saved(values);
       patch({ channel_id: channelId || null, message, ping });
       push("ok", "Level-Up-Einstellungen gespeichert.");
     } catch (err) {
@@ -94,7 +98,7 @@ export default function Levelup() {
         <InfoBanner>Ohne Channel werden keine Level-Up-Meldungen gepostet.</InfoBanner>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Panel title="Einstellungen">
           <label className="mb-5 flex flex-col gap-2 label">
             Channel
@@ -116,7 +120,7 @@ export default function Levelup() {
               </span>
             </span>
             <label className="switch">
-              <input type="checkbox" checked={ping} onChange={() => form.set({ ping: !ping })} />
+              <input type="checkbox" aria-label="User pingen" checked={ping} onChange={() => form.set({ ping: !ping })} />
               <span className="track" />
               <span className="thumb" />
             </label>
@@ -133,6 +137,7 @@ export default function Levelup() {
           <Field error={v.showError("message")}>
             <textarea
               ref={taRef}
+              aria-label="Nachricht"
               className="field min-h-[110px] resize-y font-sans"
               value={message}
               onChange={(e) => form.set({ message: e.target.value })}

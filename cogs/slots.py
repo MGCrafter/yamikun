@@ -6,13 +6,14 @@ mit dem übrigen Wirtschaftssystem.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import random
 
 import discord
 from discord import app_commands
 from discord.ext import commands
+
+from cogs.results import play_animation
 
 logger = logging.getLogger("oaken-tower-bot")
 
@@ -142,13 +143,9 @@ class SlotsCog(commands.Cog):
             return embed
 
         # Gestaffelte Animation: erst alle drehen, dann Walze für Walze stoppen.
-        await interaction.response.send_message(embed=build(0))
-        message = await interaction.original_response()
-        for shown in (1, 2):
-            await asyncio.sleep(REEL_DELAY)
-            await message.edit(embed=build(shown))
-        await asyncio.sleep(REEL_DELAY)
-        await message.edit(embed=build(3, final=True))
+        await play_animation(
+            interaction, [build(shown) for shown in range(3)], build(3, final=True), REEL_DELAY
+        )
 
 
 async def setup(bot: commands.Bot) -> None:

@@ -52,6 +52,7 @@ function UserDetail({ gid, uid, onBack }: { gid: string; uid: string; onBack: ()
   const { me } = useAuth();
   const { data, error, reload } = useApiData<InventoryUser>(`/api/g/${gid}/inventory/user/${uid}`);
   if (!data) return <LoadState error={error} onRetry={reload} />;
+  const canRemove = me?.can_manage_global_assets;
 
   async function remove(card: Card, kind: "game" | "yami") {
     if (!confirm(`„${card.name}“ komplett aus dem Inventar entfernen?`)) return;
@@ -63,17 +64,6 @@ function UserDetail({ gid, uid, onBack }: { gid: string; uid: string; onBack: ()
       push("err", errText(err));
     }
   }
-
-  const Grid = ({ cards, kind }: { cards: Card[]; kind: "game" | "yami" }) =>
-    cards.length === 0 ? (
-      <EmptyState>{kind === "yami" ? "Keine Yami-Karten." : "Keine Sammelkarten."}</EmptyState>
-    ) : (
-      <div className="card-grid">
-        {cards.map((c, i) => (
-          <CardTile key={c.id} card={c} index={i} onDelete={me?.can_manage_global_assets ? (card) => remove(card, kind) : undefined} />
-        ))}
-      </div>
-    );
 
   return (
     <>
@@ -88,11 +78,24 @@ function UserDetail({ gid, uid, onBack }: { gid: string; uid: string; onBack: ()
         </div>
       </div>
       <Panel title="🎴 Sammelkarten">
-        <Grid cards={data.game_cards} kind="game" />
+        <Grid cards={data.game_cards} empty="Keine Sammelkarten." onDelete={canRemove ? (card) => remove(card, "game") : undefined} />
       </Panel>
       <Panel title="✨ Yami-Karten">
-        <Grid cards={data.yami_cards} kind="yami" />
+        <Grid cards={data.yami_cards} empty="Keine Yami-Karten." onDelete={canRemove ? (card) => remove(card, "yami") : undefined} />
       </Panel>
     </>
+  );
+}
+
+// Außerhalb von UserDetail: Dort wäre es bei jedem Zeichnen eine neue Komponente, und alle
+// Karten würden bei jeder Meldung neu einblenden.
+function Grid({ cards, empty, onDelete }: { cards: Card[]; empty: string; onDelete?: (card: Card) => void }) {
+  if (cards.length === 0) return <EmptyState>{empty}</EmptyState>;
+  return (
+    <div className="card-grid">
+      {cards.map((c, i) => (
+        <CardTile key={c.id} card={c} index={i} onDelete={onDelete} />
+      ))}
+    </div>
   );
 }

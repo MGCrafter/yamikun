@@ -131,6 +131,10 @@ def sync_user_achievements(
 
 def user_achievement_payload(db, guild_id: int, user_id: int) -> list[dict]:
     sync_user_achievements(db, guild_id, user_id)
+    return _stored_achievement_payload(db, guild_id, user_id)
+
+
+def _stored_achievement_payload(db, guild_id: int, user_id: int) -> list[dict]:
     snapshot = db.achievement_snapshot(guild_id, user_id)
     unlocked = db.get_unlocked_achievements(user_id)
     return [achievement_payload(item, snapshot, unlocked.get(item.key)) for item in ACHIEVEMENTS]
@@ -138,7 +142,11 @@ def user_achievement_payload(db, guild_id: int, user_id: int) -> list[dict]:
 
 def friend_achievement_payload(db, guild_id: int, user_id: int) -> list[dict]:
     """Öffentliche Vergleichsansicht; geheime Erfolge verlassen die API nie."""
-    return [item for item in user_achievement_payload(db, guild_id, user_id) if not item["secret"]]
+    # Nur lesen: Beim Freischalten ginge die Meldung an den Freund verloren. Der allererste
+    # Abgleich ist ohnehin still und trägt alte Erfolge nach.
+    if not db.achievements_initialized(user_id):
+        sync_user_achievements(db, guild_id, user_id)
+    return [item for item in _stored_achievement_payload(db, guild_id, user_id) if not item["secret"]]
 
 
 def _bar(percent: int, width: int = 10) -> str:

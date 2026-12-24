@@ -16,19 +16,22 @@ import datetime
 import logging
 import re
 import time
+from collections.abc import Iterable
 
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
 from cogs.pages import send_pages, split_text
-from cogs.permissions import global_owner_ids, require_global_owner
+from cogs.permissions import global_owner_ids, guild_permissions_required, require_global_owner, require_writable
+from cogs.results import answer_click
 
 logger = logging.getLogger("oaken-tower-bot")
 
 DEFAULT_INTERVAL_MIN = 30  # Minuten pro Karte (Standard für neue Spiele)
 DEFAULT_DAILY_CAP = 12     # max. Karten/Tag (Standard für neue Spiele)
 SETTLE_MINUTES = 10.0
+NAME_MAX = 100             # Karten- und Spielnamen stehen in Discord-Auswahllisten
 
 
 def reward_limits(guild: discord.Guild, interval_min: int, daily_cap: int) -> tuple[int, int]:
@@ -126,9 +129,20 @@ async def _custom_card_autocomplete(interaction: discord.Interaction, current: s
     ][:25]
 
 
+def game_choices(games: Iterable[str], current: str) -> list[app_commands.Choice[str]]:
+    """Vorschläge für Spielnamen.
+
+    Zu lange Namen aus der Zeit vor der Längengrenze fehlen hier und müssen getippt werden.
+    Discord würde sonst die ganze Liste ablehnen.
+    """
+    cur = current.lower()
+    return [
+        app_commands.Choice(name=g, value=g) for g in games if cur in g.lower() and len(g) <= NAME_MAX
+    ][:25]
+
+
 async def _game_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
-    games = interaction.client.db.list_reward_games(interaction.guild_id)  # type: ignore[attr-defined]
-    return [app_commands.Choice(name=g[:100], value=g) for g in games if current.lower() in g][:25]
+    return game_choices(interaction.client.db.list_reward_games(interaction.guild_id), current)  # type: ignore[attr-defined]
 
 
 def _collection_choices(
@@ -235,6 +249,9 @@ class TradeOfferSelect(discord.ui.Select):
                 "Nur die angefragte Person wählt hier eine Karte.", ephemeral=True
             )
             return
+        if view.finished:
+            await interaction.response.defer()
+            return
         view.partner_card = self.values[0]
         view.confirmed.clear()  # neue Auswahl → beide müssen erneut bestätigen
         await interaction.response.edit_message(embed=view.embed(), view=view)
@@ -267,6 +284,8 @@ class TradeView(discord.ui.View):
         self.coins = coins  # Coins, die der Initiator zusätzlich an den Partner zahlt
         self.confirmed: set[int] = set()
         self.message: discord.Message | None = None
+        # Klicks, die beim Abschluss schon warten, hält stop() nicht mehr auf. Deshalb prüfen
+        # alle Buttons zuerst dieses Feld.
         self.finished = False
         self.add_item(TradeOfferSelect(partner_options))
 
@@ -312,16 +331,16 @@ class TradeView(discord.ui.View):
             return False
         return True
 
-    async def _finish(self, view_disabled: bool = True) -> None:
+    def _finish(self) -> None:
         self.finished = True
-        if view_disabled:
-            for child in self.children:
-                child.disabled = True  # type: ignore[attr-defined]
+        for child in self.children:
+            child.disabled = True  # type: ignore[attr-defined]
         self.stop()
 
     async def on_timeout(self) -> None:
         if self.finished:
             return
+        self.finished = True
         for child in self.children:
             child.disabled = True  # type: ignore[attr-defined]
         if self.message is not None:
@@ -332,6 +351,9 @@ class TradeView(discord.ui.View):
 
     @discord.ui.button(label="Annehmen", emoji="✅", style=discord.ButtonStyle.success)
     async def accept(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        if self.finished:
+            await interaction.response.defer()
+            return
         if self.partner_card is None:
             await interaction.response.send_message(
                 f"{self.partner.mention} muss zuerst eine Karte auswählen.", ephemeral=True
@@ -343,7 +365,7 @@ class TradeView(discord.ui.View):
                 interaction.guild_id, self.initiator.id, self.initiator_card,
                 self.partner.id, self.partner_card, self.coins,
             )
-            await self._finish()
+            self._finish()
             if ok:
                 coin = self.cog._coin(self.initiator.guild)
                 partner_gets = self._initiator_offer()
@@ -356,9 +378,10 @@ class TradeView(discord.ui.View):
                     ),
                     color=0x2ECC71,
                 )
-                await interaction.response.edit_message(content=None, embed=done, view=self)
+                await answer_click(interaction, self.message, content=None, embed=done, view=self)
             else:
-                await interaction.response.edit_message(
+                await answer_click(
+                    interaction, self.message,
                     content="⚠️ Handel fehlgeschlagen — jemandem fehlen Karte oder Coins.",
                     embed=None, view=self,
                 )
@@ -367,9 +390,13 @@ class TradeView(discord.ui.View):
 
     @discord.ui.button(label="Ablehnen", emoji="❌", style=discord.ButtonStyle.danger)
     async def decline(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
-        await self._finish()
-        await interaction.response.edit_message(
-            content=f"❌ Handel von {interaction.user.mention} abgebrochen.", embed=None, view=self
+        if self.finished:
+            await interaction.response.defer()
+            return
+        self._finish()
+        await answer_click(
+            interaction, self.message,
+            content=f"❌ Handel von {interaction.user.mention} abgebrochen.", embed=None, view=self,
         )
 
 
@@ -392,6 +419,7 @@ class ConfirmDiscardView(discord.ui.View):
         self.card_name = card_name
         self.amount = amount
         self.message: discord.Message | None = None
+        self.done = False
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.user_id:
@@ -399,7 +427,24 @@ class ConfirmDiscardView(discord.ui.View):
             return False
         return True
 
+    async def _decide(self, interaction: discord.Interaction) -> bool:
+        """Legt die Antwort fest; False, wenn es schon eine gibt.
+
+        stop() allein reicht nicht: Klicks, die dann schon warten, laufen trotzdem.
+        """
+        if self.done:
+            await interaction.response.defer()
+            return False
+        self.done = True
+        self.stop()
+        for child in self.children:
+            child.disabled = True  # type: ignore[attr-defined]
+        return True
+
     async def on_timeout(self) -> None:
+        if self.done:
+            return
+        self.done = True
         for child in self.children:
             child.disabled = True  # type: ignore[attr-defined]
         if self.message is not None:
@@ -410,25 +455,24 @@ class ConfirmDiscardView(discord.ui.View):
 
     @discord.ui.button(label="Entfernen", emoji="🗑️", style=discord.ButtonStyle.danger)
     async def confirm(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
-        self.stop()  # ein zweiter Klick darf nicht noch einmal entfernen
+        if not await self._decide(interaction):
+            return
         db = self.cog.db
         owned = db.get_collection(interaction.guild_id, self.user_id).get(self.card_id, 0)
         remaining = db.remove_card(interaction.guild_id, self.user_id, self.card_id, self.amount)
         removed = owned - remaining
-        for child in self.children:
-            child.disabled = True  # type: ignore[attr-defined]
         rest = f" Verbleibend: **{remaining}×**." if remaining else ""
-        await interaction.response.edit_message(
+        await answer_click(
+            interaction, self.message,
             content=f"🗑️ **{removed}× {self.card_name}** aus deiner Sammlung entfernt.{rest}",
             embed=None, view=self,
         )
 
     @discord.ui.button(label="Abbrechen", emoji="↩️", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
-        self.stop()
-        for child in self.children:
-            child.disabled = True  # type: ignore[attr-defined]
-        await interaction.response.edit_message(content="↩️ Abgebrochen.", embed=None, view=self)
+        if not await self._decide(interaction):
+            return
+        await answer_click(interaction, self.message, content="↩️ Abgebrochen.", embed=None, view=self)
 
 
 class RewardServerSelect(discord.ui.Select):
@@ -481,7 +525,17 @@ class RewardServerSelect(discord.ui.Select):
 class RewardServerView(discord.ui.View):
     def __init__(self, db, user_id: int, guilds: list[discord.Guild], current: int | None) -> None:
         super().__init__(timeout=120)
-        self.add_item(RewardServerSelect(db, user_id, guilds, current))
+        self.message: discord.Message | None = None
+        self.select = RewardServerSelect(db, user_id, guilds, current)
+        self.add_item(self.select)
+
+    async def on_timeout(self) -> None:
+        self.select.disabled = True
+        if self.message is not None:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass
 
 
 class GameCardsCog(commands.Cog):
@@ -613,6 +667,10 @@ class GameCardsCog(commands.Cog):
         await self.bot.wait_until_ready()
 
     async def _credit(self, guild: discord.Guild, member: discord.Member, seconds: float, game: str | None) -> None:
+        # Der Loop rechnet alle SETTLE_MINUTES ab. Liegt viel mehr dazwischen, stand der Rechner
+        # still, und gespielt wurde höchstens eine Runde lang.
+        if seconds > 2 * SETTLE_MINUTES * 60:
+            seconds = SETTLE_MINUTES * 60
         secs = int(seconds)
         if secs <= 0:
             return
@@ -633,7 +691,10 @@ class GameCardsCog(commands.Cog):
             granted += 1
         if granted_today >= daily_cap:
             acc = min(acc, interval - 1)
-        self.db.set_playtime(guild.id, member.id, acc, day, granted_today, game)
+        pack_type = "game:" + (game or "").strip().lower()
+        with self.db.transaction():  # ohne Packs darf auch die Spielzeit nicht verbraucht sein
+            self.db.set_playtime(guild.id, member.id, acc, day, granted_today, game)
+            total = self.db.add_packs(guild.id, member.id, pack_type, granted) if granted else 0
         if granted <= 0:
             return
         # Statt direkter Karte gibt es jetzt Spiel-Booster-Packs, die der User selbst öffnet.
@@ -641,8 +702,6 @@ class GameCardsCog(commands.Cog):
 
         from cogs.uiembeds import reward_embed, LIME
 
-        pack_type = "game:" + (game or "").strip().lower()
-        total = self.db.add_packs(guild.id, member.id, pack_type, granted)
         emote = resolve_booster_emoji(guild, self.db, game or "")
         embed = reward_embed(
             badge="⚡  REWARD FREIGESCHALTET",
@@ -878,6 +937,7 @@ class GameCardsCog(commands.Cog):
         )
         view = RewardServerView(self.db, uid, guilds, current)
         await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+        view.message = await interaction.original_response()
 
     # --- Mod-Konfiguration /gamereward ----------------------------------------
 
@@ -900,10 +960,14 @@ class GameCardsCog(commands.Cog):
     async def addgame(
         self,
         interaction: discord.Interaction,
-        spiel: str,
+        spiel: app_commands.Range[str, 1, NAME_MAX],
         intervall: app_commands.Range[int, 1, 1440] = DEFAULT_INTERVAL_MIN,
         tageslimit: app_commands.Range[int, 1, 100] = DEFAULT_DAILY_CAP,
     ) -> None:
+        spiel = spiel.strip()  # mit Leerzeichen passt der Name nicht zur Discord-Aktivität
+        if not spiel:
+            await interaction.response.send_message("⚠️ Der Spielname darf nicht leer sein.", ephemeral=True)
+            return
         wanted = (intervall, tageslimit)
         intervall, tageslimit = reward_limits(interaction.guild, intervall, tageslimit)
         self.db.add_reward_game(interaction.guild_id, spiel, intervall, tageslimit)
@@ -927,6 +991,7 @@ class GameCardsCog(commands.Cog):
     @app_commands.describe(spiel="Welches Spiel entfernen?")
     @app_commands.autocomplete(spiel=_game_autocomplete)
     async def removegame(self, interaction: discord.Interaction, spiel: str) -> None:
+        spiel = spiel.strip()
         if self.db.remove_reward_game(interaction.guild_id, spiel):
             await interaction.response.send_message(f"🗑️ **{spiel}** entfernt.", ephemeral=True)
         else:
@@ -944,24 +1009,17 @@ class GameCardsCog(commands.Cog):
             aliases_by_game.setdefault(game, []).append(alias)
         status = "🟢 aktiv" if self.bot.intents.presences else "🔴 Presence Intent aus"
 
-        def _line(g: str, iv: int, cap: int, emoji: str | None) -> str:
-            from cogs.booster import resolve_booster_emoji
-            em = resolve_booster_emoji(interaction.guild, self.db, g)
-            alias_txt = ""
-            if aliases_by_game.get(g):
-                alias_txt = "\n  ↳ Alias: " + ", ".join(f"`{a}`" for a in aliases_by_game[g])
-            return f"• {em} **{g}** — 1 Booster / {iv} Min · max. {cap}/Tag{alias_txt}"
+        from cogs.booster import resolve_booster_emoji
 
-        text = (
-            "\n".join(_line(g, iv, cap, emoji) for g, iv, cap, emoji in games)
-            if games else "_keine eingetragen_"
-        )
-        embed = discord.Embed(
-            title="🎮 Booster-Belohnungs-Spiele",
-            description=f"{text}\n\nTracking: {status}",
-            color=0x7C3AED,
-        )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        lines: list[str] = []
+        for g, iv, cap, _emoji in games:
+            em = resolve_booster_emoji(interaction.guild, self.db, g)
+            lines.append(f"• {em} **{g}** — 1 Booster / {iv} Min · max. {cap}/Tag")
+            names = [f"`{a}`" for a in aliases_by_game.get(g, [])]
+            lines += [f"  ↳ Alias: {part}" for part in split_text(names, 1000, ", ")]
+        embed = discord.Embed(title="🎮 Booster-Belohnungs-Spiele", color=0x7C3AED)
+        embed.set_footer(text=f"Tracking: {status}")
+        await send_pages(interaction, embed, lines or ["_keine eingetragen_"], ephemeral=True)
 
     @gamereward.command(
         name="addalias",
@@ -1010,9 +1068,12 @@ class GameCardsCog(commands.Cog):
 
     @gamereward.command(name="setchannel", description="Channel für Karten-Drop-Meldungen (ohne Angabe: DMs).")
     @app_commands.describe(channel="Zielchannel — ohne Angabe gehen Drops wieder per DM raus")
+    @guild_permissions_required(manage_guild=True)
     async def setchannel(
         self, interaction: discord.Interaction, channel: discord.TextChannel | None = None
     ) -> None:
+        if channel and not await require_writable(interaction, channel):
+            return
         self.db.set_card_channel(interaction.guild_id, channel.id if channel else None)
         if channel:
             await interaction.response.send_message(
@@ -1037,8 +1098,8 @@ class GameCardsCog(commands.Cog):
     async def addcard(
         self,
         interaction: discord.Interaction,
-        spiel: str,
-        name: str,
+        spiel: app_commands.Range[str, 1, NAME_MAX],
+        name: app_commands.Range[str, 1, NAME_MAX],
         seltenheit: app_commands.Choice[str],
         bild_url: str,
     ) -> None:
