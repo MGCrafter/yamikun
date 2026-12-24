@@ -22,7 +22,7 @@ Pro Server gespeichert werden:
 - Rollen
 - WebPanel-/Feature-Einstellungen
 - getrackte Spiele
-- Ticket-Konfiguration
+- Ticket-Konfiguration und Transcripts (kopierte Anhänge liegen unter `static/transcripts/`)
 - Audit-/Welcome-/Boost-/ReactionRole-Einstellungen
 
 ## Voraussetzungen lokal
