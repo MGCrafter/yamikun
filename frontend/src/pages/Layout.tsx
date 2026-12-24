@@ -93,7 +93,7 @@ export default function Layout() {
             value={gid}
             onChange={(e) => navigate(`/g/${e.target.value}/${section}`)}
             aria-label="Server wechseln"
-            className="field order-1 mb-0 cursor-pointer font-semibold md:order-none md:mb-4"
+            className="field mb-0 min-w-0 flex-1 cursor-pointer font-semibold md:mb-4 md:flex-none"
           >
             {guilds.map((g) => (
               <option key={g.id} value={g.id}>

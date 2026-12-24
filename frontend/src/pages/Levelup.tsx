@@ -141,7 +141,7 @@ export default function Levelup() {
             />
           </Field>
 
-          <div className="mt-4 flex items-center justify-between gap-3">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => form.set({ message: "" })}>
               Auf Standard zurücksetzen
             </button>
