@@ -1,40 +1,47 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useDropzone } from "react-dropzone";
+import { UPLOAD_ERRORS } from "../../lib/api";
+import { IMAGE_ACCEPT, isAllowedImage } from "../../lib/utils";
 import { Icon } from "../Icon";
+import { useToast } from "./Toast";
 
 // Schlichte Artwork-Dropzone im Panel-Design. Liefert die zuletzt gewählte Datei
 // über onChange (gleiche API wie zuvor). Per `key`-Remount lässt sie sich leeren.
 export const FileUpload = ({ onChange }: { onChange?: (files: File[]) => void }) => {
+  const { push } = useToast();
   const [file, setFile] = useState<File | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
 
   const take = (files: File[]) => {
-    const f = files[files.length - 1] ?? null;
-    if (f) {
-      setFile(f);
-      onChange?.([f]);
-    }
+    const f = files[files.length - 1];
+    if (!f) return;
+    if (!isAllowedImage(f)) return void push("err", UPLOAD_ERRORS.type);
+    setFile(f);
+    onChange?.([f]);
   };
 
+  // Klick und Tastatur übernimmt das Label mit seinem Datei-Feld.
   const { getRootProps, isDragActive } = useDropzone({
     multiple: false,
     noClick: true,
-    accept: { "image/*": [] },
-    onDrop: take,
+    noKeyboard: true,
+    onDrop: (accepted, rejected) => take([...accepted, ...rejected.map((r) => r.file)]),
   });
 
   return (
-    <div
+    <label
       {...getRootProps()}
-      onClick={() => inputRef.current?.click()}
-      className={`dropzone cursor-pointer ${isDragActive ? "drag" : ""} ${file ? "has-file" : ""}`}
+      role={undefined}
+      className={`dropzone relative cursor-pointer ${isDragActive ? "drag" : ""} ${file ? "has-file" : ""}`}
     >
       <input
-        ref={inputRef}
         type="file"
-        accept="image/*"
-        hidden
-        onChange={(e) => take(Array.from(e.target.files || []))}
+        accept={IMAGE_ACCEPT}
+        className="sr-only"
+        onChange={(e) => {
+          const files = Array.from(e.target.files || []);
+          e.target.value = ""; // dieselbe Datei erneut wählbar machen
+          take(files);
+        }}
       />
       <div>
         <div className="dz-icon">
@@ -42,7 +49,7 @@ export const FileUpload = ({ onChange }: { onChange?: (files: File[]) => void })
         </div>
         {file ? (
           <>
-            <div className="font-bold">{file.name}</div>
+            <div className="font-bold [overflow-wrap:anywhere]">{file.name}</div>
             <div className="mt-1 text-[13.5px] text-faint">
               {(file.size / (1024 * 1024)).toFixed(2)} MB · zum Ersetzen klicken
             </div>
@@ -54,6 +61,6 @@ export const FileUpload = ({ onChange }: { onChange?: (files: File[]) => void })
           </>
         )}
       </div>
-    </div>
+    </label>
   );
 };
