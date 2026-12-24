@@ -92,6 +92,9 @@ def _close(form: dict) -> None:
 
 async def _read_form(request: web.Request, max_file_bytes: int) -> dict:
     form: dict[str, str | web.FileField] = {}
+    # Beide Grenzen gelten für alle Felder zusammen. Ohne Längenangabe fällt sonst niemandem auf,
+    # dass ein Formular viele Dateien enthält, die einzeln klein genug sind.
+    files_left, text_left = max_file_bytes, MAX_TEXT_BYTES
     try:
         await _require_boundary_first(request)
         reader = await request.multipart()
@@ -107,9 +110,11 @@ async def _read_form(request: web.Request, max_file_bytes: int) -> dict:
                 form[part.name] = web.FileField(
                     part.name, part.filename, file, "application/octet-stream", part.headers,
                 )
-                await _copy_file(part, file, max_file_bytes)
+                files_left -= await _copy_file(part, file, files_left)
             else:
-                form[part.name] = await _read_text(part)
+                data = await _read_text(part, text_left)
+                text_left -= len(data)
+                form[part.name] = data.decode()
     except BaseException as exc:
         _close(form)
         if isinstance(exc, BodyRejected):
@@ -135,7 +140,8 @@ async def _require_boundary_first(request: web.Request) -> None:
         request.content.unread_data(line)
 
 
-async def _copy_file(part: BodyPartReader, file, max_bytes: int) -> None:
+async def _copy_file(part: BodyPartReader, file, max_bytes: int) -> int:
+    """Schreibt das Feld in ``file`` und liefert seine Größe."""
     size = 0
     while chunk := await part.read_chunk(_FILE_CHUNK):
         size += len(chunk)
@@ -143,12 +149,13 @@ async def _copy_file(part: BodyPartReader, file, max_bytes: int) -> None:
             raise BodyRejected("file_size")
         await asyncio.to_thread(file.write, chunk)
     file.seek(0)
+    return size
 
 
-async def _read_text(part: BodyPartReader) -> str:
+async def _read_text(part: BodyPartReader, max_bytes: int) -> bytearray:
     data = bytearray()
     while chunk := await part.read_chunk():
         data += chunk
-        if len(data) > MAX_TEXT_BYTES:
+        if len(data) > max_bytes:
             raise BodyRejected("text_size")
-    return data.decode()
+    return data

@@ -166,6 +166,28 @@ async def test_files_above_the_limit_are_refused_and_not_kept(panel, path, limit
     assert opened and all(file.closed for file in opened) or not packed  # sonst schon an der Länge erkannt
 
 
+def text_part(content: bytes, name: str) -> bytes:
+    return f'--xx\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'.encode() + content + b"\r\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,parts,code", [
+    ("botprofile/avatar", [file_part(b"\0" * 4 * MB, f"f{n}") for n in range(3)], "avatar_size"),
+    ("announce/send", [file_part(b"\0" * 20 * MB, f"f{n}") for n in range(3)], "image_size"),
+    ("announce/send", [text_part(b"x" * 200_000, f"f{n}") for n in range(3)], "too_long"),
+])
+async def test_the_limits_count_for_the_whole_form(panel, path, parts, code):
+    """Ohne Längenangabe und mit zurückgehaltenem Ende: Die Antwort muss kommen, bevor alles da ist."""
+    never = asyncio.Event()
+
+    async def body():
+        for part in parts:
+            yield part
+        await never.wait()
+
+    assert await asyncio.wait_for(raw(panel, f"/api/g/111/{path}", body(), MULTIPART), 10) == (400, code)
+
+
 @pytest.mark.asyncio
 async def test_long_text_fields_in_a_form_are_refused(panel, channel):
     assert (await announce(panel, content="x" * MB, image=OLD))[1]["error"] == "too_long"
@@ -367,18 +389,23 @@ def slow_gif() -> bytes:
 
 
 @pytest.mark.asyncio
-async def test_a_prepared_image_does_not_stop_other_uploads(panel, channel, monkeypatch):
+async def test_prepared_images_of_one_server_do_not_stop_other_uploads(panel, channel, monkeypatch):
+    """Es gibt zwei Plätze für die Bildprüfung. Ein Server darf nie beide belegen."""
     monkeypatch.setattr(images, "CHECK_SECONDS", 3)
-    slow = asyncio.create_task(announce(panel, content="Hi", image=slow_gif()))
+    slow = [asyncio.create_task(action) for action in (
+        announce(panel, content="Hi", image=slow_gif()), upload(panel, "welcome/upload", slow_gif()),
+    )]
     await asyncio.sleep(0.5)
     path = panel.static.parent / "other.png"
     path.write_bytes(OLD)
     started = time.perf_counter()
     with path.open("rb") as source:  # Upload eines anderen Servers
         other = await images.store_original(source, panel.static / "welcome", "222-aa", panel.cog._check_slots)
-    assert other.name == "222-aa.png" and time.perf_counter() - started < 2 and not slow.done()
-    (status, body), pause = await longest_pause(slow)
-    assert (status, body["error"]) == (400, "image_size") and pause < 1 and stored(panel) == []
+    assert other.name == "222-aa.png" and time.perf_counter() - started < 2 and not any(task.done() for task in slow)
+    other.unlink()
+    results, pause = await longest_pause(asyncio.gather(*slow))
+    assert [(status, body["error"]) for status, body in results] == [(400, "image_size"), (400, "size")]
+    assert pause < 1 and stored(panel) == [] and stored(panel, "welcome") == []
 
 
 # --- Willkommen, Boost und Avatar --------------------------------------------------------------
