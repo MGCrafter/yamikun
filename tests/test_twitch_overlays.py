@@ -109,6 +109,33 @@ async def test_overlay_url_is_owner_only_read_only_and_revocable(panel_client):
 
 
 @pytest.mark.asyncio
+async def test_overlay_settings_based_on_an_outdated_page_are_refused(panel_client):
+    panel, client = panel_client
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    opened = (await (await client.get("/api/twitch/overlays")).json())["widgets"]
+
+    async def save(source, version, **changes):
+        response = await client.post("/api/twitch/overlays/" + source, json={**DEFAULTS[source], **changes},
+                                     headers={**CSRF, "X-Settings-Version": version})
+        return response.status, await response.json()
+
+    status, first = await save("chat", opened["chat"]["version"], limit=12)
+    assert status == 200
+    row = tuple(panel.service.overlays.widget("100", "chat"))
+    assert await save("chat", opened["chat"]["version"], duration=90) == (409, {"error": "settings_changed"})
+    assert tuple(panel.service.overlays.widget("100", "chat")) == row
+    # Renewing the URL or saving another source does not outdate the chat settings.
+    await client.post("/api/twitch/overlays/chat/rotate", headers=CSRF)
+    assert (await save("activity", opened["activity"]["version"], limit=5))[0] == 200
+    dashboard = (await (await client.get("/api/twitch/overlays")).json())["widgets"]["chat"]
+    assert dashboard["version"] == first["widgets"]["chat"]["version"]
+    status, second = await save("chat", dashboard["version"], limit=12, duration=90)
+    assert status == 200
+    settings = second["widgets"]["chat"]["settings"]
+    assert (settings["limit"], settings["duration"]) == (12, 90)
+
+
+@pytest.mark.asyncio
 async def test_alert_feed_wakes_on_events_and_filters_replays_and_tests(panel_client):
     panel, client = panel_client
     client.session.cookie_jar.update_cookies({SESSION: "100"})

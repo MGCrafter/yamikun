@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import json
 import re
 import secrets
 import time
@@ -49,6 +50,29 @@ def sound_mime(content):
 
 def response(data, status=200):
     return web.json_response(data, status=status, headers=PRIVATE)
+
+
+async def read_json(request, limit):
+    """Parse a JSON body of at most `limit` bytes; everything else is a ValueError.
+
+    aiohttp unpacks compressed bodies, so the limit applies to the unpacked size. The declared
+    charset is ignored: JSON is UTF-8, and Python decodes some charsets extremely slowly.
+    """
+    try:
+        return json.loads(await request.clone(client_max_size=limit).read())
+    except (web.HTTPRequestEntityTooLarge, web.RequestPayloadError, RecursionError) as exc:
+        raise ValueError("body") from exc
+
+
+def settings_version(cid, settings):
+    """Fingerprint of stored settings, so that a save can name the state it is based on."""
+    return hashlib.sha256(json.dumps([cid, settings], sort_keys=True).encode()).hexdigest()[:16]
+
+
+def outdated(request, cid, settings):
+    # Tabs opened before the version existed do not send one and may still save.
+    version = request.headers.get("X-Settings-Version")
+    return version is not None and version != settings_version(cid, settings)
 
 
 class OverlayPanel:
@@ -103,7 +127,8 @@ class OverlayPanel:
                     pass
             statuses = {event: self.service.overlay_status.get((cid, event), "connecting")
                         for event in sorted(event_types(widget, settings))}
-            widgets[widget] = {"settings": settings, "url": url, "issued": row is not None, "events": statuses}
+            widgets[widget] = {"settings": settings, "version": settings_version(cid, settings),
+                               "url": url, "issued": row is not None, "events": statuses}
         account = self.twitch.store.account(cid)
         scopes = self.service.overlay_scopes(cid)
         return {
@@ -145,12 +170,14 @@ class OverlayPanel:
         session = self.twitch.session(request, mutate=True)
         cid, widget = session["user_id"], self.widget(request)
         try:
-            settings = await request.clone(client_max_size=160_000).json()
+            settings = await read_json(request, 160_000)
             row = self.store.widget(cid, widget)
             previous = self.store.settings(widget, row)
             config = validate(widget, settings, previous)
         except (ValueError, TypeError):
             return response({"error": "invalid_overlay"}, 400)
+        if outdated(request, cid, previous):
+            return response({"error": "settings_changed"}, 409)
         if self.service.missing:
             return response({"error": "not_configured"}, 503)
         if widget == "alerts" and alert_clip_ids(config) - self.store.sound_names(cid).keys():
@@ -177,7 +204,7 @@ class OverlayPanel:
         session = self.twitch.session(request, mutate=True)
         cid = session["user_id"]
         try:
-            data = await request.clone(client_max_size=512).json()
+            data = await read_json(request, 512)
             kind = data["kind"]
             audio = validate_test_audio(data["audio"]) if "audio" in data else None
             if kind != "reward":
