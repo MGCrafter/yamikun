@@ -12,7 +12,7 @@ import cogs.gamecards as gamecards
 from cogs.fusion import fuse_game
 from cogs.gamecards import CardPaginator, GameCardsCog, TradeOfferSelect
 from cogs.profile import _build_favs
-from game_stubs import Bot, Channel, Guild, Interaction, Member, click, db, http_error, listen  # noqa: F401
+from game_stubs import Bot, Channel, Guild, Interaction, Member, Message, click, click_all, db, http_error, listen  # noqa: F401
 
 
 def _choice(value: str) -> app_commands.Choice[str]:
@@ -152,6 +152,89 @@ async def test_trade_can_ask_for_a_card_beyond_the_dropdown(db):
     assert db.get_user(0, 2)["coins"] == 500
 
 
+async def _open_sale(db, bot, cog, buyer, seller, *, accepted_by=()):
+    """Kauf für 10.000 Coins, bei dem beide Seiten mehrfach zahlen könnten."""
+    db.add_custom_card(0, "c", "Karte", "mythic", "https://x/x.png", "lol")
+    db.add_card(0, seller.id, "c", 3)
+    db.add_coins(0, buyer.id, 50_000)
+    interaction = Interaction(buyer, bot)
+    await GameCardsCog.trade.callback(cog, interaction, seller, None, 10_000, "c")
+    view = interaction.last["view"]
+    listen(view)
+    for member in accepted_by:
+        await click(view.accept, Interaction(member, bot))
+    return view
+
+
+@pytest.mark.asyncio
+async def test_queued_accept_clicks_trade_only_once(db):
+    cog, bot, _guild, buyer, seller = _setup(db, 1, 2)
+    view = await _open_sale(db, bot, cog, buyer, seller, accepted_by=[buyer])
+    log: list[dict] = []
+
+    await click_all(*[(view.accept, Interaction(seller, bot, log=log)) for _ in range(3)])
+
+    assert [db.get_user(0, uid)["coins"] for uid in (1, 2)] == [40_000, 10_000]
+    assert db.get_collection(0, 1) == {"c": 1} and db.get_collection(0, 2) == {"c": 2}
+    assert len(log) == 1 and "abgeschlossen" in log[0]["embed"].title
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["accept", "decline"])
+async def test_the_first_of_two_trade_answers_wins(db, first):
+    cog, bot, _guild, buyer, seller = _setup(db, 1, 2)
+    view = await _open_sale(db, bot, cog, buyer, seller, accepted_by=[buyer])
+    log: list[dict] = []
+    select = next(c for c in view.children if isinstance(c, TradeOfferSelect))
+    choose = Interaction(seller, bot, log=log)
+    choose.data = {"values": ["c"]}
+    answers = [(view.accept, Interaction(seller, bot, log=log)), (view.decline, Interaction(seller, bot, log=log))]
+
+    await click_all(*(answers if first == "accept" else reversed(answers)), (select, choose))
+
+    assert db.get_collection(0, 1) == ({"c": 1} if first == "accept" else {})
+    assert len(log) == 1
+
+
+@pytest.mark.asyncio
+async def test_expired_trade_cannot_be_accepted_by_a_queued_click(db):
+    cog, bot, _guild, buyer, seller = _setup(db, 1, 2)
+    view = await _open_sale(db, bot, cog, buyer, seller, accepted_by=[buyer])
+
+    await asyncio.gather(view.on_timeout(), click_all((view.accept, Interaction(seller, bot))))
+
+    assert db.get_collection(0, 1) == {}
+    assert db.get_user(0, 1)["coins"] == 50_000
+
+
+@pytest.mark.asyncio
+async def test_failed_trade_changes_nothing(db, monkeypatch):
+    db.add_card(0, 1, "a")
+    db.add_card(0, 2, "b")
+    db.add_coins(0, 1, 500)
+    db.conn.execute("CREATE TRIGGER full BEFORE UPDATE OF coins ON levels BEGIN SELECT RAISE(ABORT, 'voll'); END")
+
+    with pytest.raises(Exception, match="voll"):
+        db.trade_with_coins(0, 1, "a", 2, "b", 500)
+    db.conn.execute("DROP TRIGGER full")
+    db.add_coins(0, 3, 1)  # Der nächste Schreibvorgang darf keinen halben Tausch speichern.
+
+    assert db.get_collection(0, 1) == {"a": 1} and db.get_collection(0, 2) == {"b": 1}
+
+
+@pytest.mark.asyncio
+async def test_trade_result_is_shown_when_the_answer_to_the_click_fails(db):
+    cog, bot, _guild, buyer, seller = _setup(db, 1, 2)
+    view = await _open_sale(db, bot, cog, buyer, seller, accepted_by=[buyer])
+    log: list[dict] = []
+    view.message = Message(log)
+
+    await click(view.accept, Interaction(seller, bot, error=http_error()))
+
+    assert db.get_collection(0, 1) == {"c": 1}
+    assert "abgeschlossen" in log[-1]["embed"].title
+
+
 @pytest.mark.asyncio
 async def test_trade_explains_a_shortened_dropdown(db):
     cog, bot, _guild, buyer, seller = _setup(db, 1, 2)
@@ -232,6 +315,26 @@ async def test_discard_only_removes_the_confirmed_amount_once(db):
     await first
 
     assert db.get_collection(0, 1) == {"c": 7}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("buttons", "left"), [
+    (["confirm", "confirm"], 7), (["cancel", "confirm"], 10), (["confirm", "cancel"], 7),
+])
+async def test_queued_discard_clicks_count_only_once(db, buttons, left):
+    cog, bot, _guild, member = _setup(db, 1)
+    db.add_custom_card(0, "c", "Karte", "common", "https://x/x.png", "lol")
+    db.add_card(0, 1, "c", 10)
+    interaction = Interaction(member, bot)
+    await GameCardsCog.discard.callback(cog, interaction, "c", 3)
+    view = interaction.last["view"]
+    listen(view)
+    log: list[dict] = []
+
+    await click_all(*[(getattr(view, name), Interaction(member, bot, log=log)) for name in buttons])
+
+    assert db.get_collection(0, 1) == {"c": left}
+    assert len(log) == 1
 
 
 @pytest.mark.asyncio

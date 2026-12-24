@@ -11,6 +11,8 @@ import json
 import os
 import sqlite3
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Optional
 
 # Speicherort der Datenbank. Über DATA_DIR umlenkbar (z.B. /data in Containern),
@@ -26,15 +28,42 @@ DB_FILE: str = os.path.join(os.environ.get("DATA_DIR", "."), "bot.db")
 GLOBAL_GID: int = 0
 
 
+class _Connection(sqlite3.Connection):
+    """Verbindung, deren commit() sich anhalten lässt (siehe ``Database.transaction``)."""
+
+    held = False
+
+    def commit(self) -> None:
+        if not self.held:
+            super().commit()
+
+
 class Database:
     """Dünner Wrapper um eine SQLite-Verbindung mit den nötigen Tabellen."""
 
     def __init__(self, path: str = DB_FILE) -> None:
-        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.conn = sqlite3.connect(path, check_same_thread=False, factory=_Connection)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
         self._create_tables()
         self._migrate()
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Alle Schreibvorgänge im Block gelten zusammen oder gar nicht.
+
+        Im Block darf kein ``await`` stehen, sonst hängen fremde Schreibvorgänge mit drin.
+        """
+        self.conn.held = True
+        try:
+            yield
+            self.conn.held = False
+            self.conn.commit()
+        except BaseException:
+            self.conn.rollback()
+            raise
+        finally:
+            self.conn.held = False
 
     def _create_tables(self) -> None:
         self.conn.executescript(
@@ -2120,24 +2149,24 @@ class Database:
                 (guild_id, uid, cid),
             )
 
-        if card_a:
-            _dec(user_a, card_a)
-            _inc(user_b, card_a)
-        if card_b:
-            _dec(user_b, card_b)
-            _inc(user_a, card_b)
-        if coins_a_to_b > 0:
-            self.conn.execute("INSERT OR IGNORE INTO levels (guild_id, user_id) VALUES (?, ?)", (guild_id, user_a))
-            self.conn.execute("INSERT OR IGNORE INTO levels (guild_id, user_id) VALUES (?, ?)", (guild_id, user_b))
-            self.conn.execute(
-                "UPDATE levels SET coins = coins - ? WHERE guild_id = ? AND user_id = ?",
-                (coins_a_to_b, guild_id, user_a),
-            )
-            self.conn.execute(
-                "UPDATE levels SET coins = coins + ? WHERE guild_id = ? AND user_id = ?",
-                (coins_a_to_b, guild_id, user_b),
-            )
-        self.conn.commit()
+        with self.transaction():
+            if card_a:
+                _dec(user_a, card_a)
+                _inc(user_b, card_a)
+            if card_b:
+                _dec(user_b, card_b)
+                _inc(user_a, card_b)
+            if coins_a_to_b > 0:
+                self.conn.execute("INSERT OR IGNORE INTO levels (guild_id, user_id) VALUES (?, ?)", (guild_id, user_a))
+                self.conn.execute("INSERT OR IGNORE INTO levels (guild_id, user_id) VALUES (?, ?)", (guild_id, user_b))
+                self.conn.execute(
+                    "UPDATE levels SET coins = coins - ? WHERE guild_id = ? AND user_id = ?",
+                    (coins_a_to_b, guild_id, user_a),
+                )
+                self.conn.execute(
+                    "UPDATE levels SET coins = coins + ? WHERE guild_id = ? AND user_id = ?",
+                    (coins_a_to_b, guild_id, user_b),
+                )
         return True
 
     def new_custom_card_id(self, base_id: str, name: str, game: str) -> str | None:

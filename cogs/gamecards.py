@@ -23,6 +23,7 @@ from discord.ext import commands, tasks
 
 from cogs.pages import send_pages, split_text
 from cogs.permissions import global_owner_ids, require_global_owner
+from cogs.results import answer_click
 
 logger = logging.getLogger("oaken-tower-bot")
 
@@ -235,6 +236,9 @@ class TradeOfferSelect(discord.ui.Select):
                 "Nur die angefragte Person wählt hier eine Karte.", ephemeral=True
             )
             return
+        if view.finished:
+            await interaction.response.defer()
+            return
         view.partner_card = self.values[0]
         view.confirmed.clear()  # neue Auswahl → beide müssen erneut bestätigen
         await interaction.response.edit_message(embed=view.embed(), view=view)
@@ -267,6 +271,8 @@ class TradeView(discord.ui.View):
         self.coins = coins  # Coins, die der Initiator zusätzlich an den Partner zahlt
         self.confirmed: set[int] = set()
         self.message: discord.Message | None = None
+        # Klicks, die beim Abschluss schon warten, hält stop() nicht mehr auf. Deshalb prüfen
+        # alle Buttons zuerst dieses Feld.
         self.finished = False
         self.add_item(TradeOfferSelect(partner_options))
 
@@ -312,16 +318,16 @@ class TradeView(discord.ui.View):
             return False
         return True
 
-    async def _finish(self, view_disabled: bool = True) -> None:
+    def _finish(self) -> None:
         self.finished = True
-        if view_disabled:
-            for child in self.children:
-                child.disabled = True  # type: ignore[attr-defined]
+        for child in self.children:
+            child.disabled = True  # type: ignore[attr-defined]
         self.stop()
 
     async def on_timeout(self) -> None:
         if self.finished:
             return
+        self.finished = True
         for child in self.children:
             child.disabled = True  # type: ignore[attr-defined]
         if self.message is not None:
@@ -332,6 +338,9 @@ class TradeView(discord.ui.View):
 
     @discord.ui.button(label="Annehmen", emoji="✅", style=discord.ButtonStyle.success)
     async def accept(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        if self.finished:
+            await interaction.response.defer()
+            return
         if self.partner_card is None:
             await interaction.response.send_message(
                 f"{self.partner.mention} muss zuerst eine Karte auswählen.", ephemeral=True
@@ -343,7 +352,7 @@ class TradeView(discord.ui.View):
                 interaction.guild_id, self.initiator.id, self.initiator_card,
                 self.partner.id, self.partner_card, self.coins,
             )
-            await self._finish()
+            self._finish()
             if ok:
                 coin = self.cog._coin(self.initiator.guild)
                 partner_gets = self._initiator_offer()
@@ -356,9 +365,10 @@ class TradeView(discord.ui.View):
                     ),
                     color=0x2ECC71,
                 )
-                await interaction.response.edit_message(content=None, embed=done, view=self)
+                await answer_click(interaction, self.message, content=None, embed=done, view=self)
             else:
-                await interaction.response.edit_message(
+                await answer_click(
+                    interaction, self.message,
                     content="⚠️ Handel fehlgeschlagen — jemandem fehlen Karte oder Coins.",
                     embed=None, view=self,
                 )
@@ -367,7 +377,10 @@ class TradeView(discord.ui.View):
 
     @discord.ui.button(label="Ablehnen", emoji="❌", style=discord.ButtonStyle.danger)
     async def decline(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
-        await self._finish()
+        if self.finished:
+            await interaction.response.defer()
+            return
+        self._finish()
         await interaction.response.edit_message(
             content=f"❌ Handel von {interaction.user.mention} abgebrochen.", embed=None, view=self
         )
@@ -392,6 +405,7 @@ class ConfirmDiscardView(discord.ui.View):
         self.card_name = card_name
         self.amount = amount
         self.message: discord.Message | None = None
+        self.done = False
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.user_id:
@@ -399,7 +413,24 @@ class ConfirmDiscardView(discord.ui.View):
             return False
         return True
 
+    async def _decide(self, interaction: discord.Interaction) -> bool:
+        """Legt die Antwort fest; False, wenn es schon eine gibt.
+
+        stop() allein reicht nicht: Klicks, die dann schon warten, laufen trotzdem.
+        """
+        if self.done:
+            await interaction.response.defer()
+            return False
+        self.done = True
+        self.stop()
+        for child in self.children:
+            child.disabled = True  # type: ignore[attr-defined]
+        return True
+
     async def on_timeout(self) -> None:
+        if self.done:
+            return
+        self.done = True
         for child in self.children:
             child.disabled = True  # type: ignore[attr-defined]
         if self.message is not None:
@@ -410,24 +441,23 @@ class ConfirmDiscardView(discord.ui.View):
 
     @discord.ui.button(label="Entfernen", emoji="🗑️", style=discord.ButtonStyle.danger)
     async def confirm(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
-        self.stop()  # ein zweiter Klick darf nicht noch einmal entfernen
+        if not await self._decide(interaction):
+            return
         db = self.cog.db
         owned = db.get_collection(interaction.guild_id, self.user_id).get(self.card_id, 0)
         remaining = db.remove_card(interaction.guild_id, self.user_id, self.card_id, self.amount)
         removed = owned - remaining
-        for child in self.children:
-            child.disabled = True  # type: ignore[attr-defined]
         rest = f" Verbleibend: **{remaining}×**." if remaining else ""
-        await interaction.response.edit_message(
+        await answer_click(
+            interaction, self.message,
             content=f"🗑️ **{removed}× {self.card_name}** aus deiner Sammlung entfernt.{rest}",
             embed=None, view=self,
         )
 
     @discord.ui.button(label="Abbrechen", emoji="↩️", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
-        self.stop()
-        for child in self.children:
-            child.disabled = True  # type: ignore[attr-defined]
+        if not await self._decide(interaction):
+            return
         await interaction.response.edit_message(content="↩️ Abgebrochen.", embed=None, view=self)
 
 
