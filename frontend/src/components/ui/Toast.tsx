@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Icon } from "../Icon";
 
@@ -33,33 +33,38 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     autoDismiss(id, kind);
   }, [autoDismiss]);
 
+  // Gleichbleibender Wert: Sonst zeichnet jede Meldung alle Seiten neu.
+  const value = useMemo(() => ({ push, update }), [push, update]);
+
   return (
-    <ToastContext.Provider value={{ push, update }}>
+    <ToastContext.Provider value={value}>
       {children}
       {/* Über den Album-Dialogen (z-index 100), sonst bleiben Fehler dort unsichtbar. */}
-      <div className="pointer-events-none fixed bottom-5 right-5 z-[110] flex flex-col gap-2.5">
+      <div
+        aria-live="polite"
+        className="pointer-events-none fixed inset-x-5 bottom-5 z-[110] flex flex-col items-end gap-2.5"
+      >
         <AnimatePresence>
           {toasts.map((t) => (
             <motion.div
               key={t.id}
+              role={t.kind === "err" ? "alert" : undefined}
               initial={{ opacity: 0, x: 40, scale: 0.95 }}
               animate={{ opacity: 1, x: 0, scale: 1 }}
               exit={{ opacity: 0, x: 40, scale: 0.95 }}
               transition={{ type: "spring", stiffness: 360, damping: 26 }}
-              className={`pointer-events-auto flex items-center gap-2.5 rounded-xl border px-4 py-3 text-sm font-medium backdrop-blur ${
-                t.kind === "ok"
-                  ? "border-accent/40 bg-accent/[0.12] text-accent"
-                  : t.kind === "err"
-                  ? "border-danger/40 bg-danger/[0.13] text-[#ffb4b4]"
-                  : "border-border-strong bg-bg/70 text-muted"
+              className={`pointer-events-auto flex max-w-full items-center gap-2.5 rounded-xl border bg-surface px-4 py-3 text-sm font-medium text-txt shadow-glow sm:max-w-lg ${
+                t.kind === "ok" ? "border-accent" : t.kind === "err" ? "border-danger" : "border-border-strong"
               }`}
             >
               <Icon
                 name={t.kind === "ok" ? "check" : t.kind === "err" ? "alert" : "loader"}
                 size={17}
-                className={t.kind === "loading" ? "animate-spin" : undefined}
+                className={`flex-none ${
+                  t.kind === "ok" ? "text-accent" : t.kind === "err" ? "text-danger" : "animate-spin text-muted"
+                }`}
               />
-              {t.text}
+              <span className="min-w-0 [overflow-wrap:anywhere]">{t.text}</span>
             </motion.div>
           ))}
         </AnimatePresence>
