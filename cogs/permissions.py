@@ -30,6 +30,10 @@ ROLE_ERRORS = {
 }
 
 
+class ChannelForbidden(Exception):
+    """Der Aufrufer dürfte diesen Channel selbst nicht so ändern."""
+
+
 def guild_permissions_required(**permissions: bool):
     """Wie ``checks.has_permissions``, zählt aber nur die Rechte auf dem ganzen Server.
 
@@ -68,6 +72,12 @@ def may_write(member: discord.Member, channel: discord.abc.GuildChannel | discor
         else permissions.send_messages
     )
     return permissions.view_channel and may_send
+
+
+def may_manage(member: discord.Member, channel: discord.abc.GuildChannel) -> bool:
+    """True, wenn das Mitglied den Channel selbst sieht und ihn ändern und löschen darf."""
+    permissions = channel.permissions_for(member)
+    return permissions.view_channel and permissions.manage_channels
 
 
 async def require_writable(

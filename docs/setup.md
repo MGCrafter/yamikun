@@ -139,7 +139,7 @@ Reaction Roles, Auto-Rollen und die LFG-Rolle kann nur einrichten, wer selbst �
 
 Der Bot tut nichts, was der Admin selbst nicht dürfte. Im Panel brauchst du deshalb zusätzlich:
 
-- „Kanäle verwalten“ für die Voice-Einstellungen
+- „Kanäle verwalten“ für die Voice-Einstellungen, auch in der Lobby und der Kategorie, die du neu auswählst, umbenennst oder löschen lässt
 - „Mitglieder bannen“, um einen Honeypot mit Ban einzuschalten
 - Schreibrechte im Ziel-Channel für alles, was der Bot dort von sich aus schreibt: Ankündigungen (auch zum Löschen), Ticket-Panel, Willkommen, Boost, Level-Up, Twitch Live, Booster-Meldungen, Audit- und Ticket-Log. Geprüft wird nur, was du änderst; Abschalten geht immer
 - das Recht, eine Rolle selbst zu erwähnen, wenn der Bot sie für dich pingen soll (Ankündigungen, Twitch Live, Support-Rolle)

@@ -274,7 +274,8 @@ async def test_rename_answers_first_and_reports_discords_limit(db, monkeypatch):
 @pytest.mark.asyncio
 async def test_new_lobby_can_be_created_next_to_the_configured_one(db):
     server = Server(db)
-    _category, lobby = await server.cog.ensure_voice_setup(server.guild, actor_label="Test", create_lobby=True)
+    _category, lobby = await server.cog.ensure_voice_setup(
+        server.guild, actor=server.guild.me, actor_label="Test", create_lobby=True)
     assert lobby.id == TEMP and db.get_voice_config(GUILD_ID)["lobby_id"] == TEMP
     assert server.guild.get_channel(LOBBY) is not None
     server.http.edit_channel.assert_not_awaited()
@@ -621,6 +622,7 @@ async def test_connection_error_during_transfer_keeps_the_owner_and_is_answered(
 async def test_disable_works_even_if_the_lobby_cannot_be_deleted(db, error):
     server = Server(db)
     server.http.delete_channel.side_effect = error
+    server.guild.owner_id = OWNER
     interaction = server.interaction()
     await VoiceMasterCog.voice_disable.callback(server.cog, interaction, True)
     assert db.get_voice_config(GUILD_ID) == {"enabled": False, "lobby_id": LOBBY, "category_id": CATEGORY}
@@ -633,6 +635,7 @@ async def test_disable_forgets_the_deleted_lobby(db, gone):
     server = Server(db)
     if gone:
         server.http.delete_channel.side_effect = http_error(404, discord.NotFound)
+    server.guild.owner_id = OWNER
     interaction = server.interaction()
     await VoiceMasterCog.voice_disable.callback(server.cog, interaction, True)
     assert db.get_voice_config(GUILD_ID) == {"enabled": False, "lobby_id": None, "category_id": CATEGORY}

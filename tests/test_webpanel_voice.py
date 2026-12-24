@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import aiohttp
 import discord
@@ -63,6 +64,7 @@ async def test_webpanel_can_enable_and_configure_join_to_create():
     assert len(voice.calls) == 1
     called_guild, kwargs = voice.calls[0]
     assert called_guild is guild
+    assert kwargs.pop("actor").id == 7
     assert kwargs == {
         "actor_label": "WebPanel: Jessy",
         "category_id": None,
@@ -124,6 +126,7 @@ async def test_webpanel_can_use_an_existing_voice_channel(monkeypatch):
     }))
 
     assert response.status == 200
+    assert voice.calls[0][1].pop("actor").id == 7
     assert voice.calls[0][1] == {
         "actor_label": "WebPanel: Jessy",
         "category_id": None,
@@ -142,6 +145,7 @@ async def test_webpanel_can_use_an_existing_voice_channel(monkeypatch):
 async def test_disabling_works_even_if_the_lobby_cannot_be_deleted(monkeypatch, error, reported):
     class Lobby:
         id = 20
+        permissions_for = Mock(return_value=discord.Permissions(view_channel=True, manage_channels=True))
 
         async def delete(self, *, reason):
             raise error

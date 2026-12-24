@@ -3,6 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any, cast
 
+import discord
 import pytest
 
 from cogs.voicemaster import (
@@ -93,6 +94,7 @@ async def test_setup_can_reuse_selected_existing_lobby_without_creating_one(monk
         def __init__(self) -> None:
             self.id = 10
             self.name = "Gaming"
+            self.permissions_for = lambda member: member.guild_permissions
 
     class FakeVoiceChannel:
         def __init__(self, category) -> None:
@@ -100,6 +102,7 @@ async def test_setup_can_reuse_selected_existing_lobby_without_creating_one(monk
             self.name = "Meine Voice Lobby"
             self.category = category
             self.edits = []
+            self.permissions_for = lambda member: member.guild_permissions
 
         async def edit(self, **kwargs):
             self.edits.append(kwargs)
@@ -129,6 +132,7 @@ async def test_setup_can_reuse_selected_existing_lobby_without_creating_one(monk
 
     selected_category, selected_lobby = await cog.ensure_voice_setup(
         guild,
+        actor=SimpleNamespace(guild_permissions=discord.Permissions(view_channel=True, manage_channels=True)),
         actor_label="Test",
         lobby_id=77,
         lobby_name=None,

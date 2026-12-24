@@ -235,6 +235,7 @@ export const UPLOAD_ERRORS: Record<string, string> = {
   channel_hidden: "Diesen Channel kannst du selbst nicht sehen, deshalb nutzt Yami ihn auch nicht für dich.",
   discord_down: "Discord antwortet gerade nicht. Versuche es in ein paar Minuten noch einmal.",
   other_account: "Du bist inzwischen mit einem anderen Konto angemeldet. Lade die Seite neu, um damit weiterzumachen.",
+  voice_forbidden: "Diese Lobby oder Kategorie darfst du selbst nicht verwalten, deshalb ändert Yami dort auch nichts für dich.",
 };
 
 export function errText(e: unknown): string {

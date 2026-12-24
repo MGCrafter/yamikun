@@ -14,6 +14,7 @@ from aiohttp.test_utils import TestServer
 from discord import app_commands
 
 import cogs.public_fetch as public_fetch
+import cogs.webpanel as webpanel
 from cogs.announcer import AnnouncerCog
 from cogs.autoroles import AutoRolesCog
 from cogs.gamecards import GameCardsCog, reward_limits
@@ -83,6 +84,116 @@ async def test_panel_voice_settings_need_manage_channels(panel, data):
     voice.ensure_voice_setup.assert_not_awaited()
     panel.member.guild_permissions = discord.Permissions(manage_guild=True, manage_channels=True)
     assert (await post(panel, "voice", data))[0] == 200
+
+
+# Kategorien und Voice-Channels: "Leitung" sieht nur, wer nicht die Rolle HELPER hat.
+VOICE, PRIVATE_VOICE, OTHER, LOBBY, PRIVATE_LOBBY = 700, 710, 720, 701, 711
+
+
+@pytest.fixture(params=["panel", "command"])
+def voice(request, panel):
+    """Speichert Voice-Einstellungen im Panel oder per Command und meldet, ob das abgelehnt wurde."""
+    hidden = [(HELPER, 0, {}, {"view_channel": True})]
+    guild = make_guild(
+        [role(HELPER, 5, discord.Permissions(manage_guild=True, manage_channels=True))],
+        [member(1), member(42, HELPER), member(BOT_ID, HELPER)],
+        [channel(VOICE, 4), channel(PRIVATE_VOICE, 4, overwrites=hidden), channel(OTHER, 4),
+         channel(LOBBY, 2, parent=VOICE), channel(PRIVATE_LOBBY, 2, parent=VOICE, overwrites=hidden)])
+    http = guild._state.http
+    http.edit_channel.return_value = None
+    http.create_channel.side_effect = lambda *_args, **_kwargs: channel(800, 2, parent=VOICE)
+    db, cog = panel.cog.db, object.__new__(VoiceMasterCog)
+    cog.db = db
+    panel.bot.guilds.append(guild)
+    panel.bot.cogs["VoiceMasterCog"] = cog
+
+    async def in_panel(uid, data):
+        token = panel.cog._new_session(uid, "Admin", {})
+        response = await panel.client.post(
+            f"/api/g/{GUILD_ID}/voice", json=data, cookies={webpanel.SESSION_COOKIE: token},
+            headers={"X-CSRF-Token": panel.cog._sessions[token]["csrf"]})
+        body = await response.json()
+        return "voice_forbidden" in (body.get("error"), body.get("lobby_error"))
+
+    async def as_command(uid, data):
+        interaction = Interaction(guild.get_member(uid), guild)
+        if data["enabled"]:
+            await VoiceMasterCog.voice_setup.callback(
+                cog, interaction, guild.get_channel(data.get("lobby_id")), guild.get_channel(data.get("category_id")),
+                data.get("lobby_name"))
+        else:
+            await VoiceMasterCog.voice_disable.callback(cog, interaction, data.get("delete_lobby", False))
+        return "darfst du selbst nicht" in interaction.text
+
+    async def save(uid=42, *, enabled=True, **data):
+        return await (in_panel if request.param == "panel" else as_command)(uid, {"enabled": enabled, **data})
+
+    return SimpleNamespace(
+        kind=request.param, save=save, db=db, http=http, guild=guild,
+        changes=lambda: http.edit_channel.await_count + http.create_channel.await_count + http.delete_channel.await_count,
+        config=lambda: db.get_voice_config(GUILD_ID),
+        store=lambda lobby, category, enabled=True: db.set_voice_config(
+            GUILD_ID, enabled=enabled, lobby_id=lobby, category_id=category))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored,change", [
+    ((None, None), {"lobby_id": PRIVATE_LOBBY}), ((LOBBY, VOICE), {"lobby_id": PRIVATE_LOBBY, "category_id": VOICE}),
+    ((None, None), {"category_id": PRIVATE_VOICE}), ((LOBBY, VOICE), {"lobby_id": LOBBY, "category_id": PRIVATE_VOICE}),
+    # Auch die eingerichtete Lobby darf nur verschieben oder umbenennen, wer es selbst könnte.
+    ((PRIVATE_LOBBY, VOICE), {"category_id": OTHER}), ((PRIVATE_LOBBY, VOICE), {"lobby_name": "Mein Name"}),
+])
+async def test_voice_only_takes_channels_the_member_may_manage(voice, stored, change):
+    voice.store(*stored)
+    assert await voice.save(**change)
+    assert voice.changes() == 0 and voice.config() == {"enabled": True, "lobby_id": stored[0], "category_id": stored[1]}
+    assert not await voice.save(1, **change)
+    assert voice.changes() == 1 and voice.config()["enabled"]
+
+
+@pytest.mark.asyncio
+async def test_unchanged_voice_settings_can_be_saved_by_everyone_with_the_permission(voice):
+    voice.store(PRIVATE_LOBBY, PRIVATE_VOICE, enabled=False)
+    unchanged = {"lobby_id": PRIVATE_LOBBY, "category_id": PRIVATE_VOICE}
+    assert not await voice.save(**unchanged)
+    assert voice.config() == {"enabled": True, **unchanged}
+    if voice.kind == "command":
+        assert not await voice.save()
+        assert voice.config() == {"enabled": True, **unchanged}
+    voice.guild._channels.pop(PRIVATE_LOBBY)  # von Hand gelöscht, der Bot ersetzt sie nur
+    assert not await voice.save(category_id=PRIVATE_VOICE, create_lobby=True)
+    assert voice.config() == {"enabled": True, "lobby_id": 800, "category_id": PRIVATE_VOICE}
+    assert not await voice.save(lobby_id=LOBBY, category_id=VOICE)
+    assert voice.config() == {"enabled": True, "lobby_id": LOBBY, "category_id": VOICE}
+    voice.store(PRIVATE_LOBBY, 799)  # gelöschte Kategorie
+    voice.guild._add_channel(discord.VoiceChannel(state=voice.guild._state, guild=voice.guild, data=channel(
+        PRIVATE_LOBBY, 2, parent=PRIVATE_VOICE, overwrites=[(HELPER, 0, {}, {"view_channel": True})])))
+    assert not await voice.save(lobby_id=PRIVATE_LOBBY)
+    assert voice.config() == {"enabled": True, **unchanged}
+
+
+@pytest.mark.asyncio
+async def test_only_who_may_delete_the_lobby_can_have_it_deleted(voice):
+    voice.store(PRIVATE_LOBBY, VOICE)
+    assert await voice.save(enabled=False, delete_lobby=True)
+    voice.http.delete_channel.assert_not_awaited()
+    assert voice.config() == {"enabled": False, "lobby_id": PRIVATE_LOBBY, "category_id": VOICE}  # aus ist es trotzdem
+    voice.store(PRIVATE_LOBBY, VOICE)
+    assert not await voice.save(enabled=False) and not voice.config()["enabled"]
+    for uid, lobby in ((1, PRIVATE_LOBBY), (42, LOBBY)):
+        voice.store(lobby, VOICE)
+        assert not await voice.save(uid, enabled=False, delete_lobby=True)
+        assert voice.http.delete_channel.await_args.args[0] == lobby and voice.config()["lobby_id"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("voice", ["panel"], indirect=True)
+async def test_a_new_lobby_needs_access_to_its_category(voice):
+    voice.store(LOBBY, PRIVATE_VOICE)
+    new = {"create_lobby": True, "lobby_name": "Neu"}
+    assert await voice.save(**new) and voice.changes() == 0
+    assert not await voice.save(1, **new) and voice.config()["lobby_id"] == 800
+    assert not await voice.save(**new, category_id=VOICE)
 
 
 # --- Commands für den ganzen Server ---------------------------------------------

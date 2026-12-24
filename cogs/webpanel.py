@@ -51,7 +51,7 @@ from cogs.achievements import friend_achievement_payload, user_achievement_paylo
 from cogs.audit import CATEGORIES as AUDIT_CATEGORIES
 from cogs.fusion import fuse_game, fuse_yami, fusable_counts, FUSABLE
 from cogs.moderation import arms_banning_honeypot
-from cogs.permissions import global_owner_ids, may_write, role_grant_error
+from cogs.permissions import ChannelForbidden, global_owner_ids, may_manage, may_write, role_grant_error
 from cogs.reactionroles import bind_error, message_channel
 
 from webpanel.bodies import FORM, BodyRejected, accepts_file, close_files, read_body
@@ -2377,6 +2377,7 @@ class WebPanelCog(commands.Cog):
         if guild is None:
             raise self._err(web.HTTPNotFound, "guild_not_found")
         await self._require_permission(sess, guild, "manage_channels")
+        member = await self._acting_member(sess, guild)
         enabled = bool(data.get("enabled"))
         current = self.db.get_voice_config(gid)
         if enabled:
@@ -2401,12 +2402,15 @@ class WebPanelCog(commands.Cog):
             try:
                 _category, lobby = await voice_cog.ensure_voice_setup(  # type: ignore[attr-defined]
                     guild,
+                    actor=member,
                     actor_label=f"WebPanel: {sess.get('username', sess['user_id'])}",
                     category_id=category_id,
                     lobby_id=lobby_id,
                     lobby_name=lobby_name,
                     **create,
                 )
+            except ChannelForbidden:
+                raise self._err(web.HTTPForbidden, "voice_forbidden")
             except discord.Forbidden:
                 raise self._err(web.HTTPForbidden, "bot_missing_voice_permissions")
             except discord.HTTPException:
@@ -2419,6 +2423,8 @@ class WebPanelCog(commands.Cog):
         self.db.set_voice_config(gid, **{**current, "enabled": False})
         if delete_lobby and isinstance(lobby, discord.VoiceChannel):
             # Abgeschaltet ist schon: Ein Fehlerstatus sähe aus, als wäre nichts passiert.
+            if not may_manage(member, lobby):
+                return web.json_response({"ok": True, "lobby_error": "voice_forbidden"})
             try:
                 await lobby.delete(reason=f"Voice-System im WebPanel deaktiviert durch {sess['user_id']}")
             except discord.NotFound:
