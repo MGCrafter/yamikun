@@ -141,6 +141,30 @@ async def test_failed_panel_keeps_the_old_one(server):
     assert server.db.get_ticket_config(GUILD_ID)["panel_message_id"] == 777
 
 
+@pytest.mark.asyncio
+async def test_panel_changes_are_answered_before_discord_is_asked(server):
+    """Ein Klick verfällt nach 3 Sekunden. Danach sähe eine gespeicherte Änderung wie ein Fehler aus."""
+    panel = FakePanel(server)
+    server.db.set_ticket_panel(GUILD_ID, PANEL, 777)
+    fetch, answered = panel.fetch_message, []
+
+    async def slow_fetch(mid):
+        answered.append(interaction.response.is_done())
+        return await fetch(mid)
+    panel.fetch_message = slow_fetch
+    for command, args, expected in (
+        (TicketCog.category_add, ("Fragen", None, None), "angelegt"),
+        (TicketCog.category_remove, (1,), "entfernt"),
+        (TicketCog.ticket_disable, (), "deaktiviert"),
+    ):
+        interaction = click(server, ADMIN, panel)
+        await command.callback(server.cog, interaction, *args)
+        assert interaction.kinds == ["defer", "followup"] and expected in interaction.text
+        assert all(kwargs["ephemeral"] for _kind, _text, kwargs in interaction.sent)
+    assert answered == [True] * 3
+    assert server.db.list_ticket_categories(GUILD_ID) == [] and not server.db.get_ticket_config(GUILD_ID)["enabled"]
+
+
 # --- Öffnen und Schließen ------------------------------------------------------
 
 
@@ -299,6 +323,34 @@ async def test_unreadable_history_keeps_the_ticket_open_for_another_try(server, 
     await server.cog.close_ticket_flow(click(server, where=thread))
     assert [entry["content"] for entry in transcripts(server)[0]] == ["Hallo", "Zweite"]
     assert server.db.get_ticket(5000)["status"] == "closed" and server.log.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_empty_history_keeps_the_ticket_open_and_names_the_missing_right(server):
+    # Ohne „Nachrichtenverlauf anzeigen“ antwortet Discord mit einer leeren Liste statt mit einem Fehler.
+    thread = ClosingThread(server)
+    add_open(server, 5000)
+    first = click(server, where=thread)
+    await server.cog.close_ticket_flow(first)
+    assert "bleibt offen" in first.text and "Nachrichtenverlauf anzeigen" in first.text
+    assert transcripts(server) == [] and thread.edits == [] and server.log.await_count == 0
+    assert server.db.get_ticket(5000)["status"] == "open"
+    thread.messages = (message(server),)
+    await server.cog.close_ticket_flow(click(server, where=thread))
+    assert [entry["content"] for entry in transcripts(server)[0]] == ["Hallo"]
+    assert server.db.get_ticket(5000)["status"] == "closed" and thread.locked
+
+
+@pytest.mark.asyncio
+async def test_empty_transcript_of_an_old_version_is_replaced(server):
+    thread = ClosingThread(server, message(server))
+    add_open(server, 5000)
+    server.db.close_ticket(5000)
+    store(server, "leer", 0)
+    server.db.conn.execute("UPDATE ticket_transcripts SET thread_id = 5000, message_count = 0, data = '[]'")
+    await server.cog.close_ticket_flow(click(server, where=thread))
+    assert [len(entries) for entries in transcripts(server)] == [1] and thread.locked
+    assert server.db.get_ticket_transcript("leer")["message_count"] == 1
 
 
 @pytest.mark.asyncio

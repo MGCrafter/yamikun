@@ -70,7 +70,8 @@ npm run build
        (ohne Manage Roles entstehen Channels, aber Sperren, Verstecken und Freigeben schlagen fehl;
        ohne Speak kann der Bot Sprechsperren aus der Kategorie nicht übernehmen)
      - Create Private Threads, Send Messages in Threads und Manage Threads für Tickets
-       (ohne Manage Threads bleiben geschlossene Tickets beschreibbar)
+       (ohne Manage Threads bleiben geschlossene Tickets beschreibbar, ohne Read Message History
+       lassen sie sich nicht schließen)
      - Mention @everyone, @here, and All Roles („Alle Rollen erwähnen“) für Rollen-Pings bei Tickets,
        LFG, Twitch Live und Ankündigungen. Ohne das Recht steht der Ping bei Rollen, die nicht für alle
        erwähnbar sind, nur als Text da. @everyone pingt der Bot nie von sich aus.

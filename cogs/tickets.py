@@ -62,6 +62,10 @@ DISCORD_ERRORS = (discord.DiscordException, aiohttp.ClientError, OSError)
 _CUSTOM_EMOJI_RE = re.compile(r"<?(?:(a)?:)?([A-Za-z0-9_]{2,32}):([0-9]{13,20})>?")
 
 
+class EmptyHistory(Exception):
+    """Discord liefert den Verlauf leer aus, statt das fehlende Recht zu melden."""
+
+
 def _slug(text: str) -> str:
     """Thread-tauglicher Namensteil: Kleinbuchstaben, nur a-z0-9 und Bindestriche."""
     s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
@@ -513,7 +517,7 @@ class TicketCog(commands.Cog):
             return
         self._closing.add(thread.id)
         try:
-            if ticket["status"] != "open" and self.db.get_transcript_token(thread.id):
+            if ticket["status"] != "open" and self._has_transcript(thread.id):
                 await self._lock_again(interaction, thread)
                 return
             saved = await self._finalize_close(interaction, thread, ticket, cfg)
@@ -525,6 +529,11 @@ class TicketCog(commands.Cog):
                 await self._store_attachments(ticket, *saved)
             except Exception:  # noqa: BLE001 - das Ticket selbst ist fertig geschlossen
                 logger.exception("Ticket %s: Anhänge konnten nicht gesichert werden.", thread.id)
+
+    def _has_transcript(self, thread_id: int) -> bool:
+        """False auch bei einem leeren: Ältere Versionen speicherten es ohne Leserecht so."""
+        token = self.db.get_transcript_token(thread_id)
+        return token is not None and self.db.get_ticket_transcript(token)["message_count"] > 0
 
     async def _lock_again(self, interaction: discord.Interaction, thread: discord.Thread) -> None:
         """Holt das Sperren nach. Transcript und Log-Eintrag gibt es schon."""
@@ -574,13 +583,15 @@ class TicketCog(commands.Cog):
         # speichern — unabhängig davon, ob ein Log-Channel gesetzt ist.
         try:
             messages, attachments = await self._collect_messages(thread)
+            if not messages:  # Mindestens der Hinweis von eben steht in jedem Ticket.
+                raise EmptyHistory
             token = await self._save_transcript(ticket, messages, guild, closed_by)
             self.db.close_ticket(thread.id)
         except Exception as exc:  # noqa: BLE001 - ohne Transcript darf das Ticket nie zugehen
             logger.exception("Ticket %s: Transcript konnte nicht gesichert werden.", thread.id)
             hint = (
-                "Mir fehlt das Recht **Nachrichtenverlauf anzeigen**."
-                if isinstance(exc, discord.Forbidden) else "Versuch es gleich noch mal."
+                "Ich brauche in diesem Channel die Rechte **Kanal anzeigen** und **Nachrichtenverlauf anzeigen**."
+                if isinstance(exc, (discord.Forbidden, EmptyHistory)) else "Versuch es gleich noch mal."
             )
             await self._answer(
                 interaction,
@@ -859,6 +870,7 @@ class TicketCog(commands.Cog):
     async def ticket_disable(self, interaction: discord.Interaction) -> None:
         if not await self._require_manage(interaction):
             return
+        await interaction.response.defer(ephemeral=True)
         cfg = self.db.get_ticket_config(interaction.guild_id)
         if cfg["panel_channel_id"] and cfg["panel_message_id"]:
             ch = interaction.guild.get_channel(cfg["panel_channel_id"])  # type: ignore[union-attr]
@@ -870,7 +882,7 @@ class TicketCog(commands.Cog):
                     pass
         self.db.set_ticket_panel(interaction.guild_id, None, None)
         self.db.set_ticket_config(interaction.guild_id, enabled=False)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             "🎫 Ticket-System deaktiviert und Panel entfernt.", ephemeral=True
         )
 
@@ -998,11 +1010,14 @@ class TicketCog(commands.Cog):
                 ephemeral=True,
             )
             return
+        # Vor dem Speichern antworten: Dauert das Aktualisieren des Panels zu lange, sähe es
+        # sonst nach einem Fehler aus, und das Thema würde noch mal angelegt.
+        await interaction.response.defer(ephemeral=True)
         cid = self.db.add_ticket_category(
             interaction.guild_id, label, emoji, (description or "").strip() or None
         )
         await self.refresh_panel(interaction.guild)  # type: ignore[arg-type]
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"✅ Thema **{label}** angelegt (ID `{cid}`).", ephemeral=True
         )
 
@@ -1011,10 +1026,11 @@ class TicketCog(commands.Cog):
     async def category_remove(self, interaction: discord.Interaction, category_id: int) -> None:
         if not await self._require_manage(interaction):
             return
+        await interaction.response.defer(ephemeral=True)
         ok = self.db.remove_ticket_category(interaction.guild_id, category_id)
         if ok:
             await self.refresh_panel(interaction.guild)  # type: ignore[arg-type]
-        await interaction.response.send_message(
+        await interaction.followup.send(
             "🗑️ Thema entfernt." if ok else "⚠️ Kein Thema mit dieser ID gefunden.", ephemeral=True
         )
 
