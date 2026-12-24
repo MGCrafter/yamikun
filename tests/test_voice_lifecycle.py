@@ -362,6 +362,23 @@ async def test_channel_left_over_from_an_interrupted_creation_is_used(db, clock)
 
 
 @pytest.mark.asyncio
+async def test_cleanup_does_not_delete_a_channel_someone_is_being_moved_into(db, clock):
+    server = Server(db)
+    server.join(OWNER, LOBBY)
+    server.guild._channels[TEMP] = discord.VoiceChannel(
+        state=server.guild._state, guild=server.guild, data=channel(TEMP, 2, parent=CATEGORY))
+    db.add_temp_voice_channel(GUILD_ID, TEMP, OWNER, created_at=0.0)
+
+    async def move(*args, **kwargs):
+        await server.cog.cleanup_loop.coro(server.cog)
+        return await server._move(*args, **kwargs)
+    server.http.edit_member.side_effect = move
+    await server.check_lobby()
+    server.http.delete_channel.assert_not_awaited()
+    assert server.guild.get_member(OWNER).voice.channel.id == TEMP
+
+
+@pytest.mark.asyncio
 async def test_own_channel_with_guests_is_not_reused(db, clock):
     server = Server(db)
     await server.enter_lobby()
@@ -401,6 +418,32 @@ async def test_everyone_waiting_is_served_even_if_one_attempt_fails(db, clock):
     await server.check_lobby()
     assert server.guild.get_member(GUEST).voice.channel.id == TEMP
     assert server.guild.get_member(OWNER).voice.channel.id == LOBBY
+
+
+@pytest.mark.asyncio
+async def test_rejoining_again_and_again_does_not_flood_discord(db, clock):
+    server = Server(db)
+    server.http.create_channel.side_effect = http_error(403, discord.Forbidden)
+    for _ in range(100):  # 20 Sekunden lang
+        await server.enter_lobby()
+        server.join(OWNER, None)
+        clock.value += 0.2
+    assert server.http.create_channel.await_count <= 6
+    # Sobald es wieder geht, reicht ein neuer Beitritt.
+    server.http.create_channel.side_effect = server._create
+    clock.value += voicemaster.JOIN_PAUSE
+    await server.enter_lobby()
+    assert server.guild.get_member(OWNER).voice.channel.id == TEMP
+
+
+@pytest.mark.asyncio
+async def test_second_try_right_after_one_failure_is_immediate(db, clock):
+    server = Server(db)
+    server.http.create_channel.side_effect = http_error(503)
+    await server.enter_lobby()
+    server.http.create_channel.side_effect = server._create
+    await server.enter_lobby()
+    assert server.guild.get_member(OWNER).voice.channel.id == TEMP
 
 
 @pytest.mark.asyncio

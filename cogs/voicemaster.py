@@ -30,6 +30,8 @@ RENAME_TIMEOUT = 8.0  # Discord bremst ab der dritten Umbenennung in 10 Minuten 
 NEW_CHANNEL_GRACE = 60.0  # frisch erstellte Channels sind leer, bis das Mitglied verschoben ist
 LOBBY_CHECK_SECONDS = 30.0  # so oft wird nach Leuten gesehen, die in der Lobby festsitzen
 LOBBY_RETRY_MAX = 600.0  # längste Pause, wenn das Erstellen auf einem Server immer wieder scheitert
+MAX_QUICK_JOINS = 3  # nach so vielen Fehlschlägen löst nicht mehr jeder Beitritt einen Versuch aus,
+JOIN_PAUSE = 10.0  # sondern nur noch einer in dieser Zeit (Sekunden)
 # Bricht die Verbindung ab, wirft discord.py keinen eigenen Fehler, sondern den von aiohttp.
 DISCORD_ERRORS = (discord.DiscordException, aiohttp.ClientError, OSError)
 # Ohne eigene Freigabe sperrt sich der Bot mit aus, sobald ein Besitzer seinen Channel
@@ -209,6 +211,7 @@ class VoiceMasterCog(commands.Cog):
         self._creation_locks: set[int] = set()
         self._lobby_tasks: dict[int, asyncio.Task] = {}  # Server, deren Lobby gerade versorgt wird
         self._lobby_retry: dict[int, tuple[float, float]] = {}  # Server -> (nächster Versuch, Pause)
+        self._join_failures: dict[int, tuple[int, float]] = {}  # Server -> (Fehlschläge in Folge, zuletzt)
         self._diagnostics_done = False
 
     async def cog_load(self) -> None:
@@ -291,12 +294,7 @@ class VoiceMasterCog(commands.Cog):
                 config["lobby_id"],
                 member.guild.id,
             )
-            if await self._create_for_member(member, after.channel, config):
-                self._lobby_retry.pop(member.guild.id, None)
-            else:
-                self._lobby_retry.setdefault(
-                    member.guild.id, (time.monotonic() + LOBBY_CHECK_SECONDS, LOBBY_CHECK_SECONDS)
-                )
+            await self._create_after_join(member, after.channel, config)
 
         if (
             isinstance(before.channel, discord.VoiceChannel)
@@ -354,6 +352,24 @@ class VoiceMasterCog(commands.Cog):
                     getattr(lobby.category, "id", None),
                     guild.id,
                 )
+
+    async def _create_after_join(
+        self, member: discord.Member, lobby: discord.VoiceChannel, config: dict
+    ) -> None:
+        guild_id = member.guild.id
+        failures, last = self._join_failures.get(guild_id, (0, 0.0))
+        if failures >= MAX_QUICK_JOINS and time.monotonic() - last < JOIN_PAUSE:
+            return  # Wer dann noch in der Lobby sitzt, ist beim nächsten Versuch von lobby_loop dran.
+        if await self._create_for_member(member, lobby, config):
+            self._creation_works(guild_id)
+        else:
+            now = time.monotonic()
+            self._join_failures[guild_id] = (self._join_failures.get(guild_id, (0, 0.0))[0] + 1, now)
+            self._lobby_retry.setdefault(guild_id, (now + LOBBY_CHECK_SECONDS, LOBBY_CHECK_SECONDS))
+
+    def _creation_works(self, guild_id: int) -> None:
+        self._join_failures.pop(guild_id, None)
+        self._lobby_retry.pop(guild_id, None)
 
     async def _create_for_member(
         self,
@@ -441,7 +457,7 @@ class VoiceMasterCog(commands.Cog):
             pause = min(self._lobby_retry.get(guild.id, (0.0, LOBBY_CHECK_SECONDS / 2))[1] * 2, LOBBY_RETRY_MAX)
             self._lobby_retry[guild.id] = (time.monotonic() + pause, pause)
         else:
-            self._lobby_retry.pop(guild.id, None)
+            self._creation_works(guild.id)
 
     @staticmethod
     def _new_channel_overwrites(
@@ -948,6 +964,8 @@ class VoiceMasterCog(commands.Cog):
             # Bei einer Discord-Störung fehlen die Channels nur im Cache.
             if guild is None or guild.unavailable or time.time() - row["created_at"] < NEW_CHANNEL_GRACE:
                 continue
+            if int(row["owner_id"]) in self._creation_locks:
+                continue  # wird gerade in diesen Channel verschoben
             channel = guild.get_channel(int(row["channel_id"]))
             if channel is None:
                 self.db.remove_temp_voice_channel(int(row["channel_id"]))
