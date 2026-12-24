@@ -307,7 +307,8 @@ class ModerationCog(commands.Cog):
         channel_id = self.db.get_audit_channel(guild.id)
         if channel_id is None:
             return
-        channel = self.bot.get_channel(channel_id)
+        # Nur Channels dieses Servers: Die gespeicherte ID stammt aus dem WebPanel.
+        channel = guild.get_channel_or_thread(channel_id)
         if not isinstance(channel, (discord.TextChannel, discord.Thread)):
             return
         embed = discord.Embed(
@@ -358,27 +359,7 @@ class ModerationCog(commands.Cog):
         )
         logger.info(summary)
 
-        channel_id = self.db.get_audit_channel(guild.id)
-        if channel_id is None:
-            return
-        channel = self.bot.get_channel(channel_id)
-        if not isinstance(channel, (discord.TextChannel, discord.Thread)):
-            return
-        embed = discord.Embed(
-            title="🛡️ AutoMod-Flag",
-            description=f"Nachricht von {message.author.mention} gelöscht.",
-            color=0xF97316,
-        )
-        channel_mention = getattr(message.channel, "mention", f"#{channel_id_for_log}")
-        embed.add_field(name="Grund", value=reason_text, inline=False)
-        embed.add_field(name="Channel", value=channel_mention, inline=True)
-        embed.add_field(name="User-ID", value=str(message.author.id), inline=True)
-        if detail:
-            embed.add_field(name="Inhalt", value=detail[:1024], inline=False)
-        try:
-            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException:
-            logger.warning("AutoMod-Audit-Meldung in Channel %s fehlgeschlagen.", channel_id)
+        await self._send_automod_log(message, reason_text, detail)
 
     @app_commands.command(
         name="purge",

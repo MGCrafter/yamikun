@@ -46,7 +46,6 @@ os.environ.update({
     "WEB_HOST": "127.0.0.1",
     "WEB_PORT": str(PORT),
     "DATA_DIR": str(DEV_DIR),
-    # WEB_OWNER_IDS leer lassen -> Dummy-Admin darf alles bearbeiten.
 })
 
 from db import Database  # noqa: E402
@@ -111,7 +110,7 @@ class FakeMember:
         self.guild_permissions = type(
             "FakePermissions",
             (),
-            {"manage_channels": True, "move_members": True},
+            {"manage_channels": True, "move_members": True, "manage_guild": True, "manage_roles": True},
         )()
 
 
@@ -129,6 +128,9 @@ class FakeUser:
 
 
 class FakeGuild:
+    unavailable = False
+    owner_id = None
+
     def __init__(self, gid: int, name: str, drop_channel: int | None):
         self.id = gid
         self.name = name
@@ -159,8 +161,11 @@ class FakeGuild:
     def get_channel(self, cid: int):
         return next((c for c in [*self.text_channels, *self.categories] if c.id == cid), None)
 
-    def get_member(self, _uid: int):
-        return None
+    def get_member(self, uid: int):
+        # Dummy-Admin mit allen Rechten, wie im Dev-Panel vorgesehen.
+        member = FakeMember(FakeRole(901, "Dev Admin", 901))
+        member.id = uid
+        return member
 
     def get_role(self, rid: int):
         return next((r for r in self.roles if r.id == rid), None)
@@ -174,6 +179,9 @@ class FakeBot:
             for gid, ch in guild_channels.items()
         ]
         self._by_id = {g.id: g for g in self.guilds}
+
+    def is_ready(self) -> bool:
+        return True
 
     def get_guild(self, gid: int):
         return self._by_id.get(gid)
@@ -220,6 +228,7 @@ async def main():
         "exp": time.time() + 10**9,
     }
     cog._session = lambda request: dummy_session  # type: ignore[assignment]
+    cog.owner_ids = {demo_uid}  # Dummy-Admin darf auch Karten und Coins bearbeiten.
 
     await cog.cog_load()
     first = bot.guilds[0].id

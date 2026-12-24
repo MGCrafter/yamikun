@@ -10,13 +10,14 @@
 from __future__ import annotations
 
 import logging
-import os
 import random
 import time
 
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
+
+from cogs.permissions import require_global_owner
 
 logger = logging.getLogger("oaken-tower-bot")
 
@@ -316,12 +317,7 @@ class LevelingCog(commands.Cog):
     async def level_coins(
         self, interaction: discord.Interaction, user: discord.Member, amount: int
     ) -> None:
-        raw_owners = os.environ.get("WEB_OWNER_IDS", "").replace(" ", "")
-        owner_ids = {int(value) for value in raw_owners.split(",") if value.isdigit()}
-        if interaction.user.id not in owner_ids:
-            await interaction.response.send_message(
-                "⛔ Nur globale Owner dürfen Guthaben ändern.", ephemeral=True,
-            )
+        if not await require_global_owner(interaction, "Guthaben ändern"):
             return
         new_balance = self.db.add_coins(interaction.guild_id, user.id, amount)
         coin = self.coin(interaction.guild)

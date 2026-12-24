@@ -54,7 +54,7 @@ Ein Discord-Bot für die Oaken-Tower-Community mit mehreren Modulen:
       Level-Up-Nachricht (eigener Text + Ping), Bot-Serverprofil
       (Nickname/Avatar), Nachricht senden & nachträglich bearbeiten (Text/Embed, Bilder,
       Rollen-Ping, Emojis), Audit-Log, Tickets, Spiele & Channel.
-    - **Nicht-WebOwner** (wenn `WEB_OWNER_IDS` gesetzt ist): können auf der Sammelkarten-Seite
+    - **Nicht-WebOwner**: können auf der Sammelkarten-Seite
       ein **Spiel anfragen** — jeder WebOwner bekommt dann eine DM (Cooldown 5 Min pro User).
     - **Jeder User:** persönliches Dashboard (`/me`) mit eigener Sammlung, **Fusion per UI**
       und Profil/Stats. React-Frontend unter `frontend/`.
@@ -491,9 +491,8 @@ Seiten: Übersicht, **Sammelkarten** (Bild-Upload), **Yami-Karten**, **Economy**
 
 Konfiguration per Env (siehe `.env.example`): `WEB_BASE_URL`, `OAUTH_CLIENT_ID`,
 `OAUTH_CLIENT_SECRET`, optional `WEB_HOST`/`WEB_PORT`. Mit **`WEB_OWNER_IDS`**
-(komma-getrennte Discord-User-IDs) lässt sich das **Hoch-/Runterladen von Karten**
-auf bestimmte Personen beschränken — leer = alle Admins (wie bisher), Ansehen bleibt
-für alle Admins möglich.
+(komma-getrennte Discord-User-IDs) legst du fest, wer **Karten, Coins und Inventare**
+ändern darf — leer = niemand. Ansehen bleibt für alle Admins möglich.
 
 ## Persistenz
 

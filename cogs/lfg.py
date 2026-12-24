@@ -13,6 +13,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from cogs.permissions import ROLE_ERRORS, is_privileged_role, role_grant_error
+
 logger = logging.getLogger("oaken-tower-bot")
 
 LFG_TIMEOUT = 3600.0  # Post läuft nach 1 h ab
@@ -170,6 +172,14 @@ class LFGCog(commands.Cog):
                 ephemeral=True,
             )
             return
+        # Auch früher gespeicherte Rollen prüfen: Hier bedient sich jedes Mitglied selbst.
+        if is_privileged_role(role):
+            await interaction.response.send_message(
+                "⚠️ Die eingestellte LFG-Rolle hat Verwaltungsrechte und wird deshalb nicht vergeben. "
+                "Ein Admin kann mit `/lfg setrole` eine andere Rolle festlegen.",
+                ephemeral=True,
+            )
+            return
         try:
             if role in interaction.user.roles:
                 await interaction.user.remove_roles(role, reason="LFG opt-out")
@@ -189,9 +199,20 @@ class LFGCog(commands.Cog):
             )
 
     @lfg.command(name="setrole", description="Setzt die Rolle, die bei /lfg start gepingt wird.")
-    @app_commands.default_permissions(manage_roles=True)
     @app_commands.describe(role="Die LFG-Ping-Rolle")
     async def setrole(self, interaction: discord.Interaction, role: discord.Role) -> None:
+        # default_permissions wirkt bei Subcommands nicht, deshalb hier prüfen.
+        problem = role_grant_error(interaction.guild, interaction.user, role)
+        if problem:
+            await interaction.response.send_message(ROLE_ERRORS[problem], ephemeral=True)
+            return
+        if is_privileged_role(role):
+            await interaction.response.send_message(
+                "⚠️ Rollen mit Verwaltungs- oder Moderationsrechten können keine LFG-Rolle sein, "
+                "weil sich jedes Mitglied die LFG-Rolle selbst geben kann.",
+                ephemeral=True,
+            )
+            return
         self.db.set_lfg_role(interaction.guild_id, role.id)
         await interaction.response.send_message(
             f"✅ LFG-Rolle gesetzt: {role.mention}. Mitglieder können sich mit `/lfg role` an-/abmelden.",

@@ -16,6 +16,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from cogs.permissions import ROLE_ERRORS, role_grant_error
+
 logger = logging.getLogger("oaken-tower-bot")
 
 
@@ -178,12 +180,9 @@ class ReactionRolesCog(commands.Cog):
         if not message_id.isdigit():
             await interaction.followup.send("⚠️ Ungültige Nachrichten-ID.", ephemeral=True)
             return
-        if role >= interaction.guild.me.top_role:  # type: ignore[union-attr]
-            await interaction.followup.send(
-                "⚠️ Diese Rolle steht über meiner höchsten Rolle — ich kann sie nicht vergeben. "
-                "Zieh meine Bot-Rolle höher.",
-                ephemeral=True,
-            )
+        problem = role_grant_error(interaction.guild, interaction.user, role)  # type: ignore[arg-type]
+        if problem:
+            await interaction.followup.send(ROLE_ERRORS[problem], ephemeral=True)
             return
         try:
             await self.bind(
