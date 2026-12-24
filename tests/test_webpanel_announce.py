@@ -188,21 +188,37 @@ async def test_the_ticket_system_stays_on_if_its_panel_could_not_be_removed(pane
 
 
 @pytest.mark.asyncio
-async def test_two_edits_at_the_same_time_leave_only_the_current_image(panel, channel):
+@pytest.mark.parametrize("second", ["image", "text", "delete"])
+async def test_changes_to_one_message_happen_one_after_the_other(panel, channel, second):
+    """Während Discord noch das neue Bild einträgt, ändert ein zweiter Admin dieselbe Nachricht."""
     message_id = (await announce(panel, image=OLD, content="Alt", as_embed=1))[1]["id"]
-    both, release = asyncio.Semaphore(0), asyncio.Event()
+    entered, gates, edits = asyncio.Event(), [asyncio.Event(), asyncio.Event()], []
 
-    async def slow_edit(**_kwargs):
-        both.release()
-        await release.wait()
+    async def slow_edit(**kwargs):
+        edits.append(kwargs)
+        entered.set()
+        await gates[len(edits) - 1].wait()
 
     channel.fetch_message.return_value.edit = slow_edit
-    edits = [asyncio.create_task(announce(panel, "edit", id=message_id, content="Neu", as_embed=1, image=NEW)) for _ in range(2)]
-    for _ in edits:
-        await both.acquire()
-    release.set()
-    assert [status for status, _body in await asyncio.gather(*edits)] == [200, 200]
-    assert images(panel) == [panel.cog.db.get_announcement(111, message_id)["image_url"].rpartition("/")[2]]
+    first = asyncio.create_task(announce(panel, "edit", id=message_id, content="Alt", as_embed=1, image=NEW))
+    await entered.wait()
+    other = asyncio.create_task(
+        post(panel, "announce/delete", {"id": message_id, "delete_message": True}) if second == "delete"
+        else announce(panel, "edit", id=message_id, content="Neu", as_embed=1, **({"image": OLD} if second == "image" else {}))
+    )
+    await asyncio.sleep(0.1)
+    gates[0].set()
+    assert (await first)[0] == 200
+    gates[1].set()
+    assert (await other)[0] == 200
+    row = panel.cog.db.get_announcement(111, message_id)
+    if second == "delete":
+        assert row is None and images(panel) == []
+        return
+    assert row["content"] == "Neu" and edits[1]["embed"].image.url == row["image_url"]
+    assert images(panel) == [row["image_url"].rpartition("/")[2]]
+    assert (panel.static / "announce" / images(panel)[0]).read_bytes() == (OLD if second == "image" else NEW)
+    assert not panel.cog._announce_locks
 
 
 @pytest.mark.asyncio

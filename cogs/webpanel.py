@@ -34,6 +34,7 @@ import time
 import urllib.parse
 from collections import Counter, defaultdict
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 import aiohttp
 import discord
@@ -191,6 +192,9 @@ class WebPanelCog(commands.Cog):
         # (guild_id, Ordner) -> Sperre, damit Speichergrenze und Austausch auch bei
         # gleichzeitigen Uploads stimmen.
         self._image_locks: defaultdict[tuple[int, str], asyncio.Lock] = defaultdict(asyncio.Lock)
+        # (guild_id, Nachricht) -> Sperre fürs Bearbeiten und Löschen. Einträge verschwinden von
+        # selbst, sobald niemand mehr daran arbeitet.
+        self._announce_locks: WeakValueDictionary[tuple[int, int | None], asyncio.Lock] = WeakValueDictionary()
         # Bildprüfung: höchstens eine je Server und zwei insgesamt. So belegt sie kein Server
         # für alle anderen, und nie liegen viele große Bilder gleichzeitig im Speicher.
         self._check_locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -2124,10 +2128,18 @@ class WebPanelCog(commands.Cog):
         sess, gid = self._require_guild_api(request)
         data = self._form(request)
         self._check_csrf(sess, request, data)
+        ann_id = self._id_field(data, "id")
+        async with self._announcement_lock(gid, ann_id):
+            return await self._edit_announcement(sess, gid, ann_id, data)
+
+    def _announcement_lock(self, gid: int, ann_id: int | None) -> asyncio.Lock:
+        """Änderungen an einer Nachricht laufen nacheinander, sonst löscht eine das Bild der anderen."""
+        return self._announce_locks.setdefault((gid, ann_id), asyncio.Lock())
+
+    async def _edit_announcement(self, sess: dict, gid: int, ann_id: int | None, data: dict) -> web.Response:
         guild = self.bot.get_guild(gid)
         if guild is None:
             raise self._err(web.HTTPBadRequest, "no_guild")
-        ann_id = self._id_field(data, "id")
         row = self.db.get_announcement(gid, ann_id) if ann_id else None
         if row is None:
             raise self._err(web.HTTPBadRequest, "not_found")
@@ -2174,17 +2186,12 @@ class WebPanelCog(commands.Cog):
             if isinstance(exc, _DISCORD_ERRORS):
                 raise self._announce_error(exc)
             raise
-        # Neu lesen: Während des Wartens kann jemand die Nachricht geändert oder gelöscht haben.
-        row = self.db.get_announcement(gid, ann_id)
-        if row is None:
-            self._delete_announce_image(new_url)
-            raise self._err(web.HTTPBadRequest, "not_found")
         self.db.update_announcement(
             gid, ann_id, as_embed, title or None, content or None, color_hex, image_url,
             ",".join(str(r) for r in role_ids),
         )
-        for url in {old_url, row["image_url"]} - {image_url}:
-            self._delete_announce_image(url)
+        if old_url != image_url:
+            self._delete_announce_image(old_url)
         return web.json_response({"ok": True, "id": ann_id})
 
     async def api_announce_delete(self, request: web.Request) -> web.Response:
@@ -2192,6 +2199,12 @@ class WebPanelCog(commands.Cog):
         data = await self._json(request)
         self._check_csrf(sess, request, data)
         ann_id = self._id_field(data, "id")
+        async with self._announcement_lock(gid, ann_id):
+            return await self._delete_announcement(sess, gid, ann_id, bool(data.get("delete_message")))
+
+    async def _delete_announcement(
+        self, sess: dict, gid: int, ann_id: int | None, delete_message: bool,
+    ) -> web.Response:
         row = self.db.get_announcement(gid, ann_id) if ann_id else None
         if row is None:
             return web.json_response({"ok": True})
@@ -2200,10 +2213,8 @@ class WebPanelCog(commands.Cog):
         if isinstance(channel, discord.abc.Messageable):
             # Auch ohne die Nachricht verschwände ihr Bild, es liegt auf diesem Server.
             await self._writer_permissions(sess, guild, channel)
-            if bool(data.get("delete_message")):
+            if delete_message:
                 await self._delete_bot_message(channel, row["message_id"])
-        # Neu lesen: Während des Wartens kann jemand das Bild ausgetauscht haben.
-        row = self.db.get_announcement(gid, ann_id) or row
         self.db.delete_announcement(gid, ann_id)
         self._delete_announce_image(row["image_url"])
         return web.json_response({"ok": True})
