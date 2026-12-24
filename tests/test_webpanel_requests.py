@@ -155,9 +155,13 @@ async def test_automod_page_offers_managed_roles_but_never_everyone(panel):
 @pytest.mark.parametrize("status,code,expected", [
     (400, 10014, "invalid_emoji"), (400, 30010, "too_many_reactions"), (400, 50083, "thread_archived"),
     (400, 50035, "reaction_rejected"), (503, 0, "discord_busy"),
+    # Der Code zählt, auch wenn der Status nach fehlenden Rechten oder falscher ID klingt.
+    (403, 30010, "too_many_reactions"), (404, 10014, "invalid_emoji"),
+    (403, 50013, "forbidden_reaction"), (404, 10008, "message_not_found"),
 ])
 async def test_reaction_role_names_the_real_reason(panel, status, code, expected):
-    error = discord.HTTPException(SimpleNamespace(status=status, reason=""), {"code": code, "message": ""})
+    kind = {403: discord.Forbidden, 404: discord.NotFound}.get(status, discord.HTTPException)
+    error = kind(SimpleNamespace(status=status, reason=""), {"code": code, "message": ""})
     panel.bot.cogs["ReactionRolesCog"] = SimpleNamespace(bind=AsyncMock(side_effect=error))
     body = {"channel_id": "7", "message_id": "8", "emoji": "🎮", "role_id": "5"}
     assert (await post(panel, "reactionroles/add", body))[1]["error"] == expected

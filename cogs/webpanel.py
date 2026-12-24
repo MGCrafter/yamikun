@@ -1352,12 +1352,12 @@ class WebPanelCog(commands.Cog):
             raise self._err(web.HTTPBadRequest, "cog_missing")
         try:
             await cog.bind(guild, channel_id, message_id, emoji, role_id, req_id)
-        except (discord.NotFound, ValueError):
+        except ValueError:
             raise self._err(web.HTTPBadRequest, "message_not_found")
-        except discord.Forbidden:
-            raise self._err(web.HTTPForbidden, "forbidden_reaction")
         except discord.HTTPException as exc:
-            raise self._err(web.HTTPBadRequest, bind_error(exc))
+            problem = bind_error(exc)
+            status = web.HTTPForbidden if problem == "forbidden_reaction" else web.HTTPBadRequest
+            raise self._err(status, problem)
         return web.json_response({"ok": True})
 
     async def api_reactionroles_delete(self, request: web.Request) -> web.Response:

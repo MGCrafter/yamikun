@@ -28,6 +28,8 @@ OWN_REMOVAL_SECONDS = 60
 # Discord-Fehlercodes beim Reagieren und was sie bedeuten.
 BIND_ERRORS = {10014: "invalid_emoji", 30010: "too_many_reactions", 50083: "thread_archived"}
 BIND_ERROR_TEXTS = {
+    "message_not_found": "Nachricht nicht gefunden — stimmt die ID und der Channel?",
+    "forbidden_reaction": "Ich darf in dem Channel keine Reaktion hinzufügen.",
     "invalid_emoji": "Das sieht nicht nach einem gültigen Emoji aus (oder ich kann dieses Server-Emoji nicht nutzen).",
     "too_many_reactions": (
         "An der Nachricht hängen schon 20 verschiedene Emojis, mehr erlaubt Discord nicht. "
@@ -41,9 +43,16 @@ BIND_ERROR_TEXTS = {
 
 def bind_error(exc: discord.HTTPException) -> str:
     """Schlüssel aus BIND_ERROR_TEXTS für den Grund, aus dem Discord die Reaktion nicht annimmt."""
+    # Der Code zuerst, er sagt genauer als der Status, woran es liegt.
+    if exc.code in BIND_ERRORS:
+        return BIND_ERRORS[exc.code]
+    if isinstance(exc, discord.NotFound):
+        return "message_not_found"
+    if isinstance(exc, discord.Forbidden):
+        return "forbidden_reaction"
     if exc.status == 429 or exc.status >= 500:
         return "discord_busy"
-    return BIND_ERRORS.get(exc.code, "reaction_rejected")
+    return "reaction_rejected"
 
 
 def emoji_key(emoji: discord.PartialEmoji | discord.Emoji | str) -> str:
@@ -276,18 +285,9 @@ class ReactionRolesCog(commands.Cog):
                 role.id,
                 required_role.id if required_role else None,
             )
-        except (discord.NotFound, ValueError):
-            await interaction.followup.send(
-                "⚠️ Nachricht nicht gefunden — stimmt die ID und der Channel?", ephemeral=True
-            )
-            return
-        except discord.Forbidden:
-            await interaction.followup.send(
-                "⚠️ Ich darf in dem Channel keine Reaktion hinzufügen.", ephemeral=True
-            )
-            return
-        except discord.HTTPException as exc:
-            await interaction.followup.send(f"⚠️ {BIND_ERROR_TEXTS[bind_error(exc)]}", ephemeral=True)
+        except (discord.HTTPException, ValueError) as exc:
+            problem = bind_error(exc) if isinstance(exc, discord.HTTPException) else "message_not_found"
+            await interaction.followup.send(f"⚠️ {BIND_ERROR_TEXTS[problem]}", ephemeral=True)
             return
         extra = f" (nur für {required_role.mention})" if required_role else ""
         await interaction.followup.send(

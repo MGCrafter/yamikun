@@ -166,9 +166,12 @@ async def test_channels_without_messages_or_from_other_servers_are_rejected(worl
 @pytest.mark.parametrize("status,code,reason", [
     (400, 50083, "archiviert"), (400, 10014, "gültigen Emoji"), (400, 30010, "20 verschiedene"),
     (400, 50035, "Nachrichten-ID und Emoji"), (503, 0, "Störung"), (429, 0, "Störung"),
+    # Der Code zählt, auch wenn der Status nach fehlenden Rechten oder falscher ID klingt.
+    (403, 30010, "20 verschiedene"), (403, 50083, "archiviert"), (404, 10014, "gültigen Emoji"),
+    (403, 50013, "keine Reaktion hinzufügen"), (404, 10008, "Nachricht nicht gefunden"),
 ])
 async def test_answer_names_the_real_reason(world, status, code, reason):
-    error = http_error(status)
+    error = http_error(status, {403: discord.Forbidden, 404: discord.NotFound}.get(status, discord.HTTPException))
     error.code = code
     world.message.add_reaction.side_effect = error
     guild = make_guild([role(ROLE, 1), role(7, 9)], [member(1), member(BOT_ID, 7)], [channel(300)])
