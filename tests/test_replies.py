@@ -44,7 +44,8 @@ def test_mentions_follow_the_permissions_of_the_member():
     limited = mentions_for(guild.get_member(42), target, text)
     assert not limited.everyone and [r.id for r in limited.roles] == [5]
     full = mentions_for(guild.get_member(43), target, text)
-    assert full.everyone and [r.id for r in full.roles] == [5, 6]
+    assert [r.id for r in full.roles] == [5, 6]
+    assert not full.everyone  # @everyone pingt niemand über den Bot, auch nicht mit dem Recht dazu
 
 
 @pytest.mark.parametrize("emoji", ["🎫", "❤️", "⭐", "🛠️", "🇩🇪", "1️⃣", "👍🏽", "👨‍👩‍👧", "🏳️‍🌈", "🕵🏻‍♂️", "🏴󠁧󠁢󠁳󠁣󠁴󠁿"])

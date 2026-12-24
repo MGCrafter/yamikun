@@ -163,14 +163,22 @@ async def test_channels_without_messages_or_from_other_servers_are_rejected(worl
 
 
 @pytest.mark.asyncio
-async def test_archived_thread_is_named_as_the_reason(world):
-    error = http_error(400)
-    error.code = 50083
+@pytest.mark.parametrize("status,code,reason", [
+    (400, 50083, "archiviert"), (400, 10014, "gültigen Emoji"), (400, 30010, "20 verschiedene"),
+    (400, 50035, "Nachrichten-ID und Emoji"), (503, 0, "Störung"), (429, 0, "Störung"),
+    # Der Code zählt, auch wenn der Status nach fehlenden Rechten oder falscher ID klingt.
+    (403, 30010, "20 verschiedene"), (403, 50083, "archiviert"), (404, 10014, "gültigen Emoji"),
+    (403, 50013, "keine Reaktion hinzufügen"), (404, 10008, "Nachricht nicht gefunden"),
+])
+async def test_answer_names_the_real_reason(world, status, code, reason):
+    error = http_error(status, {403: discord.Forbidden, 404: discord.NotFound}.get(status, discord.HTTPException))
+    error.code = code
     world.message.add_reaction.side_effect = error
     guild = make_guild([role(ROLE, 1), role(7, 9)], [member(1), member(BOT_ID, 7)], [channel(300)])
     interaction = Interaction(guild.get_member(1), guild, guild.get_channel(300))
     await ReactionRolesCog.rr_add.callback(world.cog, interaction, str(MESSAGE), "🎮", guild.get_role(ROLE))
-    assert "archiviert" in interaction.text
+    assert reason in interaction.text and ("gültigen Emoji" in interaction.text) is (code == 10014)
+    assert world.db.list_reaction_roles(GUILD_ID) == []
 
 
 def test_channel_option_offers_threads():
@@ -180,6 +188,17 @@ def test_channel_option_offers_threads():
 
 
 # --- Liste --------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_list_marks_bindings_that_give_no_role_any_more(world):
+    guild = make_guild([role(ROLE, 1), role(7, 2, discord.Permissions(mute_members=True))], [member(MEMBER)], [channel(300)])
+    world.db.add_reaction_role(GUILD_ID, 300, MESSAGE, "🎮", ROLE)
+    world.db.add_reaction_role(GUILD_ID, 300, MESSAGE, "🔊", 7)
+    interaction = Interaction(guild.get_member(MEMBER), guild)
+    await ReactionRolesCog.rr_list.callback(world.cog, interaction)
+    marked = {line.split()[1]: "nicht vergeben" in line for line in interaction.text.split("\n")}
+    assert marked == {"🎮": False, "🔊": True}
+
 
 @pytest.mark.asyncio
 async def test_long_binding_list_is_split(world):

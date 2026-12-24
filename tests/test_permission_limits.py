@@ -14,9 +14,11 @@ from aiohttp.test_utils import TestServer
 from discord import app_commands
 
 import cogs.public_fetch as public_fetch
+from cogs.announcer import AnnouncerCog
 from cogs.autoroles import AutoRolesCog
 from cogs.gamecards import GameCardsCog, reward_limits
 from cogs.moderation import ModerationCog
+from cogs.permissions import is_privileged_role, role_grant_error
 from cogs.public_fetch import fetch_public, public_session
 from cogs.reactionroles import ReactionRolesCog
 from cogs.voicemaster import OWNER_ACCESS, VoiceMasterCog
@@ -26,6 +28,11 @@ from test_access_control import Bot, Guild, Member, Role, panel, post  # noqa: F
 from test_webpanel_announce import announce
 
 HELPER, TEAM, ADMIN = 10, 20, 30
+MODERATION_RIGHTS = [
+    "administrator", "manage_guild", "manage_roles", "manage_channels", "manage_messages", "manage_threads",
+    "manage_webhooks", "manage_expressions", "manage_events", "manage_nicknames", "kick_members", "ban_members",
+    "moderate_members", "mute_members", "deafen_members", "move_members", "view_audit_log", "mention_everyone",
+]
 
 
 @pytest.fixture
@@ -73,6 +80,24 @@ async def test_panel_voice_settings_need_manage_channels(panel, data):
     voice.ensure_voice_setup.assert_not_awaited()
     panel.member.guild_permissions = discord.Permissions(manage_guild=True, manage_channels=True)
     assert (await post(panel, "voice", data))[0] == 200
+
+
+# --- Commands für den ganzen Server ---------------------------------------------
+
+@pytest.mark.parametrize("group,permission", [
+    (ModerationCog.automod, "manage_messages"), (ModerationCog.warn, "moderate_members"),
+    (AnnouncerCog.announce, "manage_channels"), (ReactionRolesCog.group, "manage_roles"),
+])
+def test_a_permission_in_one_channel_does_not_unlock_server_wide_commands(group, permission):
+    guild = make_guild([role(HELPER, 5, discord.Permissions(**{permission: True}))], [member(1), member(2, HELPER), member(3)],
+                       [channel(50, overwrites=[(3, 1, {permission: True}, {})])], owner_id=1)
+    interaction = lambda uid: Interaction(
+        guild.get_member(uid), guild, guild.get_channel(50),
+        permissions=guild.get_channel(50).permissions_for(guild.get_member(uid)) | discord.Permissions(**{permission: uid == 3}))
+    for command in group.walk_commands():
+        with pytest.raises(app_commands.MissingPermissions):
+            [check(interaction(3)) for check in command.checks]
+        assert all(check(interaction(uid)) for uid in (1, 2) for check in command.checks), command.name
 
 
 # --- Honeypot -----------------------------------------------------------------
@@ -136,22 +161,37 @@ async def test_join_messages_in_a_honeypot_channel_ban_nobody(db):
 # --- Rollen mit Verwaltungsrechten ----------------------------------------------
 
 @pytest.mark.asyncio
-async def test_stored_bindings_never_hand_out_roles_with_management_rights(db):
-    for rid, elevated in ((TEAM, False), (ADMIN, True)):
-        permissions = {"administrator": True} if elevated else {}
-        joined, target = Member(42, Role(1, 1)), Role(rid, 5, **permissions)
-        joined.guild = Guild(111, [joined], [target])
-        db.set_autoroles(111, True, [rid])
-        db.add_reaction_role(111, 7, 8, "🎮", rid, None)
-        auto, reaction = object.__new__(AutoRolesCog), ReactionRolesCog(Bot(db, joined.guild))
-        auto.db = db
-        reaction.bot.user = SimpleNamespace(id=BOT_ID)
-        await auto.on_member_join(joined)
-        assert joined.add_roles.await_count == (not elevated)
-        joined.add_roles.reset_mock()
-        await reaction.on_raw_reaction_add(SimpleNamespace(
-            guild_id=111, message_id=8, channel_id=7, user_id=42, emoji=discord.PartialEmoji(name="🎮"), member=joined))
-        assert joined.add_roles.await_count == (not elevated)
+@pytest.mark.parametrize("right", [None, *MODERATION_RIGHTS])
+async def test_stored_bindings_never_hand_out_roles_with_moderation_rights(db, right):
+    joined, target = Member(42, Role(1, 1)), Role(TEAM, 5, **({right: True} if right else {"embed_links": True}))
+    joined.guild = Guild(111, [joined], [target])
+    db.set_autoroles(111, True, [TEAM])
+    db.add_reaction_role(111, 7, 8, "🎮", TEAM, None)
+    auto, reaction = object.__new__(AutoRolesCog), ReactionRolesCog(Bot(db, joined.guild))
+    auto.db = db
+    reaction.bot.user = SimpleNamespace(id=BOT_ID)
+    await auto.on_member_join(joined)
+    assert joined.add_roles.await_count == (right is None)
+    joined.add_roles.reset_mock()
+    await reaction.on_raw_reaction_add(SimpleNamespace(
+        guild_id=111, message_id=8, channel_id=7, user_id=42, emoji=discord.PartialEmoji(name="🎮"), member=joined))
+    assert joined.add_roles.await_count == (right is None)
+
+
+@pytest.mark.parametrize("right", MODERATION_RIGHTS)
+def test_roles_with_moderation_rights_cannot_be_bound(right):
+    guild = make_guild([role(TEAM, 1, discord.Permissions(**{right: True})), role(ADMIN, 2)],
+                       [member(1), member(BOT_ID, ADMIN)])
+    assert role_grant_error(guild, guild.get_member(1), guild.get_role(TEAM)) == "role_privileged"
+
+
+def test_rights_that_everyone_on_the_server_has_do_not_block_a_role():
+    """Discord erlaubt @everyone anfangs das Erwähnen aller und kopiert das in neue Rollen."""
+    everyone = discord.Permissions(view_channel=True, mention_everyone=True)
+    guild = make_guild([role(HELPER, 1, everyone), role(TEAM, 2, everyone | discord.Permissions(mute_members=True))],
+                       everyone=everyone)
+    assert not is_privileged_role(guild.get_role(HELPER))
+    assert is_privileged_role(guild.get_role(TEAM))
 
 
 @pytest.mark.asyncio
@@ -260,12 +300,23 @@ async def site(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("url", [
     "http://127.0.0.1:{port}/feed", "http://localhost:{port}/feed", "http://2130706433:{port}/feed", "http://[::1]:{port}/feed",
-    "http://[::ffff:127.0.0.1]:{port}/feed", "http://169.254.169.254/", "http://10.0.0.1/", "file:///etc/passwd", "http:///feed",
+    "http://[::ffff:127.0.0.1]:{port}/feed", "http://[64:ff9b::7f00:1]:{port}/feed", "http://169.254.169.254/", "http://10.0.0.1/", "file:///etc/passwd", "http:///feed",
 ])
 async def test_feeds_never_reach_internal_addresses(site, url):
     session, server = site
     with pytest.raises((ValueError, aiohttp.ClientError)):
         await fetch_public(session, url.format(port=server.port))
+
+
+@pytest.mark.parametrize("ip,public", [
+    ("64:ff9b::7f00:1", False), ("64:ff9b::a9fe:a9fe", False), ("64:ff9b:1::a00:1", False),  # NAT64
+    ("2002:7f00:1::", False), ("::7f00:1", False), ("::ffff:0:7f00:1", False), ("::ffff:10.0.0.1", False),
+    ("fec0::1", False), ("fd00:ec2::254", False), ("fe80::1", False), ("ff0e::1", False), ("::1", False), ("::", False),
+    ("10.0.0.1", False), ("100.64.0.1", False), ("169.254.169.254", False), ("224.0.0.1", False),
+    ("8.8.8.8", True), ("::ffff:8.8.8.8", True), ("2a00:1450:4001:81b::200e", True), ("2606:4700::1111", True),
+])
+def test_only_public_addresses_count_as_public(ip, public):
+    assert public_fetch.is_public(ip) is public
 
 
 @pytest.mark.asyncio

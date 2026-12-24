@@ -29,6 +29,7 @@ class Role:
         self.color = SimpleNamespace(value=0)
         self.permissions = discord.Permissions(**permissions)
         self._default, self.mentionable = default, False
+        self.guild = SimpleNamespace(default_role=SimpleNamespace(permissions=discord.Permissions.none()))
 
     def is_default(self):
         return self._default
@@ -331,8 +332,7 @@ async def test_audit_channel_must_belong_to_the_same_server(panel):
 async def test_automod_log_never_reaches_another_server(db):
     foreign = Mock(spec=discord.TextChannel, id=777)
     guild = Guild(111)
-    cog = object.__new__(ModerationCog)
-    cog.db, cog.bot = db, Bot(db, guild, Guild(222, channels=[foreign]))
+    cog = ModerationCog(Bot(db, guild, Guild(222, channels=[foreign])))
     db.set_audit_channel(111, 777)
     author = Member(5, Role(1, 1))
     author.display_avatar = SimpleNamespace(url="https://a/1.png")

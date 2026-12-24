@@ -203,6 +203,10 @@ export const UPLOAD_ERRORS: Record<string, string> = {
   discord_voice_setup_failed: "Discord hat die Einrichtung abgelehnt. Versuche es gleich noch einmal.",
   discord_voice_disable_failed: "Discord konnte die Lobby nicht löschen. Versuche es gleich noch einmal.",
   network: "Keine Verbindung zum Server. Prüfe dein Internet und versuche es noch einmal.",
+  too_many_reactions: "An der Nachricht hängen schon 20 verschiedene Emojis, mehr erlaubt Discord nicht.",
+  thread_archived: "Der Thread ist archiviert. Öffne ihn in Discord wieder und versuche es dann noch einmal.",
+  discord_busy: "Discord hat gerade eine Störung. Versuche es gleich noch einmal.",
+  reaction_rejected: "Discord hat die Reaktion abgelehnt. Prüfe Nachrichten-ID und Emoji.",
 };
 
 export function errText(e: unknown): string {

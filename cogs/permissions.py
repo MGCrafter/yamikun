@@ -7,10 +7,11 @@ import os
 import discord
 from discord import app_commands
 
-# Rollen mit diesen Rechten darf der Bot nie zur Selbstbedienung anbieten.
+# Rechte über andere Mitglieder oder den Server. Rollen damit vergibt der Bot nie automatisch.
 _PRIVILEGED = discord.Permissions.elevated() | discord.Permissions(
+    1 << 51,  # Nachrichten anpinnen, den Namen kennen erst neuere Versionen von discord.py
     mention_everyone=True, manage_nicknames=True, move_members=True, mute_members=True,
-    deafen_members=True, view_audit_log=True,
+    deafen_members=True, view_audit_log=True, manage_events=True,
 )
 
 ROLE_ERRORS = {
@@ -72,14 +73,14 @@ def role_grant_error(guild: discord.Guild, actor: discord.Member, role: discord.
         not actor.guild_permissions.manage_roles or role >= actor.top_role
     ):
         return "role_forbidden"
-    return "role_privileged" if is_elevated_role(role) else None
-
-
-def is_elevated_role(role: discord.Role) -> bool:
-    """True für Rollen, mit denen man den Server verwalten oder moderieren kann."""
-    return bool(role.permissions.value & discord.Permissions.elevated().value)
+    return "role_privileged" if is_privileged_role(role) else None
 
 
 def is_privileged_role(role: discord.Role) -> bool:
-    """Strenger als is_elevated_role, für Rollen, die sich jedes Mitglied selbst geben kann."""
-    return bool(role.permissions.value & _PRIVILEGED.value)
+    """True für Rollen, mit denen man den Server verwalten oder moderieren kann.
+
+    Rechte, die auf dem Server ohnehin alle haben, zählen nicht. Bei Discord darf @everyone
+    anfangs alle erwähnen, und neue Rollen übernehmen das. Vergeben wird damit nichts Neues.
+    """
+    everyone = role.guild.default_role.permissions.value
+    return bool(role.permissions.value & _PRIVILEGED.value & ~everyone)
