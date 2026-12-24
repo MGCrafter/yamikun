@@ -50,3 +50,19 @@ def test_card_collisions_preserve_definitions_inventory_and_favorites(tmp_path):
         assert db.get_fav_game_cards(222, 42) == {'game': legendary}
         assert db.get_fav_card(222, 42) == legendary
         db.close()
+
+
+def test_negative_balances_are_raised_to_zero_after_merging(tmp_path):
+    path = str(tmp_path / 'bot.db')
+    db = Database(path)
+    db.conn.executemany(
+        'INSERT INTO levels (guild_id,user_id,coins) VALUES (?,?,?)',
+        # User 44 hat Schulden auf einem alten Server: erst verrechnen, dann anheben.
+        [(0, 42, -400), (0, 43, 250), (111, 44, -400), (222, 44, 1000)],
+    )
+    db.conn.commit()
+    db.close()
+    for _ in range(2):
+        db = Database(path)
+        assert [db.get_user(1, uid)['coins'] for uid in (42, 43, 44)] == [0, 250, 600]
+        db.close()
