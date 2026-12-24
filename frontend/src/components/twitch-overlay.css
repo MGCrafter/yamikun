@@ -108,7 +108,7 @@
 .ov-chat-badge[hidden] { display: none; }
 .ov-emote { display: inline-block; height: 1.28em; width: auto; max-width: 100%; vertical-align: -.23em; object-fit: contain; }
 /* As in the chat, rows that do not fit completely wrap out of the visible area.
-   The font only shrinks if not even one row would fit. */
+   The font only shrinks if not even one row would fit; its label therefore stays on one line. */
 .ov-activity {
   display: flex;
   flex-flow: column wrap;
@@ -119,6 +119,7 @@
   overflow: clip;
   font-size: min(1em, 100cqw / 10, 100cqh / 3.1);
 }
+.ov-activity .ov-event-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ov-activity-copy strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 @container (max-height: 5.65em) { .ov-activity-copy strong { -webkit-line-clamp: 2; } }
 @container (max-height: 4.4em) { .ov-activity-copy strong { -webkit-line-clamp: 1; } }
