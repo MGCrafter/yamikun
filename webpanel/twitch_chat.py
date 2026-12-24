@@ -16,7 +16,7 @@ import aiohttp
 from aiohttp import web
 
 from twitch_chat.commands import COMMANDS, normalize_text
-from twitch_chat.custom import BUILTIN_NAMES, validate_commands
+from twitch_chat.custom import BUILTIN_NAMES, has_content, validate_commands
 from twitch_chat.overlays import CHAT_MESSAGE, subscription_channel
 from twitch_chat.service import OAUTH, SCOPES, Service, TwitchError
 from twitch_chat.store import DEFAULTS
@@ -70,7 +70,7 @@ def settings(data: dict) -> dict:
                 raise ValueError("auto_messages")
         for key, limit in (("name", 60), ("text", 500)):
             value = message[key]
-            if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit or not normalize_text(value).strip():
+            if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit or not has_content(value):
                 raise ValueError("auto_messages")
             if any(ord(c) < 32 or ord(c) == 127 for c in value):
                 raise ValueError("auto_messages")

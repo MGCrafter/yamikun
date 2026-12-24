@@ -217,6 +217,9 @@ Split und Double erfordern zusätzliches Guthaben.
 
 Andere Personen müssen zuvor im Chat geschrieben haben, damit ihre stabile
 Twitch-ID bekannt ist. Namen allein werden nicht als dauerhafte Identität genutzt.
+Übernimmt jemand einen frei gewordenen Twitch-Namen, gehört er in diesem Channel ab
+der ersten Nachricht der neuen Person. Die frühere erscheint bis zu ihrer nächsten
+Nachricht als „name (früher)“; Coins und Freundschaften bleiben bei ihr.
 Alle Beträge sind virtuelle Coins ohne Echtgeldkäufe oder Auszahlung.
 
 ## Streamtitel und Kategorie per Chat
@@ -228,7 +231,7 @@ Alle Beträge sind virtuelle Coins ohne Echtgeldkäufe oder Auszahlung.
 | `!game` / `!kategorie` | Aktuelle Kategorie anzeigen |
 | `!game Just Chatting` / `!kategorie Minecraft` | Spiel bzw. Kategorie ändern |
 
-Änderungen dürfen ausschließlich Twitch-Moderatoren des jeweiligen Channels und
+Änderungen dürfen ausschließlich Twitch-Moderatoren (auch Lead-Moderatoren) des jeweiligen Channels und
 der Streamer selbst ausführen. Zuschauer, VIPs und Abonnenten können den aktuellen
 Stand abfragen. `!spiel` und `!category` sind weitere Aliasse für `!game`.
 Es gilt das im Dashboard eingestellte Präfix und der normale Command-Cooldown.
@@ -266,6 +269,7 @@ bis zu 50 eigene Text-Commands pro Channel verwalten. Anschließend
   Namen müssen im gesamten Channel eindeutig sein, auch bei pausierten Commands.
 - **Rechte:** alle Zuschauer, Abonnenten einschließlich VIPs/Moderatoren,
   VIPs einschließlich Moderatoren, Moderatoren oder nur der Broadcaster.
+  Lead-Moderatoren gelten als Moderatoren.
   Founder zählen als Abonnenten; der Broadcaster darf alle eigenen Commands nutzen.
 - **Channel-Cooldown:** 0–3.600 Sekunden zwischen Nutzungen durch beliebige Personen.
 - **Persönlicher Cooldown:** zusätzlich 0–86.400 Sekunden pro Zuschauer.
@@ -343,12 +347,66 @@ Live-Bedingung. Andere fällige Timer können weiter eingeplant werden.
 Eigene Filter ergänzen Twitchs eingebauten AutoMod: Links, Caps (mindestens
 12 Buchstaben, davon 80 % groß), Spam (6 Nachrichten oder 3 identische Nachrichten
 in 8 Sekunden) und bis zu 100 gesperrte Begriffe. Begriffe werden ohne Beachtung
-der Groß-/Kleinschreibung und auch innerhalb längerer Wörter erkannt. Keine
-frei eingebbaren regulären Ausdrücke. Broadcaster und Moderatoren sind ausgenommen.
+der Groß-/Kleinschreibung und auch innerhalb längerer Wörter erkannt. Unsichtbare
+Zeichen und mehrfache Leerzeichen spielen beim Vergleich keine Rolle. Keine
+frei eingebbaren regulären Ausdrücke. Broadcaster, Moderatoren und Lead-Moderatoren
+sind ausgenommen.
 Timeout `0` löscht nur die einzelne Nachricht; sonst gilt die eingestellte Dauer.
 Das Dashboard zeigt Erfolg oder Fehler der letzten Aktionen. Moderationsprotokolle
 werden 30 Tage aufbewahrt. Der Spam-Zähler liegt im Arbeitsspeicher und beginnt
 nach einem Neustart neu.
+
+**Caps:** Gezählt werden nur selbst geschriebene Buchstaben. Twitch-Emotes wie
+`LUL`, Cheermotes und Erwähnungen (auch der Name, den Twitch beim Antworten
+voranstellt) zählen nicht mit. Emotes aus Erweiterungen wie BTTV oder 7TV liefert
+Twitch als normalen Text; sie zählen deshalb als Buchstaben.
+
+**Links:** Als Link zählt
+
+1. alles mit `https://`, `http://` oder `www.`,
+2. eine Adresse mit Pfad, Port oder Parameter, bei jeder Endung: `discord.gg/abc`,
+   `gg.gg/abc`, `about.me/abc`, `example.gg:8080`, `example.gg?ref=1`. Ausgenommen ist
+   nur ein Schrägstrich zwischen gewöhnlichen Wörtern wie in `geht.so/lala`,
+   `1.Liga/2.Liga` oder `gut gespielt.gg/wp`. Enthält der Teil dahinter Ziffern, einen
+   Bindestrich oder einen weiteren Schrägstrich, ist es ein Link. `gg.gg/…` und
+   `.me/…` zählen immer, `.gg/…` außer bei `gg/wp` und `gg/ez`,
+3. ein Name mit einer Endung, die in keinem Satz als Wort vorkommt: `.com`, `.net`,
+   `.org`, `.de`, `.ch`, `.eu`, `.tv`, `.io`, `.xyz`, `.icu` und ähnliche,
+4. ein Name vor `.shop`, `.store`, `.site`, `.website`, `.club`, `.click`, `.casino`,
+   `.bet`, `.app`, `.dev` und ähnlichen Endungen: `luckyspin.click`,
+   `gratis geld luckyspin.click`,
+5. ein Name vor einer Endung, die im Chat auch oft das nächste Wort ist: `.live`,
+   `.top`, `.pro`, `.link`, `.vip`, `.fun`, `.win`, `.ai`, `.online`, `.info` und
+   ähnliche. Er zählt, wenn er am Anfang steht oder auf ein Satzzeichen oder ein Wort
+   wie „auf“, „bei“, „schau“, „on“ oder „visit“ folgt und die Nachricht danach zu Ende
+   ist: `bestviewers.live`, `geh auf cheap.link`. `.online` und `.info` zählen am Ende
+   der Nachricht immer,
+6. ein Name vor `.at` und `.to`, außer es folgt ein englisches Wort wie in
+   `look.at this` oder `nice.to meet you`.
+
+Bei 4 und 5 fehlt oft nur ein Leerzeichen nach dem Punkt. Deshalb gilt zusätzlich:
+
+- Vor dem Punkt steht ein gewöhnliches deutsches oder englisches Wort, ein bekanntes
+  Spiel oder eine Uhrzeit: kein Link, auch nicht bei 6. Beispiele sind
+  `bin wieder da.online bis 8`, `Absolut.top` und `freu mich auf Valorant.top game`.
+  Besteht die ganze Nachricht nur aus so einem Wort und einer Endung aus 4, ist sie
+  trotzdem ein Link: `mega.casino`.
+- Plattformen wie Twitch, YouTube oder Netflix gelten bei 5 im Satz als Wort
+  (`auf Youtube.live auch`), allein als Link (`twitch.live`).
+- Geht der Satz nach der Endung weiter, ist es meist kein Link:
+  `Ehrenmann.top stream`, `geh jetzt zu lidl.shop hat bis 8`. Bei 4 gilt das nur mitten
+  im Satz. Ein Link ist es trotzdem, wenn der Name Ziffern oder einen Bindestrich
+  enthält oder nach Werbung klingt (`hey csgo-skins.bet`) oder wenn in der Nachricht
+  Wörter wie „viewer“, „follower“, „skins“, „gratis“, „billig“ oder „visit“ stehen
+  (`auf nezuna.fun gibts viewer`).
+- Eine Erwähnung oder ein Gruß davor ändert nichts: `@luna luckyspin.click` und
+  `hey leute bestviewers.live` zählen wie die Adresse allein.
+
+Alle übrigen Endungen brauchen Regel 1 oder 2, zum Beispiel `.gg`, `.me`, `.so`
+oder `.stream`. Die Listen stehen in `twitch_chat/text.py`. Ganz ohne Fehler geht
+es nicht: Eine Nachricht, die nur aus einem seltenen Wort und `.live` oder `.top`
+besteht, kann als Link gelten. Ein unauffälliger Name vor einer Endung aus 5 kann
+mitten im Satz durchrutschen.
 
 Webhooks werden schnell bestätigt und dauerhaft zwischengespeichert. Chat-ID,
 Spielmutation und Ergebnis werden atomar verarbeitet; doppelte Twitch-Zustellungen
@@ -361,8 +419,23 @@ Commands oder Moderation in fremden Channels aus.
 Antworten werden konservativ auf etwa 20 Nachrichten pro 30 Sekunden begrenzt,
 AutoMod hat einen eigenen Zustellungs-Worker. Versandbereite Channels kommen
 abwechselnd zum Zug; Command-Antworten haben Vorrang vor automatischen Nachrichten.
-Temporäre API-Fehler werden begrenzt
-wiederholt; bei HTTP 429 berücksichtigt der Zustellungs-Worker Twitchs
+
+AutoMod bearbeitet Channels nebeneinander und innerhalb eines Channels bis zu fünf
+Personen gleichzeitig. Ein langsames Konto oder eine Person, die sehr viel schreibt,
+hält die übrigen nicht auf. Ein erfolgreicher Timeout entfernt bei Twitch alle
+Nachrichten der Person; ihre übrigen offenen Aktionen gelten damit als erledigt.
+Ist Twitchs Anmeldeserver langsam, betrifft das nur Konten, deren Token gerade
+abläuft; die stündliche Prüfung läuft getrennt davon.
+
+Lässt sich die Datenbank gerade nicht beschreiben (voll, gesperrt), wartet die
+Chat-Verarbeitung, meldet das im Log und versucht es nach spätestens fünf Sekunden
+erneut. Jede Nachricht wird danach genau einmal verarbeitet. Hat Twitch eine Aktion
+schon bestätigt, merkt sich der Bot das, bis es gespeichert ist, und wiederholt sie
+nicht. Eine Antwort, die beim Stoppen des Bots gerade unterwegs war, wird nach dem
+Neustart nicht noch einmal gesendet.
+
+Temporäre API-Fehler werden begrenzt wiederholt, bei AutoMod auch
+Verbindungsfehler; bei HTTP 429 berücksichtigt der Zustellungs-Worker Twitchs
 `Ratelimit-Reset` statt schon nach fünf Sekunden erneut zu senden.
 Wiederholungszeitpunkte und die globale Sendepause werden in SQLite gespeichert.
 Eine fehlerhafte Nachricht blockiert während ihrer Wartezeit keine anderen
