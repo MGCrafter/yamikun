@@ -356,7 +356,7 @@ class Service:
             # A temporary failure says nothing about the grant; a revoked one is reported by forget_account().
             if channel["enabled"] and isinstance(failure, TwitchError) and failure.code == "token_key_changed":
                 self.store.status(uid, "error", "Twitch-Freigabe prüfen oder erneut anmelden.")
-            elif not channel["enabled"] and not failure and channel["error"]:
+            elif not channel["enabled"] and not failure and (channel["error"] or channel["status"] != "disabled"):
                 self.store.status(uid, "disabled")
 
         # In groups, so a slow login server does not keep new channels waiting for minutes.

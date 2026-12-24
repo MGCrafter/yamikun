@@ -194,7 +194,9 @@ class Store:
 
     def status(self, uid: str, status: str, error: str = ""):
         with self.conn:
-            self.conn.execute("UPDATE twitch_chat_channels SET status=?,error=? WHERE user_id=?", (status, error, uid))
+            # Ein Abgleich kennt nur den Stand von seinem Beginn. Wer inzwischen pausiert hat, bleibt pausiert.
+            self.conn.execute("UPDATE twitch_chat_channels SET status=?,error=? WHERE user_id=? AND (enabled=1 OR ?='disabled')",
+                              (status, error, uid, status))
 
     def configure(self, uid: str, enabled: bool, settings: dict, *, now: float | None = None):
         now = time.time() if now is None else now
