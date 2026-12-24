@@ -91,6 +91,9 @@ class FakeChannel:
         self.name = name
         self.category = category
 
+    def permissions_for(self, _member):
+        return discord.Permissions.all()
+
 
 class FakeColor:
     def __init__(self, value: int):
@@ -107,6 +110,7 @@ class FakeRole:
         self.managed = managed
         self.mentionable = True
         self.permissions = discord.Permissions.none()
+        self.guild = SimpleNamespace(default_role=self)  # Rechte, die alle haben, zählen beim Vergeben nicht
 
     def is_default(self):
         return self._default
@@ -145,6 +149,7 @@ class FakeGuild:
     unavailable = False
     owner_id = None
     premium_subscriber_role = None
+    filesize_limit = 10 * 1024 * 1024
 
     def __init__(self, gid: int, name: str, drop_channel: int | None):
         self.id = gid

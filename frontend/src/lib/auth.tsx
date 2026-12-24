@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { api, setCsrf, type Me } from "./api";
+import { api, setSession, type Me } from "./api";
 
 // `error`: Die Abfrage selbst ist gescheitert (z. B. 429 oder kein Netz). Das ist
 // etwas anderes als "nicht angemeldet".
@@ -18,7 +18,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .get("/api/me")
       .then((data: Me) => {
         setMe(data);
-        if (data.csrf) setCsrf(data.csrf);
+        setSession(data);
       })
       .catch(setError)
       .finally(() => setLoading(false));

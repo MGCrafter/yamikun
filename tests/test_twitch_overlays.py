@@ -109,6 +109,36 @@ async def test_overlay_url_is_owner_only_read_only_and_revocable(panel_client):
 
 
 @pytest.mark.asyncio
+async def test_overlay_settings_based_on_an_outdated_page_are_refused(panel_client):
+    panel, client = panel_client
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    opened = (await (await client.get("/api/twitch/overlays")).json())["widgets"]
+
+    async def save(source, version, **changes):
+        response = await client.post("/api/twitch/overlays/" + source, json={**DEFAULTS[source], **changes},
+                                     headers={**CSRF, "X-Settings-Version": version})
+        return response.status, await response.json()
+
+    status, first = await save("chat", opened["chat"]["version"], limit=12)
+    assert status == 200
+    row = tuple(panel.service.overlays.widget("100", "chat"))
+    assert await save("chat", opened["chat"]["version"], duration=90) == (409, {"error": "settings_changed"})
+    assert tuple(panel.service.overlays.widget("100", "chat")) == row
+    # The answer to the first save got lost: sending the same input again overwrites nothing.
+    status, again = await save("chat", opened["chat"]["version"], limit=12)
+    assert status == 200 and again["widgets"]["chat"]["version"] == first["widgets"]["chat"]["version"]
+    # Renewing the URL or saving another source does not outdate the chat settings.
+    await client.post("/api/twitch/overlays/chat/rotate", headers=CSRF)
+    assert (await save("activity", opened["activity"]["version"], limit=5))[0] == 200
+    dashboard = (await (await client.get("/api/twitch/overlays")).json())["widgets"]["chat"]
+    assert dashboard["version"] == first["widgets"]["chat"]["version"]
+    status, second = await save("chat", dashboard["version"], limit=12, duration=90)
+    assert status == 200
+    settings = second["widgets"]["chat"]["settings"]
+    assert (settings["limit"], settings["duration"]) == (12, 90)
+
+
+@pytest.mark.asyncio
 async def test_alert_feed_wakes_on_events_and_filters_replays_and_tests(panel_client):
     panel, client = panel_client
     client.session.cookie_jar.update_cookies({SESSION: "100"})
@@ -134,6 +164,24 @@ async def test_alert_feed_wakes_on_events_and_filters_replays_and_tests(panel_cl
     activity_feed = await (await client.get("/api/overlay/feed", headers=activity)).json()
     assert [item["kind"] for item in activity_feed["events"]] == ["raid", "gift", "follow"]
     assert not any(item.get("test") for item in activity_feed["events"])
+
+
+@pytest.mark.asyncio
+async def test_a_burst_reaches_the_source_completely_but_old_alerts_do_not(panel_client):
+    panel, client = panel_client
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    alerts = await setup_source(client, "alerts")
+    store, now = panel.service.overlays, time.time()
+    with panel.store.conn:
+        panel.store.conn.execute("UPDATE twitch_overlay_widgets SET enabled_since=0")
+    for index in range(-1, 300):
+        store.append("100", "activity", "follow", f"follow-{index}", "", now - 91 if index < 0 else now,
+                     {"kind": "follow", "name": f"Fan{index}", "amount": 1}, ("alerts",))
+        if index == 24:
+            feed = await (await client.get("/api/overlay/feed", headers=alerts, params={"cursor": 0})).json()
+            assert [item["name"] for item in feed["events"]] == [f"Fan{fan}" for fan in range(25)]
+    feed = await (await client.get("/api/overlay/feed", headers=alerts, params={"cursor": 0})).json()
+    assert [item["name"] for item in feed["events"]] == [f"Fan{fan}" for fan in range(180, 300)]
 
 
 @pytest.mark.asyncio
@@ -549,6 +597,60 @@ async def test_custom_audio_is_persistent_owner_scoped_and_exposed_only_to_the_a
     assert feed["settings"]["events"]["sub"]["sound_mode"] == "inherit"
     await setup_source(client, "alerts")
     assert (await client.get(path, headers=alerts)).status == 404
+
+
+def with_clip(kind, clip):
+    events = DEFAULTS["alerts"]["events"]
+    return {**events, kind: {**events[kind], "clip": clip, "sound_mode": "clip"}}
+
+
+@pytest.mark.asyncio
+async def test_unused_uploads_make_room_for_a_new_sound(panel_client):
+    panel, client = panel_client
+    large = wave_clip().ljust(2 * 1024 * 1024, b"\x00")
+
+    async def upload(keep=()):
+        result = await client.post("/api/twitch/overlays/alerts/sounds", data=large,
+                                   headers={**CSRF, "X-Sound-Keep": ",".join(keep)})
+        return (await result.json()).get("id") if result.status == 201 else (result.status, await result.json())
+
+    client.session.cookie_jar.update_cookies({SESSION: "200"})
+    foreign = await upload()
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    saved, tested, draft = [await upload() for _ in range(3)]
+    await setup_source(client, "alerts", events=with_clip("follow", saved))
+    test = {"kind": "follow", "audio": {"mode": "clip", "clip": tested, "volume": 50}}
+    assert (await client.post("/api/twitch/overlays/alerts/test", headers=CSRF, json=test)).status == 200
+    unused = [await upload([draft]) for _ in range(10)]
+    stored = panel.service.overlays.sound_names("100").keys()
+    assert stored == {saved, tested, draft, *unused[-5:]}
+
+    # Only sounds that are still needed are left: the upload is refused and nothing is deleted.
+    needed = [draft, *unused[-5:]]
+    assert await upload(needed) == (409, {"error": "sound_storage"})
+    assert panel.service.overlays.sound_names("100").keys() == stored
+    assert panel.service.overlays.sound_names("200").keys() == {foreign}
+    # Removing one of them from the open alert is enough.
+    assert isinstance(await upload(needed[1:]), str)
+    assert draft not in panel.service.overlays.sound_names("100")
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_compressed_upload_is_a_client_error(panel_client):
+    _, client = panel_client
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    response = await client.post("/api/twitch/overlays/alerts/sounds", data=b"not packed",
+                                 headers={**CSRF, "Content-Encoding": "gzip"})
+    assert response.status == 415
+
+
+@pytest.mark.asyncio
+async def test_many_small_uploads_stay_bounded(panel_client):
+    panel, client = panel_client
+    store = panel.service.overlays
+    for index in range(70):
+        assert store.save_sound("100", f"clip{index:020}", "Klang", "audio/wav", b"x")
+    assert set(store.sound_names("100")) == {f"clip{index:020}" for index in range(6, 70)}
 
 
 @pytest.mark.asyncio

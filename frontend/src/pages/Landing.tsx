@@ -4,6 +4,7 @@ import { Aurora } from "../components/ui/Aurora";
 import { Icon } from "../components/Icon";
 import { ThemeToggle } from "../components/ui/ThemeToggle";
 import { useAuth } from "../lib/auth";
+import { UPLOAD_ERRORS } from "../lib/api";
 
 const ERRORS: Record<string, string> = {
   no_access: "Du bist auf keinem Server, auf dem dieser Bot ist.",
@@ -28,12 +29,12 @@ export default function Landing() {
     <Aurora className="min-h-screen">
       <div className="mx-auto flex min-h-screen max-w-5xl flex-col px-6">
         {/* Topbar */}
-        <header className="flex items-center justify-between py-6">
+        <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-6">
           <div className="flex items-center gap-2.5 font-display text-lg font-bold">
             <img src="/assets/YamiKun.webp" alt="" className="h-9 w-9 rounded-lg object-cover" />
             Yamikun
           </div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <Link to="/twitch" className="btn btn-ghost">Twitch</Link>
             {me?.authenticated ? (
               <Link to="/app" className="btn btn-ghost">
@@ -54,10 +55,11 @@ export default function Landing() {
             <motion.div
               initial={{ opacity: 0, y: -8 }}
               animate={{ opacity: 1, y: 0 }}
-              className="mb-7 flex items-center gap-2.5 rounded-xl border border-danger/40 bg-danger/[0.12] px-4 py-3 text-sm text-[#ffb4b4]"
+              className="mb-7 flex items-center gap-2.5 rounded-xl border border-danger bg-surface px-4 py-3 text-sm text-txt"
+              role="alert"
             >
-              <Icon name="alert" size={17} />
-              {ERRORS[err] ?? "Es ist ein Fehler aufgetreten."}
+              <Icon name="alert" size={17} className="flex-none text-danger" />
+              {ERRORS[err] ?? UPLOAD_ERRORS[err] ?? "Es ist ein Fehler aufgetreten."}
             </motion.div>
           )}
 
@@ -79,7 +81,7 @@ export default function Landing() {
           >
             Dein Turm. Deine Regeln.
             <br />
-            <span className="bg-gradient-to-r from-accent via-accent to-[#7aa0ff] bg-clip-text text-transparent">
+            <span className="bg-gradient-to-r from-[var(--accent-text)] to-[color-mix(in_oklab,#7aa0ff_60%,var(--text))] bg-clip-text text-transparent">
               Yami hält die Wache.
             </span>
           </motion.h1>

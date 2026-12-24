@@ -1,6 +1,9 @@
 import { useRef } from "react";
 import type { Card } from "../../lib/api";
+import { UPLOAD_ERRORS } from "../../lib/api";
+import { IMAGE_ACCEPT, isAllowedImage } from "../../lib/utils";
 import { Icon } from "../Icon";
+import { useToast } from "./Toast";
 
 // Dezente Holo-Stärke je Seltenheit. Die Karte soll beim Hover glänzen,
 // aber das eigentliche Kartenbild bleibt immer klar erkennbar.
@@ -27,6 +30,7 @@ export function CardTile({
   onRename?: (card: Card) => void;
   onReplace?: (card: Card, file: File) => void;
 }) {
+  const { push } = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
   const ref = useRef<HTMLElement>(null);
 
@@ -79,25 +83,28 @@ export function CardTile({
         <span className="rar-badge">{card.rarity_label}</span>
 
         {hasActions && (
-          <div className="absolute right-2.5 top-2.5 z-[6] flex gap-1.5 opacity-0 transition group-hover:opacity-100 [.card:hover_&]:opacity-100">
+          // Ohne Maus (Tastatur, Touch) gibt es kein Hover: Dort müssen die Knöpfe von selbst zu sehen sein.
+          <div className="absolute right-2.5 top-2.5 z-[6] flex gap-1.5 opacity-0 transition focus-within:opacity-100 [.card:hover_&]:opacity-100 [@media(hover:none)]:opacity-100">
             {onReplace && (
               <>
                 <button
                   type="button"
                   title="Bild ersetzen"
+                  aria-label={`Bild von „${card.name}“ ersetzen`}
                   onClick={() => fileRef.current?.click()}
-                  className="grid h-7 w-7 place-items-center rounded-lg border border-border-strong bg-bg/70 text-muted backdrop-blur hover:border-accent hover:text-accent"
+                  className="grid h-7 w-7 place-items-center rounded-lg border border-border-strong bg-surface text-muted hover:border-accent hover:text-accent"
                 >
                   <Icon name="upload" size={14} />
                 </button>
                 <input
                   ref={fileRef}
                   type="file"
-                  accept="image/*"
+                  accept={IMAGE_ACCEPT}
                   hidden
                   onChange={(e) => {
                     const f = e.target.files?.[0];
-                    if (f) onReplace(card, f);
+                    if (f && !isAllowedImage(f)) push("err", UPLOAD_ERRORS.type);
+                    else if (f) onReplace(card, f);
                     e.target.value = "";
                   }}
                 />
@@ -107,8 +114,9 @@ export function CardTile({
               <button
                 type="button"
                 title="Umbenennen"
+                aria-label={`„${card.name}“ umbenennen`}
                 onClick={() => onRename(card)}
-                className="grid h-7 w-7 place-items-center rounded-lg border border-border-strong bg-bg/70 text-muted backdrop-blur hover:border-accent hover:text-accent"
+                className="grid h-7 w-7 place-items-center rounded-lg border border-border-strong bg-surface text-muted hover:border-accent hover:text-accent"
               >
                 <Icon name="edit" size={14} />
               </button>
@@ -117,8 +125,9 @@ export function CardTile({
               <button
                 type="button"
                 title="Löschen"
+                aria-label={`„${card.name}“ löschen`}
                 onClick={() => onDelete(card)}
-                className="grid h-7 w-7 place-items-center rounded-lg border border-border-strong bg-bg/70 text-muted backdrop-blur hover:border-danger hover:text-danger"
+                className="grid h-7 w-7 place-items-center rounded-lg border border-border-strong bg-surface text-muted hover:border-danger hover:text-danger"
               >
                 <Icon name="x" size={14} />
               </button>

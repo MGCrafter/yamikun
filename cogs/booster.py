@@ -10,14 +10,16 @@ Eigenständiges System, getrennt von den Spiel-Reward-Karten:
 from __future__ import annotations
 
 import logging
+import math
 import random
 import re
+from collections.abc import Awaitable, Callable
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from cogs.gamecards import RARITIES, RARITY_ORDER, rarity_lines
+from cogs.gamecards import NAME_MAX, RARITIES, RARITY_ORDER, game_choices, rarity_lines
 from cogs.pages import send_pages
 from cogs.permissions import require_global_owner
 from cogs.uiembeds import reward_embed, VIOLET
@@ -51,7 +53,8 @@ def resolve_booster_emoji(guild, db, game: str) -> str:
         emoji = discord.utils.get(guild.emojis, name=value)
         if emoji is not None:
             return str(emoji)
-    return value
+    # Ein bloßer Name ohne passendes Server-Emoji wurde gelöscht oder umbenannt.
+    return GAME_BOOSTER_FALLBACK if re.fullmatch(r"[A-Za-z0-9_:]+", value) else value
 
 # Pack-Tiers: Preis, Kartenanzahl und Seltenheits-Gewichte
 PACKS: dict[str, dict] = {
@@ -83,6 +86,20 @@ def _game_pack_type(game: str) -> str:
     """Pack-Typ-Schlüssel für ein Spiel — enthält den Spielnamen, damit beim Öffnen
     der richtige Karten-Pool gezogen werden kann."""
     return "game:" + game.strip().lower()
+
+
+def game_booster_shard_cost(rarities: set[str], rewards: dict[str, int], base: int) -> int:
+    """Preis eines Spiel-Boosters in Arkansplittern.
+
+    Wer alle Karten eines Spiels hat, kann jede gezogene zerlegen. Fehlen dem Spiel die
+    häufigen Karten, würde ein Pack so das nächste bezahlen. Dann kostet es das
+    Anderthalbfache der Splitter, die es im Schnitt bringt.
+    """
+    weights = {r: w for r, w in GAMECARD_PACK["weights"].items() if r in rarities}
+    if not weights:
+        return base
+    worth = GAMECARD_PACK["cards"] * sum(w * rewards[r] for r, w in weights.items()) / sum(weights.values())
+    return max(base, math.ceil(worth * 1.5 / 50) * 50)
 
 
 def _is_game_pack(pack_type: str) -> bool:
@@ -128,8 +145,7 @@ async def _game_with_cards_autocomplete(interaction: discord.Interaction, curren
     """Spiele, für die es erspielte Karten gibt (nur die lassen sich als Pack kaufen)."""
     db = interaction.client.db  # type: ignore[attr-defined]
     games = sorted({g for _cid, _n, _r, _u, g in db.list_custom_cards(interaction.guild_id) if g})
-    cur = current.lower()
-    return [app_commands.Choice(name=g[:100], value=g) for g in games if cur in g][:25]
+    return game_choices(games, current)
 
 
 async def _owned_game_pack_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
@@ -141,7 +157,7 @@ async def _owned_game_pack_autocomplete(interaction: discord.Interaction, curren
     for pt, n in owned.items():
         if _is_game_pack(pt):
             g = _game_of(pt)
-            if cur in g:
+            if cur in g and len(g) <= NAME_MAX:  # siehe game_choices
                 out.append(app_commands.Choice(name=f"{g} ({n}×)"[:100], value=g))
     return out[:25]
 
@@ -214,6 +230,10 @@ class RevealView(discord.ui.View):
         self.godpack = godpack
         self.summary = summary
         self.idx = 0
+        self.done = False  # die Übersicht ist offen oder unterwegs
+        # Bearbeitet die Nachricht nach dem Timeout. Der Zugang gilt nur 15 Minuten, deshalb
+        # kommt er vom letzten beantworteten Klick und nicht vom Öffnen.
+        self.edit: Callable[..., Awaitable[object]] | None = None
         # „Übersicht"-Button nur bei mehreren Karten + vorhandener Zusammenfassung.
         if summary is None:
             self.remove_item(self._skip)
@@ -227,14 +247,12 @@ class RevealView(discord.ui.View):
         r = RARITIES.get(rarity, RARITIES["common"])
         total = len(self.cards)
         color = 0xFFD700 if self.godpack else r["color"]
-        desc = f"Seltenheit: **{r['label']}**\nKarte **{self.idx + 1}/{total}**"
+        # Der Titel steht in der Beschreibung: In der Autorzeile zeigt Discord keine Server-Emojis.
+        desc = f"**{self.title}**\nSeltenheit: **{r['label']}**\nKarte **{self.idx + 1}/{total}**"
         embed = discord.Embed(title=f"{r['emoji']} {name}", description=desc, color=color)
         if url:
             embed.set_image(url=url)
-        embed.set_author(
-            name=("✨ GODPACK ✨ " if self.godpack else "") + self.title,
-            icon_url=self.opener_icon or discord.utils.MISSING,
-        )
+        embed.set_author(name=self.opener_name, icon_url=self.opener_icon or discord.utils.MISSING)
         if self.idx >= total - 1:
             embed.set_footer(
                 text=("Ein GODPACK! 🌟" if self.godpack
@@ -244,26 +262,52 @@ class RevealView(discord.ui.View):
             embed.set_footer(text="Tippe „Weiter ▶“, um die nächste Karte aufzudecken.")
         return embed
 
-    @discord.ui.button(label="Weiter ▶", style=discord.ButtonStyle.primary)
-    async def _next(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.opener_id:
             await interaction.response.send_message("Das ist nicht dein Pack. 😉", ephemeral=True)
-            return
+            return False
+        if self.done or self.is_finished():  # der Klick wartete schon, als die Übersicht aufging
+            await interaction.response.defer()
+            return False
+        return True
+
+    async def _show(self, interaction: discord.Interaction, embed: discord.Embed) -> None:
+        await interaction.response.edit_message(embed=embed, view=self)
+        # Erst jetzt: Ohne angekommene Antwort hat dieser Klick keinen Zugang zur Nachricht.
+        self.edit = interaction.edit_original_response
+
+    async def on_timeout(self) -> None:
+        for child in self.children:
+            child.disabled = True  # type: ignore[attr-defined]
+        if self.edit is not None:
+            try:
+                await self.edit(view=self)
+            except discord.HTTPException:
+                pass
+
+    @discord.ui.button(label="Weiter ▶", style=discord.ButtonStyle.primary)
+    async def _next(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if self.idx < len(self.cards) - 1:
             self.idx += 1
         if self.idx >= len(self.cards) - 1:
             button.disabled = True
             button.label = "Fertig ✓"
-        await interaction.response.edit_message(embed=self.embed(), view=self)
+        await self._show(interaction, self.embed())
 
     @discord.ui.button(label="⏭ Übersicht", style=discord.ButtonStyle.secondary)
     async def _skip(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
-        if interaction.user.id != self.opener_id:
-            await interaction.response.send_message("Das ist nicht dein Pack. 😉", ephemeral=True)
-            return
+        self.done = True
         for child in self.children:
             child.disabled = True  # type: ignore[attr-defined]
-        await interaction.response.edit_message(embed=self.summary, view=self)
+        try:
+            await self._show(interaction, self.summary)
+        except Exception:
+            # Die Nachricht zeigt noch die Karte, also muss der nächste Klick wieder gehen.
+            self.done = False
+            self._skip.disabled = False
+            self._next.disabled = self.idx >= len(self.cards) - 1
+            raise
+        self.stop()
 
 
 class BoosterCog(commands.Cog):
@@ -292,6 +336,16 @@ class BoosterCog(commands.Cog):
             embed.set_image(url=url)
         return embed
 
+    def _buy_packs(
+        self, interaction: discord.Interaction, pack_type: str, amount: int, cost: int
+    ) -> int | None:
+        """Tauscht Coins gegen Packs. Gibt den neuen Bestand zurück, None bei zu wenig Coins."""
+        with self.db.transaction():
+            # Kosten atomar abbuchen (nur wenn das Guthaben reicht) – verhindert Races.
+            if not self.db.spend_coins(interaction.guild_id, interaction.user.id, cost):
+                return None
+            return self.db.add_packs(interaction.guild_id, interaction.user.id, pack_type, amount)
+
     # --- /booster (öffentlich) ------------------------------------------------
 
     booster = app_commands.Group(name="booster", description="Booster-Packs kaufen, öffnen & sammeln.", guild_only=True)
@@ -307,14 +361,13 @@ class BoosterCog(commands.Cog):
         coin = self._coin(interaction.guild)
         cost = pack["price"] * anzahl
         balance = int(self.db.get_user(interaction.guild_id, interaction.user.id)["coins"])
-        # Kosten atomar abbuchen (nur wenn das Guthaben reicht) – verhindert Races.
-        if not self.db.spend_coins(interaction.guild_id, interaction.user.id, cost):
+        total = self._buy_packs(interaction, typ.value, anzahl, cost)
+        if total is None:
             await interaction.response.send_message(
                 f"⚠️ Du hast nur **{_fmt(balance)}** {coin}, brauchst aber **{_fmt(cost)}**.",
                 ephemeral=True,
             )
             return
-        total = self.db.add_packs(interaction.guild_id, interaction.user.id, typ.value, anzahl)
         await interaction.response.send_message(
             embed=reward_embed(
                 badge="🛒  PACK GEKAUFT",
@@ -350,14 +403,17 @@ class BoosterCog(commands.Cog):
 
         all_drawn: list[str] = []
         opened = 0
-        for _ in range(anzahl):
-            if not self.db.consume_pack(interaction.guild_id, interaction.user.id, typ.value):
-                break  # keine weiteren Packs vorhanden
-            opened += 1
-            for _ in range(pack["cards"]):
-                cid = _roll(catalog, pack["weights"])
-                all_drawn.append(cid)
-                self.db.add_server_card_owned(interaction.guild_id, interaction.user.id, cid)
+        # Eine Transaktion: Hunderte einzelne würden den Bot aufhalten, und bei einem Fehler
+        # mittendrin wären Packs ohne Karten weg.
+        with self.db.transaction():
+            for _ in range(anzahl):
+                if not self.db.consume_pack(interaction.guild_id, interaction.user.id, typ.value):
+                    break  # keine weiteren Packs vorhanden
+                opened += 1
+                for _ in range(pack["cards"]):
+                    cid = _roll(catalog, pack["weights"])
+                    all_drawn.append(cid)
+                    self.db.add_server_card_owned(interaction.guild_id, interaction.user.id, cid)
 
         if opened == 0:
             await interaction.followup.send(
@@ -372,7 +428,7 @@ class BoosterCog(commands.Cog):
                 interaction.user.display_avatar.url,
                 _reveal_order(catalog, all_drawn), f"{pack['emoji']} {pack['label']} geöffnet!",
             )
-            await interaction.followup.send(embed=view.embed(), view=view)
+            view.edit = (await interaction.followup.send(embed=view.embed(), view=view)).edit
         else:
             # Mehrere Packs → einzeln durchklicken, „⏭ Übersicht" springt zur Zusammenfassung.
             top = min(all_drawn, key=lambda c: RARITY_ORDER.index(catalog[c][1]))
@@ -387,7 +443,7 @@ class BoosterCog(commands.Cog):
                 _reveal_order(catalog, all_drawn),
                 f"{pack['emoji']} {opened}× {pack['label']}", summary=summary,
             )
-            await interaction.followup.send(embed=view.embed(), view=view)
+            view.edit = (await interaction.followup.send(embed=view.embed(), view=view)).edit
 
     @booster.command(name="buygame", description="Kaufe einen Spiel-Booster mit Karten eines bestimmten Spiels (200.000 Coins).")
     @app_commands.describe(spiel="Für welches Spiel?", anzahl="Wie viele? (Standard 1)")
@@ -405,13 +461,12 @@ class BoosterCog(commands.Cog):
         coin = self._coin(interaction.guild)
         cost = GAMECARD_PACK["price"] * anzahl
         balance = int(self.db.get_user(interaction.guild_id, interaction.user.id)["coins"])
-        # Kosten atomar abbuchen (nur wenn das Guthaben reicht) – verhindert Races.
-        if not self.db.spend_coins(interaction.guild_id, interaction.user.id, cost):
+        total = self._buy_packs(interaction, _game_pack_type(spiel), anzahl, cost)
+        if total is None:
             await interaction.response.send_message(
                 f"⚠️ Du hast nur **{_fmt(balance)}** {coin}, brauchst aber **{_fmt(cost)}**.", ephemeral=True
             )
             return
-        total = self.db.add_packs(interaction.guild_id, interaction.user.id, _game_pack_type(spiel), anzahl)
         emote = resolve_booster_emoji(interaction.guild, self.db, spiel)
         await interaction.response.send_message(
             embed=reward_embed(
@@ -450,19 +505,20 @@ class BoosterCog(commands.Cog):
         all_drawn: list[str] = []
         opened = 0
         godpacks = 0
-        for _ in range(anzahl):
-            if not self.db.consume_pack(interaction.guild_id, interaction.user.id, _game_pack_type(spiel)):
-                break
-            opened += 1
-            gp = _maybe_godpack(catalog)  # sehr seltener Godpack pro Pack
-            cards = gp if gp is not None else [
-                _roll(catalog, GAMECARD_PACK["weights"]) for _ in range(GAMECARD_PACK["cards"])
-            ]
-            if gp is not None:
-                godpacks += 1
-            for cid in cards:
-                self.db.add_card(interaction.guild_id, interaction.user.id, cid)
-                all_drawn.append(cid)
+        with self.db.transaction():  # wie bei /booster open
+            for _ in range(anzahl):
+                if not self.db.consume_pack(interaction.guild_id, interaction.user.id, _game_pack_type(spiel)):
+                    break
+                opened += 1
+                gp = _maybe_godpack(catalog)  # sehr seltener Godpack pro Pack
+                cards = gp if gp is not None else [
+                    _roll(catalog, GAMECARD_PACK["weights"]) for _ in range(GAMECARD_PACK["cards"])
+                ]
+                if gp is not None:
+                    godpacks += 1
+                for cid in cards:
+                    self.db.add_card(interaction.guild_id, interaction.user.id, cid)
+                    all_drawn.append(cid)
 
         if opened == 0:
             await interaction.followup.send(
@@ -480,10 +536,11 @@ class BoosterCog(commands.Cog):
                 interaction.user.display_avatar.url,
                 _reveal_order(catalog, all_drawn), title, godpack=godpack,
             )
-            await interaction.followup.send(
+            message = await interaction.followup.send(
                 content=("🌟 **Ein GODPACK!** 🌟" if godpack else None),
                 embed=view.embed(), view=view,
             )
+            view.edit = message.edit
         else:
             top = min(all_drawn, key=lambda c: RARITY_ORDER.index(catalog[c][1]))
             summary = _bulk_summary(
@@ -499,10 +556,11 @@ class BoosterCog(commands.Cog):
                 _reveal_order(catalog, all_drawn),
                 f"{emote} {opened}× Spiel-Booster ({spiel})", summary=summary,
             )
-            await interaction.followup.send(
+            message = await interaction.followup.send(
                 content=("🌟 **GODPACK dabei!** 🌟" if godpacks else None),
                 embed=view.embed(), view=view,
             )
+            view.edit = message.edit
 
     @booster.command(name="packs", description="Zeigt deine ungeöffneten Packs.")
     async def packs(self, interaction: discord.Interaction) -> None:
@@ -521,7 +579,8 @@ class BoosterCog(commands.Cog):
             f"**Spiel-Booster ({_game_of(t)})**: {n}×"
             for t, n in games.items()
         ]
-        await interaction.response.send_message("\n".join(lines), ephemeral=True)
+        embed = discord.Embed(title="📦 Deine Packs", color=0x7C3AED)
+        await send_pages(interaction, embed, lines, ephemeral=True)
 
     @booster.command(name="collection", description="Zeigt deine Yami-Karten-Sammlung.")
     @app_commands.describe(user="Optional: wessen Sammlung? (Standard: du)")
@@ -541,7 +600,8 @@ class BoosterCog(commands.Cog):
             by_rar.setdefault(rarity, []).append(f"{name} ×{count}")
         total = sum(coll.values())
         embed = discord.Embed(title=f"🎴 Yami-Sammlung von {target.display_name}", color=0x7C3AED)
-        embed.set_footer(text=f"{len(coll)}/{len(catalog)} verschiedene · {total} Karten gesamt")
+        known = sum(cid in catalog for cid in coll)  # ohne gelöschte Karten
+        embed.set_footer(text=f"{known}/{len(catalog)} verschiedene · {total} Karten gesamt")
         await send_pages(interaction, embed, rarity_lines(by_rar))
 
     @booster.command(name="card", description="Zeigt eine Yami-Karte.")
@@ -572,7 +632,7 @@ class BoosterCog(commands.Cog):
     @app_commands.describe(name="Kartenname", seltenheit="Seltenheit", bild_url="Bild-URL (Pflicht, http/https)")
     @app_commands.choices(seltenheit=[app_commands.Choice(name=RARITIES[r]["label"], value=r) for r in RARITIES])
     async def add(
-        self, interaction: discord.Interaction, name: str,
+        self, interaction: discord.Interaction, name: app_commands.Range[str, 1, NAME_MAX],
         seltenheit: app_commands.Choice[str], bild_url: str,
     ) -> None:
         if not await require_global_owner(interaction, "Yami-Karten anlegen, sie gelten auf allen Servern"):

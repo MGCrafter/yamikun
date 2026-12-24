@@ -7,10 +7,11 @@ import os
 import discord
 from discord import app_commands
 
-# Rollen mit diesen Rechten darf der Bot nie zur Selbstbedienung anbieten.
+# Rechte über andere Mitglieder oder den Server. Rollen damit vergibt der Bot nie automatisch.
 _PRIVILEGED = discord.Permissions.elevated() | discord.Permissions(
+    1 << 51,  # Nachrichten anpinnen, den Namen kennen erst neuere Versionen von discord.py
     mention_everyone=True, manage_nicknames=True, move_members=True, mute_members=True,
-    deafen_members=True, view_audit_log=True,
+    deafen_members=True, view_audit_log=True, manage_events=True,
 )
 
 ROLE_ERRORS = {
@@ -27,6 +28,10 @@ ROLE_ERRORS = {
         "Gib sie den Mitgliedern von Hand."
     ),
 }
+
+
+class ChannelForbidden(Exception):
+    """Der Aufrufer dürfte diesen Channel selbst nicht so ändern."""
 
 
 def guild_permissions_required(**permissions: bool):
@@ -59,6 +64,38 @@ async def require_global_owner(interaction: discord.Interaction, action: str) ->
     return False
 
 
+def may_write(member: discord.Member, channel: discord.abc.GuildChannel | discord.Thread) -> bool:
+    """True, wenn das Mitglied den Channel oder Thread selbst sieht und dort schreiben darf."""
+    permissions = channel.permissions_for(member)
+    may_send = (
+        permissions.send_messages_in_threads if isinstance(channel, discord.Thread)
+        else permissions.send_messages
+    )
+    return permissions.view_channel and may_send
+
+
+def may_manage(member: discord.Member, channel: discord.abc.GuildChannel) -> bool:
+    """True, wenn das Mitglied den Channel selbst sieht und ihn ändern und löschen darf."""
+    permissions = channel.permissions_for(member)
+    return permissions.view_channel and permissions.manage_channels
+
+
+async def require_writable(
+    interaction: discord.Interaction, channel: discord.abc.GuildChannel | discord.Thread
+) -> bool:
+    """Lehnt den Command ab, wenn der Aufrufer im Ziel selbst nicht schreiben darf.
+
+    Gilt für alle Commands, die festlegen, wo oder was der Bot schreibt. Abschalten geht ohne.
+    """
+    if may_write(interaction.user, channel):  # type: ignore[arg-type]
+        return True
+    await interaction.response.send_message(
+        f"⛔ In {channel.mention} darfst du selbst nicht schreiben, deshalb schreibe ich dort auch nicht für dich.",
+        ephemeral=True,
+    )
+    return False
+
+
 def role_grant_error(guild: discord.Guild, actor: discord.Member, role: discord.Role) -> str | None:
     """Prüft, ob ``actor`` diese Rolle über den Bot vergeben darf (None = erlaubt).
 
@@ -72,14 +109,14 @@ def role_grant_error(guild: discord.Guild, actor: discord.Member, role: discord.
         not actor.guild_permissions.manage_roles or role >= actor.top_role
     ):
         return "role_forbidden"
-    return "role_privileged" if is_elevated_role(role) else None
-
-
-def is_elevated_role(role: discord.Role) -> bool:
-    """True für Rollen, mit denen man den Server verwalten oder moderieren kann."""
-    return bool(role.permissions.value & discord.Permissions.elevated().value)
+    return "role_privileged" if is_privileged_role(role) else None
 
 
 def is_privileged_role(role: discord.Role) -> bool:
-    """Strenger als is_elevated_role, für Rollen, die sich jedes Mitglied selbst geben kann."""
-    return bool(role.permissions.value & _PRIVILEGED.value)
+    """True für Rollen, mit denen man den Server verwalten oder moderieren kann.
+
+    Rechte, die auf dem Server ohnehin alle haben, zählen nicht. Bei Discord darf @everyone
+    anfangs alle erwähnen, und neue Rollen übernehmen das. Vergeben wird damit nichts Neues.
+    """
+    everyone = role.guild.default_role.permissions.value
+    return bool(role.permissions.value & _PRIVILEGED.value & ~everyone)

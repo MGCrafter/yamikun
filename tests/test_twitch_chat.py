@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import asyncio
+import gzip
 import hmac
 import json
 import random
@@ -58,7 +59,7 @@ def run(engine, text="!daily", *, now=1000, **kwargs):
 @pytest.mark.parametrize("command", ["title", "game"])
 @pytest.mark.parametrize("uid,badges,allowed", [
     ("10", [], False), ("10", ["vip"], False), ("10", ["subscriber"], False),
-    ("10", ["broadcaster"], False), ("10", ["moderator"], True), ("100", [], True),
+    ("10", ["broadcaster"], False), ("10", ["moderator"], True), ("10", ["lead_moderator"], True), ("100", [], True),
 ])
 def test_stream_changes_require_channel_mod_or_broadcaster(store, command, uid, badges, allowed):
     result = run(Engine(store, "999"), f"!{command} Neuer Wert", uid=uid,
@@ -101,6 +102,16 @@ def test_legacy_custom_stream_name_cannot_bypass_edit_permissions(store):
     store.configure("100", True, {**DEFAULTS, "custom_commands": [custom_command(name="title", aliases=[])]})
     result = run(Engine(store, "999"), "!title New title")
     assert "Nur Mods" in result["reply"] and "custom_command_id" not in result
+
+
+async def poll(service, seconds=.1):
+    """Lässt die Chat-Worker kurz laufen."""
+    tasks = [asyncio.create_task(service.process()), asyncio.create_task(service.deliver(False)), asyncio.create_task(service.deliver(True))]
+    await asyncio.sleep(seconds)
+    assert not any(task.done() for task in tasks)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def deliver_stream_event(service):
@@ -466,7 +477,8 @@ def test_automod_blocks_before_commands_and_exempts_mods(store, cfg, text, reaso
     result = run(engine, text)
     assert reason in result["moderate"]["reason"]
     assert "reply" not in result
-    assert run(engine, text, message_id="mod", badges=[{"set_id": "moderator"}]) == {}
+    for badge in ("moderator", "lead_moderator"):
+        assert run(engine, text, message_id=badge, badges=[{"set_id": badge}]) == {}
     assert run(engine, text, uid="100", message_id="owner") == {}
     assert run(engine, "!daily", uid="999", message_id="bot") == {}
 
@@ -474,6 +486,8 @@ def test_automod_blocks_before_commands_and_exempts_mods(store, cfg, text, reaso
 @pytest.mark.parametrize("text", [
     "Das war gut.Aber egal", "Alles gut.danke dir", "Super.Weiter so", "haha.lol", "gut gespielt.gg", "geht.so",
     "um 20.30 Uhr", "z.B. so", "warte...na gut", "Node.js ist ok", "Ja.Es läuft", "geiler.stream heute",
+    "Oha.live", "Ehrenmann.top stream", "@luna auf Youtube.live auch", "der Fehler ist in main.py:42", "zocke grad bg3.top game",
+    "nice 1v5.top gespielt", "ich mag .com domains",
 ])
 def test_link_filter_allows_sentences_without_a_space_after_the_period(store, text):
     store.configure("100", True, {**DEFAULTS, "automod_enabled": True, "block_links": True})
@@ -483,6 +497,9 @@ def test_link_filter_allows_sentences_without_a_space_after_the_period(store, te
 @pytest.mark.parametrize("text", [
     "https://irgendwas.foo", "www.irgendwas.foo", "Example.COM", "geh auf example.com!", "(example.de)", "schau example.com, los",
     "discord.gg/abc123", "youtu.be/abc", "t.me/kanal", "twitch.tv/yami", "sub.example.co.uk", "müller.de", "mail an a@example.org",
+    "luckyspin.click", "@luna luckyspin.click", "Hey luckyspin.click", "@luna hellcase.bet", "Schaut mal gg.gg/1a2B3c", "about.me/luna",
+    "Win big with nezuna.casino today guys", "mein neuer Nezuna.shop ist da", "Kinox.to stream movies",
+    "Best viewers on Streamboo .com ( remove the space ) @luna",
 ])
 def test_link_filter_blocks_links_with_and_without_a_protocol(store, text):
     store.configure("100", True, {**DEFAULTS, "automod_enabled": True, "block_links": True})
@@ -493,6 +510,78 @@ def test_link_filter_blocks_links_with_and_without_a_protocol(store, text):
 def test_command_errors_show_the_configured_prefix_once(store, prefix):
     store.configure("100", True, {**DEFAULTS, "prefix": prefix})
     assert run(Engine(store, "999"), f"{prefix}pay x")["reply"].endswith(f" {prefix}pay @name betrag")
+
+
+def fragments(*parts):
+    """Wie Twitch sie liefert: Emotes und Erwähnungen getrennt vom Text."""
+    parts = [part if isinstance(part, tuple) else ("text", part) for part in parts]
+    return {"text": "".join(text for _, text in parts), "fragments": [
+        {"type": kind, "text": text, "emote": {"id": "425618"} if kind == "emote" else None} for kind, text in parts]}
+
+
+LUL, LAUT = ("emote", "LUL"), "DAS IST VIEL ZU LAUT"
+
+
+@pytest.mark.parametrize("message,blocked", [
+    (fragments(LUL, " ", LUL, " ", LUL, " ", LUL), False),
+    (fragments(("emote", "SUBtember"), " ", ("emote", "PJSalt"), " haha ", LUL, LUL), False),
+    # Beim Antworten setzt Twitch den Namen der anderen Person davor.
+    (fragments(("mention", "@SUPERSTREAMERIN"), " ja"), False),
+    (fragments(("cheermote", "PARTYPARTYPARTY100")), False),
+    (fragments(LUL, f" {LAUT} ", LUL), True),
+    (fragments(LAUT), True),
+    ({"text": LAUT}, True), ({"text": LAUT, "fragments": []}, True), ({"text": LAUT, "fragments": [None, {"type": "text"}]}, True),
+    ({"text": LAUT + "\u3164" * 60}, True),
+])
+def test_caps_filter_only_counts_letters_the_viewer_wrote(store, message, blocked):
+    store.configure("100", True, {**DEFAULTS, "automod_enabled": True, "block_caps": True})
+    result = run(Engine(store, "999"), "", message=message)
+    assert bool(result.get("moderate")) is blocked
+
+
+@pytest.mark.parametrize("word,text", [
+    ("spamword", "spam\u034fword"), ("spamword", "spam\ufe0fword"), ("spamword", "sp\U000e0000amwo\U000e0100rd"),
+    ("spamword", "spam\u3164word"), ("spam word", "spam\u3164word"), ("spam word", "spam\u2800\u2800word"), ("spam word", "spam   word"),
+    ("müll", "MU\u034f\u0308LL"), ("spam\u3164word", "spamword"),
+])
+def test_blocked_words_ignore_invisible_characters(store, word, text):
+    store.configure("100", True, {**DEFAULTS, "automod_enabled": True, "blocked_words": [word]})
+    assert run(Engine(store, "999"), f"hey {text}!")["moderate"]["reason"] == "Gesperrter Begriff"
+
+
+def test_repeated_messages_with_changing_invisible_characters_are_spam(store):
+    store.configure("100", True, {**DEFAULTS, "automod_enabled": True})
+    engine = Engine(store, "999")
+    results = [run(engine, "kauf jetzt" + suffix, now=1000 + i, message_id=str(i))
+               for i, suffix in enumerate(["", " \U000e0000", " \u2800", "\u3164"])]
+    assert ["moderate" in result for result in results] == [False, False, True, True]
+
+
+def test_an_old_blocked_word_without_visible_characters_blocks_nobody(store):
+    # Früher ließ sich ein solches Zeichen speichern. Es steckt in jeder Nachricht, seit es entfernt wird.
+    store.configure("100", True, {**DEFAULTS, "automod_enabled": True, "blocked_words": ["\u3164", "\u2800", "böse"]})
+    assert run(Engine(store, "999"), "ganz normale Nachricht") == {}
+    # Sonst ließe sich im Panel nichts mehr speichern, ohne den unsichtbaren Eintrag zu finden.
+    saved = Store(store.conn).channel("100")["settings"]
+    assert saved["blocked_words"] == ["böse"] and settings(saved)["blocked_words"] == ["böse"]
+
+
+def test_a_title_needs_visible_text(store):
+    assert "sichtbaren" in run(Engine(store, "999"), "!title \u3164\u2800", uid="100")["reply"]
+
+
+@pytest.mark.parametrize("text", ["\u2800", "\u3164", "\u3164\ufe0f", "\u2800 \u2800", "\u115f", "\uffa0", "\u034f"])
+def test_a_blank_line_stays_a_valid_reply_and_timer(text):
+    # Ein „!clear“ schickt absichtlich eine leere Zeile. Alte Einträge dieser Art dürfen kein Speichern blockieren.
+    saved = settings({**DEFAULTS, "custom_commands": [custom_command(response=text)], "auto_messages": [auto_message(text=text, name=text)]})
+    assert saved["custom_commands"][0]["response"] == saved["auto_messages"][0]["text"] == text
+
+
+@pytest.mark.parametrize("text", ["\u200b", "\ufeff \u200d", "\u00ad", "\U000e0041", "\u00a0\u3000"])
+def test_a_reply_and_timer_need_some_content(text):
+    for broken in ({"custom_commands": [custom_command(response=text)]}, {"auto_messages": [auto_message(text=text)]}):
+        with pytest.raises(ValueError):
+            settings({**DEFAULTS, **broken})
 
 
 def test_spam_window_expires(store):
@@ -519,6 +608,32 @@ def test_blackjack_restart_and_timeout_settle_once(store):
     assert restarted.balance("100", "10") == 550
     restarted.expire_games(now=1202)
     assert restarted.balance("100", "10") == 550
+
+
+def test_moves_of_an_open_round_are_not_repetitions(store):
+    # Chat-Erweiterungen hängen an eine wiederholte Nachricht ein unsichtbares Zeichen.
+    engine = Engine(store, "999")
+    store.configure("100", True, {**DEFAULTS, "automod_enabled": True})
+    run(engine)
+    fixed_game(engine, [["2", "♠"], ["3", "♠"]], [["10", "♥"], ["7", "♥"]], [["K", "♦"], ["10", "♦"], ["2", "♥"], ["2", "♠"]])
+    replies = [run(engine, text, now=1010 + i, message_id=f"hit{i}").get("reply", "") for i, text in enumerate(["!hit", "!HIT \U000e0000", "!hit", "!hit"])]
+    assert [("Punkte" in reply, "Überkauft" in reply) for reply in replies] == [(True, False)] * 3 + [(False, True)]
+    # Ein Zug zu viel zählt wie jede andere Nachricht, erst ab hier und nicht rückwirkend.
+    late = [run(engine, "!hit", now=now, message_id=f"late{now}") for now in (1014, 1019, 1020)]
+    assert ["moderate" in result for result in late] == [False, False, True]
+
+
+def test_moves_in_a_duel_are_not_repetitions_but_floods_and_other_texts_are(store):
+    engine = Engine(store, "999", random.Random(4))
+    store.configure("100", True, {**DEFAULTS, "prefix": "?!", "automod_enabled": True})
+    for uid, name in (("10", "luna"), ("20", "neko")):
+        run(engine, "hallo", uid=uid, name=name, message_id=name)
+    run(engine, "?!blackjackduel @neko 50", now=1010, message_id="invite")
+    assert "angenommen" in run(engine, "?!blackjackduel accept @luna", uid="20", name="neko", now=1012, message_id="accept")["reply"]
+    assert "moderate" in [run(engine, "?!coins", now=1020 + i / 10, message_id=f"coins{i}") for i in range(3)][-1]
+    results = [run(engine, "?!stand", now=1030 + i / 10, message_id=f"stand{i}") for i in range(6)]
+    assert ["moderate" in result for result in results] == [False] * 5 + [True]
+    assert "moderate" in [run(engine, "?!stand schau hier", uid="20", name="neko", now=1030 + i / 10, message_id=f"text{i}") for i in range(3)][-1]
 
 
 def test_blackjack_bust_double_split_and_naturals(store):
@@ -836,6 +951,115 @@ async def test_api_auth_csrf_owner_isolation_and_secret_redaction(panel):
     assert response.status == 200
     assert panel.store.channel("100")["settings"]["prefix"] == "?"
     assert panel.store.channel("200")["settings"]["prefix"] == "!"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,body", [
+    ("settings", {"enabled": False, "settings": {**DEFAULTS, "prefix": "?"}}), ("discord-link", {"linked": True}),
+])
+async def test_small_compressed_requests_that_unpack_to_large_bodies_change_nothing(panel, path, body):
+    panel, client = panel
+    login_session(panel, client)
+    panel.panel._session = lambda _: {"user_id": 123, "username": "Luna"}
+    raw = json.dumps(body).encode() + b" " * 700_000
+    response = await client.post("/api/twitch/" + path, data=gzip.compress(raw), headers={
+        "X-CSRF-Token": "csrf", "Content-Type": "application/json", "Content-Encoding": "gzip"})
+    assert response.status == 400
+    assert (await response.json())["error"] == "invalid_settings"
+    assert panel.store.channel("100")["settings"]["prefix"] == "!"
+    assert not panel.store.conn.execute("SELECT 1 FROM twitch_chat_links").fetchone()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["settings", "discord-link", "overlays/chat", "overlays/alerts/test"])
+@pytest.mark.parametrize("body,charset", [(b"[" * 500, "punycode"), (b"[" * 500, "unknown"), (b'{"a":' + b"[" * 100_000, "utf-8")])
+async def test_broken_json_bodies_are_client_errors(panel, path, body, charset):
+    panel, client = panel
+    login_session(panel, client)
+    response = await client.post("/api/twitch/" + path, data=body, headers={
+        "X-CSRF-Token": "csrf", "Content-Type": "application/json; charset=" + charset})
+    assert response.status == 400
+    assert (await response.json())["error"] in {"invalid_settings", "invalid_overlay"}
+
+
+@pytest.mark.asyncio
+async def test_the_largest_valid_settings_still_fit(panel):
+    panel, client = panel
+    login_session(panel, client)
+    text = "\U0001f98a"
+    cfg = {
+        **DEFAULTS, "blocked_words": [f"{index:03}" + text * 77 for index in range(100)],
+        "auto_messages": [auto_message(id=f"{index:064}", name=text * 60, text=text * 500) for index in range(20)],
+        "custom_commands": [custom_command(id=f"{index:064}", name=f"{index:025}", response=text * 500,
+                                           aliases=[f"a{index:02}{alias:022}" for alias in range(5)]) for index in range(50)],
+    }
+    body = json.dumps({"enabled": False, "settings": cfg}, ensure_ascii=False).encode()
+    response = await client.post("/api/twitch/settings", data=body, headers={"X-CSRF-Token": "csrf"})
+    assert response.status == 200
+    assert panel.store.channel("100")["settings"] == cfg
+
+
+@pytest.mark.asyncio
+async def test_settings_based_on_an_outdated_page_are_refused(panel):
+    panel, client = panel
+    login_session(panel, client)
+    panel.store.save_account("999", "bot", "yami", "Yami", "encrypted")
+    headers = {"X-CSRF-Token": "csrf"}
+    stale = (await (await client.get("/api/twitch/me")).json())["channel"]
+
+    async def save(version, **body):
+        response = await client.post("/api/twitch/settings", json=body, headers={**headers, "X-Settings-Version": version})
+        return response.status, await response.json()
+
+    with_command = {**DEFAULTS, "custom_commands": [custom_command()]}
+    status, first = await save(stale["version"], settings=with_command)
+    assert status == 200 and first["channel"]["version"] != stale["version"]
+    before = tuple(panel.store.conn.execute("SELECT * FROM twitch_chat_channels WHERE user_id='100'").fetchone())
+    status, refused = await save(stale["version"], settings={**DEFAULTS, "command_cooldown": 9})
+    assert (status, refused) == (409, {"error": "settings_changed"})
+    assert tuple(panel.store.conn.execute("SELECT * FROM twitch_chat_channels WHERE user_id='100'").fetchone()) == before
+    # The answer to the first save got lost: sending the same input again overwrites nothing.
+    untrimmed = {**DEFAULTS, "custom_commands": [custom_command(response=f" {custom_command()['response']} ")]}
+    for repeated in (with_command, untrimmed):
+        status, again = await save(stale["version"], enabled=True, settings=repeated)
+        assert status == 200 and again["channel"]["version"] == first["channel"]["version"]
+    assert again["channel"]["enabled"] is True
+    status, _ = await save(first["channel"]["version"], settings={**with_command, "command_cooldown": 9})
+    assert status == 200
+    # Two tabs saving at the same moment: only one of them can be based on the stored state.
+    version = (await (await client.get("/api/twitch/me")).json())["channel"]["version"]
+    results = await asyncio.gather(*(save(version, settings={**with_command, "max_bet": bet}) for bet in (10, 20)))
+    assert sorted(status for status, _ in results) == [200, 409]
+    # The same settings in another channel are not the same page.
+    login_session(panel, client, "200")
+    assert (await (await client.get("/api/twitch/me")).json())["channel"]["version"] != stale["version"]
+
+
+@pytest.mark.asyncio
+async def test_pausing_and_saving_do_not_undo_each_other(panel):
+    panel, client = panel
+    login_session(panel, client)
+    panel.store.save_account("999", "bot", "yami", "Yami", "encrypted")
+    headers = {"X-CSRF-Token": "csrf"}
+    panel.store.configure("100", True, dict(DEFAULTS))
+    opened = (await (await client.get("/api/twitch/me")).json())["channel"]
+    with panel.store.conn:
+        # A name that became a standard command later must not keep the bot in the chat.
+        panel.store.conn.execute("UPDATE twitch_chat_channels SET settings=? WHERE user_id='100'",
+                                 (json.dumps({**DEFAULTS, "custom_commands": [custom_command(name="hug")]}),))
+    paused = await client.post("/api/twitch/settings", json={"enabled": False}, headers=headers)
+    assert paused.status == 200
+    assert panel.store.channel("100")["enabled"] is False
+    assert panel.store.channel("100")["settings"]["custom_commands"][0]["name"] == "hug"
+
+    panel.store.configure("100", False, dict(DEFAULTS))
+    saved = await client.post("/api/twitch/settings", json={"settings": {**DEFAULTS, "prefix": "?"}},
+                              headers={**headers, "X-Settings-Version": opened["version"]})
+    assert saved.status == 200
+    channel = panel.store.channel("100")
+    assert channel["enabled"] is False and channel["settings"]["prefix"] == "?"
+    for body in ({}, {"enabled": 1}, {"enabled": None, "settings": dict(DEFAULTS)}, []):
+        assert (await client.post("/api/twitch/settings", json=body, headers=headers)).status == 400
 
 
 @pytest.mark.asyncio
@@ -1240,7 +1464,8 @@ def test_custom_cooldowns_aliases_restarts_and_builtin_independence(store):
     ("subscriber", "10", ["founder"], True), ("subscriber", "10", ["vip"], True),
     ("vip", "10", ["subscriber"], False), ("vip", "10", ["vip"], True),
     ("moderator", "10", ["vip"], False), ("moderator", "10", ["moderator"], True),
-    ("broadcaster", "10", ["moderator"], False), ("broadcaster", "100", [], True),
+    ("moderator", "10", ["lead_moderator"], True), ("subscriber", "10", ["lead_moderator"], True),
+    ("broadcaster", "10", ["lead_moderator"], False), ("broadcaster", "10", ["moderator"], False), ("broadcaster", "100", [], True),
 ])
 def test_custom_command_permission_levels(store, level, uid, badges, allowed):
     store.configure("100", True, {**DEFAULTS, "custom_commands": [custom_command(user_level=level)]})
@@ -1332,6 +1557,7 @@ async def test_spotify_oauth_and_chat_only_use_the_connected_channels_account(pa
     service.spotify.request = AsyncMock(side_effect=spotify_request)
     service.api = AsyncMock(return_value={"data": [{"is_sent": True}]})
     login_session(panel, client)
+    initial = await (await client.get("/api/twitch/me")).json()
     headers = {"X-CSRF-Token": "csrf"}
     assert (await client.post("/api/twitch/spotify/connect")).status == 403
     response = await client.post("/api/twitch/spotify/connect", headers=headers)
@@ -1352,11 +1578,14 @@ async def test_spotify_oauth_and_chat_only_use_the_connected_channels_account(pa
     assert response.headers["Location"] == "/twitch?error=spotify_state"
     dashboard = await (await client.get("/api/twitch/me")).json()
     assert dashboard["spotify"]["connected"] is True
+    assert dashboard["channel"]["version"] == initial["channel"]["version"]
     assert "spotify-access" not in json.dumps(dashboard)
     saved_credentials = panel.store.conn.execute("SELECT credentials FROM twitch_chat_spotify").fetchone()[0]
     assert "spotify-refresh" not in saved_credentials
 
     panel.store.configure("100", True, {**DEFAULTS, "prefix": "?"})
+    updated = await (await client.get("/api/twitch/me")).json()
+    assert updated["channel"]["version"] != initial["channel"]["version"]
     assert run(service.engine, "!spotify", cid="200", now=time.time(), message_id="other-channel") == {}
     playback_changes = ((playlist_a, track_a), (playlist_a, track_b), (playlist_b, track_a))
     for index, (active_playlist, active_track) in enumerate(playback_changes):
@@ -1373,7 +1602,10 @@ async def test_spotify_oauth_and_chat_only_use_the_connected_channels_account(pa
 
     assert (await client.post("/api/twitch/spotify/disconnect")).status == 403
     response = await client.post("/api/twitch/spotify/disconnect", headers=headers)
-    assert (await response.json())["spotify"]["connected"] is False
+    disconnected = await response.json()
+    assert disconnected["spotify"]["connected"] is False
+    assert disconnected["channel"]["version"] == updated["channel"]["version"]
+    assert disconnected["channel"]["settings"]["prefix"] == "?"
     assert run(service.engine, "?spotify", now=time.time(), uid="90", message_id="disconnected") == {}
 
 
@@ -1552,9 +1784,12 @@ def test_event_table_migration_keeps_pending_messages(tmp_path):
             payload TEXT NOT NULL,created REAL NOT NULL,processed INTEGER NOT NULL DEFAULT 0,
             result TEXT,delivered INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0)""")
         db.conn.execute("INSERT INTO twitch_chat_events(id,channel_id,payload,created,processed,result) VALUES('old','100','{}',1000,1,?)", (json.dumps({"reply": "kept"}),))
+        db.conn.execute("INSERT INTO twitch_chat_events(id,channel_id,payload,created,processed,result) VALUES('mod','100',?,1000,1,?)",
+                        (json.dumps(event("www.example.com")), json.dumps({"moderate": {"reason": "Linkfilter", "duration": 60, "log_id": 1}})))
     store = Store(db.conn)
     assert store.next_delivery(False, 1001)["id"] == "old"
     assert Store(db.conn).next_delivery(False, 1001)["result"] == '{"reply": "kept"}'
+    assert [(row["id"], row["person"]) for row in store.pending_moderations(1001)] == [("mod", "10")]
     db.close()
 
 
@@ -1598,6 +1833,100 @@ async def test_custom_edit_while_selected_cancels_delivery(store, configured, mo
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+def test_a_reused_twitch_name_belongs_to_the_person_who_writes(store):
+    engine = Engine(store, "999")
+    run(engine, "hi")  # 10 heißt luna, benennt sich um und schreibt nicht mehr
+    run(engine, "hi", uid="20", name="neko", message_id="neko")
+    run(engine, "hi", cid="200", message_id="elsewhere")
+    run(engine, "!friend add @neko", now=1005, message_id="friend")
+    run(engine, "!friend accept @luna", uid="20", name="neko", now=1006, message_id="accept")
+    run(engine, "hi", uid="30", now=1010, message_id="new-luna")
+    assert "überwiesen" in run(engine, "!pay @luna 5", uid="20", name="neko", now=1030, message_id="pay")["reply"]
+    assert engine.balance("100", "30") == 505 and engine.balance("100", "10") == 500
+    assert "umarmt @luna" in run(engine, "!hug @luna", uid="20", name="neko", now=1040, message_id="hug")["reply"]
+    # Coins, Freundschaften und andere Channels bleiben, nur der Name ist nicht mehr eindeutig.
+    names = {row["login"] for row in store.leaderboard("100")}
+    assert names == {"luna", "luna (früher)", "neko"}
+    assert "@luna (früher)" in run(engine, "!friend list", uid="20", name="neko", now=1050, message_id="list")["reply"]
+    assert store.conn.execute("SELECT login FROM twitch_chat_wallets WHERE channel_id='200'").fetchone()[0] == "luna"
+    run(engine, "bin wieder da", name="lunaria", now=1060, message_id="renamed")
+    assert "umarmt @lunaria" in run(engine, "!hug @lunaria", uid="20", name="neko", now=1070, message_id="hug2")["reply"]
+
+
+def test_frequent_queries_do_not_read_finished_messages(store):
+    """Erledigte Nachrichten bleiben einen Tag liegen, bei großen Channels sind das Hunderttausende."""
+    statements = []
+    engine = Engine(store, "999")
+    run(engine, "hi")
+    store.conn.set_trace_callback(statements.append)
+    service = Service(store.conn, "https://yamikun.eu")
+    asyncio.run(poll(service))
+    store.dashboard("100")
+    store.conn.set_trace_callback(None)
+    checked = [sql for sql in statements if sql.lstrip().startswith("SELECT") and "FROM twitch_chat_events" in sql]
+    assert len(checked) >= 5
+    for sql in checked:
+        for step in store.conn.execute("EXPLAIN QUERY PLAN " + sql):
+            if "twitch_chat_events" in step["detail"] or step["detail"].split()[1] == "e":
+                assert any(name in step["detail"] for name in (
+                    "twitch_chat_unprocessed", "twitch_chat_pending", "twitch_chat_problems", "twitch_chat_moderations", "sqlite_autoindex")), (sql, step["detail"])
+
+
+def test_the_name_lookup_uses_an_index(store):
+    # Sie läuft bei jeder Nachricht und darf nicht alle Zuschauer des Channels durchsuchen.
+    plan = store.conn.execute("EXPLAIN QUERY PLAN SELECT user_id FROM twitch_chat_wallets WHERE channel_id='100' AND login='luna'").fetchall()
+    assert "twitch_chat_wallet_logins" in plan[0]["detail"]
+
+
+def test_expired_rounds_do_not_block_new_ones(store):
+    engine = Engine(store, "999", random.Random(3))
+    for uid, name in (("10", "luna"), ("20", "neko"), ("30", "mika")):
+        run(engine, "hi", uid=uid, name=name, message_id="hi" + uid)
+    assert "120 s" in run(engine, "!blackjack 50", now=1010, message_id="first")["reply"]
+    assert "bereits eine Runde" in run(engine, "!blackjack 50", now=1129, message_id="open")["reply"]
+    assert "Blackjack |" in run(engine, "!blackjack 50", now=1135, message_id="second")["reply"]
+    engine.expire_games(now=1300)
+
+    run(engine, "!blackjackduel @neko 50", now=1310, message_id="offer")
+    before = engine.balance("100", "10")
+    assert "offene Runde" in run(engine, "!blackjackduel @neko 50", uid="30", name="mika", now=1320, message_id="busy")["reply"]
+    # Das abgelaufene Angebot gibt den Einsatz zurück und hält weder Ziel noch Herausforderer auf.
+    assert "Duell um" in run(engine, "!blackjackduel @neko 50", uid="30", name="mika", now=1435, message_id="offer2")["reply"]
+    assert engine.balance("100", "10") == before + 50
+    engine.expire_games(now=1600)
+    total = sum(engine.balance("100", uid) for uid in ("20", "30"))
+    assert total == 1000 and not store.conn.execute("SELECT 1 FROM twitch_chat_duels").fetchone()
+
+
+def test_expired_duels_are_settled_once_and_do_not_block_linking(store):
+    engine = Engine(store, "999", random.Random(4))
+    for uid, name in (("10", "luna"), ("20", "neko")):
+        run(engine, "hi", uid=uid, name=name, message_id="hi" + uid)
+    run(engine, "!blackjackduel @neko 50", now=1010, message_id="offer")
+    run(engine, "!blackjackduel accept @luna", uid="20", name="neko", now=1020, message_id="accept")
+    assert "Blackjack |" in run(engine, "!blackjack 50", now=1145, message_id="new")["reply"]
+    engine.expire_games(now=1146)
+    assert not store.conn.execute("SELECT 1 FROM twitch_chat_duels").fetchone()
+    engine.expire_games(now=1400)
+    assert engine.balance("100", "20") in (450, 500, 550)
+
+    run(engine, "hi", cid="200", now=1500, message_id="hi-200")
+    run(engine, "!blackjack 50", cid="200", now=1510, message_id="other-channel")
+    code = store.create_link_code(77, "Discord", "luna", 1640)
+    assert "Discord verbunden" in run(engine, f"!link {code}", now=1645, message_id="link")["reply"]
+
+
+def test_a_failed_command_keeps_the_expired_round_for_the_next_sync(store):
+    engine = Engine(store, "999", random.Random(3))
+    run(engine, "hi")
+    run(engine, "!blackjack 500", now=1010, message_id="first")
+    broke = run(engine, "!blackjack 9999", now=1135, message_id="too-much")["reply"]
+    assert "reichen deine Coins nicht" in broke
+    engine.expire_games(now=1190)
+    assert engine.balance("100", "10") in (0, 500, 1000, 1250)
+    assert not store.conn.execute("SELECT 1 FROM twitch_chat_games").fetchone()
 
 
 def link_discord(store, uid, discord_id, coins, last_daily=1000):

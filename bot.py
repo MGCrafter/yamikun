@@ -14,10 +14,13 @@ Siehe docs/archive/oaken-tower-bot-spec.md und README.md für Details.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import signal
+from typing import Iterable
 
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -100,6 +103,7 @@ class OakenTowerBot(commands.Bot):
             allowed_mentions=discord.AllowedMentions(everyone=False, roles=False),
         )
         self.db = Database(DB_FILE)
+        self._global_commands = False  # erst nach einem globalen Sync dürfen Server-Commands weg
 
     async def setup_hook(self) -> None:
         # Cogs laden, BEVOR synchronisiert wird (Commands müssen im Baum sein).
@@ -114,6 +118,10 @@ class OakenTowerBot(commands.Bot):
         if guild_id:
             try:
                 guild = discord.Object(id=int(guild_id))
+                if guild.id <= 0:
+                    raise ValueError(guild_id)
+                # Vorher merken: Diese Commands müssen wieder weg, sobald GUILD_ID nicht mehr gesetzt ist.
+                self._remember_command_guilds(self._command_guilds() | {guild.id})
                 self.tree.copy_global_to(guild=guild)
                 synced = await self.tree.sync(guild=guild)
                 logger.info(
@@ -123,7 +131,11 @@ class OakenTowerBot(commands.Bot):
                 # Etwaige global registrierte Commands entfernen → keine Duplikate.
                 self.tree.clear_commands(guild=None)
                 await self.tree.sync()
-                logger.info("Globale Commands geleert (Duplikate vermieden).")
+                logger.warning(
+                    "GUILD_ID ist gesetzt: Slash-Commands gibt es nur auf Server %s, auf allen anderen "
+                    "fehlen sie. Das ist nur für einen einzelnen Test-Server gedacht.", guild_id,
+                )
+                await self._clear_guild_commands(self._command_guilds() - {guild.id})
                 return
             except ValueError:
                 logger.warning("GUILD_ID=%r ist keine gültige ID — falle auf global zurück.", guild_id)
@@ -136,6 +148,57 @@ class OakenTowerBot(commands.Bot):
 
         synced = await self.tree.sync()
         logger.info("%d Command(s) global gesynct (Verteilung bis ~1h).", len(synced))
+        self._global_commands = True
+        await self._clear_guild_commands(self._command_guilds())
+
+    def _command_guilds(self) -> set[int]:
+        """Server, auf denen der Bot wegen GUILD_ID eigene Commands registriert hat."""
+        return set(json.loads(self.db.get_bot_state("command_guilds") or "[]"))
+
+    def _remember_command_guilds(self, guild_ids: Iterable[int]) -> None:
+        self.db.set_bot_state("command_guilds", json.dumps(sorted(guild_ids)))
+
+    async def _clear_guild_commands(self, guild_ids: Iterable[int]) -> None:
+        """Entfernt Commands eines früheren GUILD_ID. Neben den globalen stünden sie sonst doppelt da."""
+        for guild_id in guild_ids:
+            guild = discord.Object(id=guild_id)
+            self.tree.clear_commands(guild=guild)
+            try:
+                await self.tree.sync(guild=guild)
+                logger.info("Alte Commands auf Guild %s entfernt.", guild_id)
+            except (discord.Forbidden, discord.NotFound):
+                logger.info("Guild %s ist nicht mehr erreichbar, alte Commands werden vergessen.", guild_id)
+            except (discord.HTTPException, aiohttp.ClientError, OSError) as exc:
+                logger.warning(
+                    "Alte Commands auf Guild %s konnten nicht entfernt werden, nächster Versuch beim "
+                    "nächsten Start: %s", guild_id, exc,
+                )
+                continue
+            self._remember_command_guilds(self._command_guilds() - {guild_id})
+
+    async def remove_old_guild_commands(self) -> None:
+        """Sucht ein einziges Mal auf allen Servern nach Commands eines früheren GUILD_ID.
+
+        Ältere Versionen haben sich den Server nicht gemerkt. Danach reicht die Liste aus
+        ``_command_guilds``, und kein Start braucht mehr eine Anfrage pro Server.
+        """
+        if not self._global_commands or self.db.get_bot_state("old_commands_checked"):
+            return
+        self._global_commands = False  # on_ready kann mehrmals kommen
+        found, complete = set(), True
+        for guild in list(self.guilds):
+            try:
+                if await self.tree.fetch_commands(guild=guild):
+                    found.add(guild.id)
+            except (discord.Forbidden, discord.NotFound):
+                pass
+            except (discord.HTTPException, aiohttp.ClientError, OSError) as exc:
+                logger.warning("Commands auf Guild %s konnten nicht geprüft werden: %s", guild.id, exc)
+                complete = False
+        self._remember_command_guilds(self._command_guilds() | found)
+        await self._clear_guild_commands(found)
+        if complete:
+            self.db.set_bot_state("old_commands_checked", "1")
 
     async def start(self, token: str, *, reconnect: bool = True) -> None:
         """Wie ``Client.start``, beendet sich bei SIGTERM (``docker stop``) aber sauber.
@@ -182,6 +245,7 @@ bot = OakenTowerBot()
 @bot.event
 async def on_ready() -> None:
     logger.info("Eingeloggt als %s (ID: %s).", bot.user, bot.user.id if bot.user else "?")
+    await bot.remove_old_guild_commands()
 
 
 # Discords deutsche Namen der Rechte, die unsere Commands verlangen.

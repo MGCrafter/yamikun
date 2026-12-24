@@ -1,6 +1,7 @@
 """Ungewöhnliche, aber mögliche Eingaben im WebPanel: klare 400er statt 500er."""
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -150,6 +151,33 @@ async def test_automod_page_offers_managed_roles_but_never_everyone(panel):
     assert "6" not in {role["id"] for role in page["requirement_roles"]}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,code,expected", [
+    (400, 10014, "invalid_emoji"), (400, 30010, "too_many_reactions"), (400, 50083, "thread_archived"),
+    (400, 50035, "reaction_rejected"), (503, 0, "discord_busy"),
+    # Der Code zählt, auch wenn der Status nach fehlenden Rechten oder falscher ID klingt.
+    (403, 30010, "too_many_reactions"), (404, 10014, "invalid_emoji"),
+    (403, 50013, "forbidden_reaction"), (404, 10008, "message_not_found"),
+])
+async def test_reaction_role_names_the_real_reason(panel, status, code, expected):
+    kind = {403: discord.Forbidden, 404: discord.NotFound}.get(status, discord.HTTPException)
+    error = kind(SimpleNamespace(status=status, reason=""), {"code": code, "message": ""})
+    panel.bot.cogs["ReactionRolesCog"] = SimpleNamespace(bind=AsyncMock(side_effect=error))
+    body = {"channel_id": "7", "message_id": "8", "emoji": "🎮", "role_id": "5"}
+    assert (await post(panel, "reactionroles/add", body))[1]["error"] == expected
+    texts = (Path(__file__).parents[1] / "frontend/src/lib/api.ts").read_text(encoding="utf-8")
+    assert f"\n  {expected}: " in texts
+
+
+@pytest.mark.asyncio
+async def test_booster_emojis_must_fit_into_a_title(panel):
+    longest = f"<a:{'n' * 32}:{'9' * 20}>"
+    assert (await post(panel, "games/add", {"game": "x", "emoji": longest}))[0] == 200
+    status, body = await post(panel, "games/add", {"game": "y", "emoji": "e" * 101})
+    assert (status, body["error"]) == (400, "too_long")
+    assert [row[3] for row in panel.cog.db.list_reward_games_full(111)] == [longest]
+
+
 # --- Tickets und Voice ----------------------------------------------------------
 
 @pytest.mark.asyncio
@@ -190,5 +218,3 @@ async def test_voice_only_creates_a_new_lobby_when_asked(panel, extra, expected)
     assert (await post(panel, "voice", {"enabled": True, "lobby_name": "Neu", **extra}))[0] == 200
     options = setup.await_args.kwargs
     assert {key: value for key, value in options.items() if key == "create_lobby"} == expected
-
-

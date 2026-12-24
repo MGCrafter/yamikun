@@ -11,7 +11,7 @@ from discord.components import _component_factory
 from discord.ui.view import ViewStore
 
 from cogs.social import FriendAcceptButton, FriendRequestView, SocialCog, friend_request_embed
-from game_stubs import Bot, Guild, Interaction, Member, db  # noqa: F401
+from game_stubs import Bot, Guild, Interaction, Member, Message, db, http_error  # noqa: F401
 
 
 def _user(user_id: int, name: str):
@@ -52,7 +52,7 @@ async def _click_after_restart(view: discord.ui.View, interaction: Interaction) 
     store = ViewStore(cast(Any, SimpleNamespace(allowed_mentions=None)))
     store.add_dynamic_items(FriendAcceptButton)
     interaction.message = SimpleNamespace(
-        id=1, flags=SimpleNamespace(components_v2=False),
+        id=1, edit=Message(interaction.log).edit, flags=SimpleNamespace(components_v2=False),
         components=[_component_factory(row) for row in view.to_components()],
     )
     interaction.data = {"component_type": 2}
@@ -62,13 +62,14 @@ async def _click_after_restart(view: discord.ui.View, interaction: Interaction) 
 
 
 @pytest.mark.asyncio
-async def test_accept_button_works_after_a_restart(db):
+@pytest.mark.parametrize("error", [None, http_error()])  # auch, wenn die Antwort auf den Klick scheitert
+async def test_accept_button_works_after_a_restart(db, error):
     guild = Guild()
     requester, target = Member(10, guild), Member(20, guild)
     db.send_friend_request(0, requester.id, target.id)
     view = FriendRequestView(requester.id, target.id)
 
-    interaction = Interaction(target, Bot(db, guild))
+    interaction = Interaction(target, Bot(db, guild), error=error)
     await _click_after_restart(view, interaction)
 
     assert db.get_friend_row(0, 10, 20)["status"] == "accepted"

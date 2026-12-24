@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
+from weakref import WeakValueDictionary
 
 from aiohttp import web
 
 # --- Rate-Limiting (einfaches Fixed-Window pro IP) --------------------------
-# Schützt OAuth- und API-Endpunkte vor Flooding. Bewusst grob: ergänzt (ersetzt
+# Schützt OAuth-, API- und Transcript-Endpunkte vor Flooding. Bewusst grob: ergänzt (ersetzt
 # nicht) den feineren GAME_REQUEST_COOLDOWN.
 RATE_LIMITS = {
     "auth": (30, 300),
     "api": (300, 60),
+    "transcript": (30, 60),
 }
 _rate_state: dict[tuple[str, str], tuple[float, int]] = {}
 _PRUNE_INTERVAL = 60
@@ -35,6 +38,8 @@ def rate_bucket(path: str) -> str | None:
         return "auth"
     if path.startswith("/api/"):
         return "api"
+    if path.startswith("/t/"):  # ohne Login erreichbar und bei langen Tickets teuer
+        return "transcript"
     return None
 
 
@@ -74,6 +79,31 @@ async def rate_limit_middleware(request: web.Request, handler):
             headers={"Retry-After": str(retry)}, text="Rate limit exceeded"
         )
     return await handler(request)
+
+
+# --- Offene Transcript-Seiten --------------------------------------------------
+# Lange Tickets ergeben Seiten mit vielen Megabyte, und jede bleibt im Speicher, bis der Besucher
+# sie geladen hat. Deshalb gibt es je Adresse nur wenige auf einmal. Weitere Aufrufe warten, statt
+# zu scheitern, und niemand hält damit Besucher von anderen Adressen auf.
+MAX_OPEN_PAGES = 2
+SEND_SECONDS = 300  # reicht auch bei langsamem Internet, danach wird die Verbindung getrennt
+_open_pages: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()
+
+
+@web.middleware
+async def open_pages_middleware(request: web.Request, handler):
+    if rate_bucket(request.path) != "transcript":
+        return await handler(request)
+    async with _open_pages.setdefault(client_ip(request), asyncio.Semaphore(MAX_OPEN_PAGES)):
+        response = await handler(request)
+        try:
+            # Hier statt wie sonst erst nach allen Middlewares, damit der Platz bis zum Ende belegt ist.
+            await response.prepare(request)
+            await asyncio.wait_for(response.write_eof(), SEND_SECONDS)
+        except (asyncio.TimeoutError, ConnectionError):
+            if request.transport is not None:
+                request.transport.abort()  # close() würde warten, bis alles abgeholt ist
+        return response
 
 
 # --- Kleiner TTL-Cache für teure, reine Lese-Endpunkte ----------------------
@@ -148,3 +178,13 @@ async def cache_compress_middleware(request: web.Request, handler):
     if compressible and not partial:
         resp.enable_compression()
     return resp
+
+
+async def never_cache_errors(_request: web.Request, response: web.StreamResponse) -> None:
+    """Fehlerseiten nicht zwischenspeichern, sonst fehlt ein Bild noch, wenn es längst wieder da ist.
+
+    Dateiantworten merken erst beim Senden, dass die Datei fehlt. Deshalb läuft das als
+    ``on_response_prepare``-Signal und nicht in der Middleware.
+    """
+    if response.status >= 400:
+        response.headers["Cache-Control"] = "no-store"

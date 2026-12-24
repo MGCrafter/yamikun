@@ -8,7 +8,7 @@ import pytest
 import cogs.blackjack as blackjack
 from cogs.blackjack import BlackjackCog, DuelChallengeView, DuelGameView, is_blackjack
 from db import Database
-from game_stubs import Bot, Guild, Interaction, Member, Message, click, db, http_error, listen  # noqa: F401
+from game_stubs import Bot, Guild, Interaction, Member, Message, click, click_all, db, http_error, listen  # noqa: F401
 
 
 @pytest.fixture
@@ -36,9 +36,11 @@ def _deal(monkeypatch, *cards: str) -> None:
     )
 
 
-async def _start_duel(monkeypatch, table, *cards: str, bet: int = 300) -> DuelGameView:
+async def _start_duel(monkeypatch, table, *cards: str, bet: int = 300, starter: int = 0) -> DuelGameView:
+    """Startet ein Duell; ``starter`` ist das Ergebnis der Auslosung (0 = Anna, 1 = Ben)."""
     bot, cog, anna, ben = table
     _deal(monkeypatch, *cards)
+    monkeypatch.setattr(blackjack.random, "randrange", lambda _players: starter)
     challenge = DuelChallengeView(cog, anna, ben, bet)
     listen(challenge)
     interaction = Interaction(ben, bot)
@@ -105,7 +107,208 @@ async def test_finished_game_pays_out_and_clears_the_stake(monkeypatch, db, tabl
     assert "+200" in interaction.last["embed"].description
 
 
+async def _start_solo(monkeypatch, table, *cards: str, bet: int = 200):
+    bot, cog, anna, _ben = table
+    _deal(monkeypatch, *cards)
+    interaction = Interaction(anna, bot)
+    await BlackjackCog.blackjack.callback(cog, interaction, bet)
+    view = interaction.last["view"]
+    listen(view)
+    return view
+
+
+@pytest.mark.asyncio
+async def test_result_is_shown_when_the_answer_to_the_click_fails(monkeypatch, db, table):
+    bot, _cog, anna, _ben = table
+    view = await _start_solo(monkeypatch, table, "10", "7", "10", "9")
+    log: list[dict] = []
+    view.message = Message(log)
+
+    await click(view.stand, Interaction(anna, bot, error=http_error()))
+
+    assert _coins(db, 1) == [1200]
+    assert "Ergebnis" in log[-1]["embed"].title and "+200" in log[-1]["embed"].description
+    assert view.is_finished() and all(child.disabled for child in view.children)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later", ["click", "timeout"])
+async def test_result_is_shown_later_when_discord_is_completely_down(monkeypatch, db, table, later):
+    bot, _cog, anna, _ben = table
+    view = await _start_solo(monkeypatch, table, "10", "7", "10", "9")
+    view.message = Message([], error=http_error())
+    monkeypatch.setattr(view, "on_error", lambda *_args: asyncio.sleep(0))
+    await click(view.stand, Interaction(anna, bot, error=http_error()))
+    log: list[dict] = []
+    view.message = Message(log)
+
+    if later == "click":
+        await click(view.hit, Interaction(anna, bot, log=log))
+    else:
+        view._dispatch_timeout()
+        await asyncio.sleep(0.01)
+
+    assert "+200" in log[-1]["embed"].description
+    assert _coins(db, 1) == [1200] and _open_stakes(db) == 0
+
+
+@pytest.mark.asyncio
+async def test_queued_clicks_after_the_last_card_change_nothing(monkeypatch, db, table):
+    bot, _cog, anna, _ben = table
+    view = await _start_solo(monkeypatch, table, "10", "7", "10", "9")
+    errors: list[Exception] = []
+
+    async def on_error(_interaction, error, _item) -> None:
+        errors.append(error)
+
+    monkeypatch.setattr(view, "on_error", on_error)
+    log: list[dict] = []
+    await click_all(*[(button, Interaction(anna, bot, log=log)) for button in (view.stand, view.hit, view.double)])
+
+    assert errors == []
+    assert len(view.hands[0].cards) == 2
+    assert _coins(db, 1) == [1200]
+    assert all("+200" in entry["embed"].description for entry in log)
+
+
+@pytest.mark.asyncio
+async def test_drawn_card_is_shown_when_the_answer_to_the_click_fails(monkeypatch, db, table):
+    bot, _cog, anna, _ben = table
+    view = await _start_solo(monkeypatch, table, "10", "7", "2", "3")
+    log: list[dict] = []
+    view.message = Message(log)
+
+    await click(view.hit, Interaction(anna, bot, error=http_error()))
+
+    assert "(**10**)" in log[-1]["embed"].fields[1].value
+    assert not view.is_finished()
+
+
+@pytest.mark.asyncio
+async def test_natural_blackjack_is_shown_on_the_second_try(monkeypatch, db, table):
+    bot, cog, anna, _ben = table
+    _deal(monkeypatch, "10", "7", "A", "K")
+    interaction = Interaction(anna, bot)
+    send = interaction.response.send_message
+    interaction.response.send_message = Interaction(anna, bot, error=http_error())._send
+    interaction.followup.send = send
+
+    await BlackjackCog.blackjack.callback(cog, interaction, 200)
+
+    assert _coins(db, 1) == [1300]
+    assert "+300" in interaction.last["embed"].description
+
+
 # --- Duell ----------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_duel_starter_is_drawn_at_random(monkeypatch, db, table):
+    for uid in (1, 2):
+        db.add_coins(0, uid, 100_000)
+    starters = set()
+    for _ in range(40):
+        bot, cog, anna, ben = table
+        _deal(monkeypatch, "10", "8", "10", "2")
+        challenge = DuelChallengeView(cog, anna, ben, 10)
+        listen(challenge)
+        interaction = Interaction(ben, bot)
+        await click(challenge.accept, interaction)
+        game = interaction.last["view"]
+        assert f"{game._current_player().mention} ist am Zug" in interaction.last["embed"].description
+        starters.add(game._current_player().id)
+
+    assert starters == {1, 2}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("starter", [0, 1])
+async def test_duel_lets_both_play_whoever_starts(monkeypatch, db, table, starter):
+    bot, _cog, *players = table
+    game = await _start_duel(monkeypatch, table, "10", "8", "10", "2", starter=starter)  # Anna 18, Ben 12
+    first, second = players[starter], players[1 - starter]
+    listen(game)
+    early = Interaction(second, bot)
+
+    await click(game.stand, early)
+    await click(game.stand, Interaction(first, bot))
+    await click(game.stand, Interaction(second, bot))
+
+    assert "nicht am Zug" in early.last["content"]
+    assert _coins(db, 1, 2) == [1300, 700] and _open_stakes(db) == 0
+
+
+@pytest.mark.asyncio
+async def test_duel_skips_a_drawn_starter_who_already_has_21(monkeypatch, db, table):
+    game = await _start_duel(monkeypatch, table, "10", "8", "A", "K", starter=1)  # Ben hat 21
+
+    assert game._current_player().id == 1
+
+
+@pytest.mark.asyncio
+async def test_duel_result_is_shown_when_the_answer_to_the_click_fails(monkeypatch, db, table):
+    bot, _cog, anna, ben = table
+    game = await _start_duel(monkeypatch, table, "10", "8", "10", "2")
+    listen(game)
+    log: list[dict] = []
+    game.message = Message(log)
+
+    await click(game.stand, Interaction(anna, bot, error=http_error()))
+    assert "<@2> ist am Zug" in log[-1]["embed"].description
+    await click(game.stand, Interaction(ben, bot, error=http_error()))
+
+    assert "<@1> gewinnt" in log[-1]["embed"].description
+    assert _coins(db, 1, 2) == [1300, 700]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later", ["click", "timeout"])
+async def test_duel_result_is_shown_later_when_discord_is_completely_down(monkeypatch, db, table, later):
+    bot, _cog, anna, ben = table
+    game = await _start_duel(monkeypatch, table, "10", "8", "10", "2")
+    listen(game)
+    monkeypatch.setattr(game, "on_error", lambda *_args: asyncio.sleep(0))
+    await click(game.stand, Interaction(anna, bot))
+    game.message = Message([], error=http_error())
+    await click(game.stand, Interaction(ben, bot, error=http_error()))
+    log: list[dict] = []
+    game.message = Message(log)
+
+    if later == "click":
+        await click(game.hit, Interaction(anna, bot, log=log))
+    else:
+        game._dispatch_timeout()
+        await asyncio.sleep(0.01)
+
+    assert "<@1> gewinnt" in log[-1]["embed"].description
+    assert _coins(db, 1, 2) == [1300, 700]
+
+
+@pytest.mark.asyncio
+async def test_immediate_duel_result_is_shown_when_the_answer_fails(monkeypatch, db, table):
+    bot, cog, anna, ben = table
+    _deal(monkeypatch, "K", "A", "K", "A")
+    challenge = DuelChallengeView(cog, anna, ben, 300)
+    listen(challenge)
+    log: list[dict] = []
+    challenge.message = Message(log)
+
+    await click(challenge.accept, Interaction(ben, bot, error=http_error()))
+
+    assert "Push" in log[-1]["embed"].description and log[-1]["view"] is None
+    assert _coins(db, 1, 2) == [1000, 1000]
+
+
+@pytest.mark.asyncio
+async def test_expired_challenge_cannot_be_accepted_by_a_queued_click(monkeypatch, db, table):
+    bot, cog, anna, ben = table
+    challenge = DuelChallengeView(cog, anna, ben, 300)
+    listen(challenge)
+    challenge.message = Message([])
+
+    await asyncio.gather(challenge.on_timeout(), click_all((challenge.accept, Interaction(ben, bot))))
+
+    assert _coins(db, 1, 2) == [1000, 1000] and _open_stakes(db) == 0
 
 
 @pytest.mark.asyncio
@@ -200,6 +403,22 @@ async def test_duel_takes_no_stake_when_one_player_is_short(db, table):
     assert _coins(db, 1, 2) == [1000, 100]
     assert _open_stakes(db) == 0
     assert "<@2>" in interaction.last["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("button", "text"), [("decline", "abgelehnt"), ("accept", "nicht mehr genug Coins")])
+async def test_cancelled_duel_is_shown_when_the_answer_to_the_click_fails(db, table, button, text):
+    bot, cog, anna, ben = table
+    challenge = DuelChallengeView(cog, anna, ben, 300)
+    listen(challenge)
+    log: list[dict] = []
+    challenge.message = Message(log)
+    db.spend_coins(0, 2, 900)
+
+    await click(getattr(challenge, button), Interaction(ben, bot, error=http_error()))
+
+    assert text in log[-1]["content"]
+    assert all(child.disabled for child in log[-1]["view"].children)
 
 
 @pytest.mark.asyncio

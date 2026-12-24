@@ -7,7 +7,9 @@ import logging
 import math
 import os
 import re
+import sqlite3
 import time
+from collections import Counter, defaultdict, deque
 from contextlib import suppress
 from urllib.parse import urlsplit
 
@@ -20,11 +22,13 @@ from twitch_chat.overlays import (
     ALERTS, ALERT_TYPES, CHAT_MESSAGE, OVERLAY_SCOPES, OverlayStore, badge_images, event_condition,
     event_types, subscription_channel,
 )
-from twitch_chat.store import Store
+from twitch_chat.store import Store, storage_error
 
 logger = logging.getLogger("oaken-tower-bot")
 OAUTH = "https://id.twitch.tv/oauth2"
 HELIX = "https://api.twitch.tv/helix/"
+# Gleichzeitige AutoMod-Aktionen je Channel. Mehr brächte nur Twitchs Anfragelimit schneller näher.
+MAX_CHANNEL_MODERATIONS = 5
 BROADCAST_SCOPE = "channel:manage:broadcast"
 SCOPES = {
     "bot": {"user:read:chat", "user:write:chat", "user:bot"},
@@ -99,7 +103,9 @@ class Service:
         self._app_token = ""
         self._app_expiry = 0.0
         self._app_lock = asyncio.Lock()
-        self._account_lock = asyncio.Lock()
+        self._account_locks: defaultdict[tuple[str, str], asyncio.Lock] = defaultdict(asyncio.Lock)
+        # Erneuerte Tokens, die sich noch nicht speichern ließen, samt der Zugangsdaten, die sie ersetzen.
+        self._unsaved: dict[tuple[str, str], tuple[str, dict]] = {}
         self._validated: dict[tuple[str, str], float] = {}
         self.wakeup = asyncio.Event()
         self.badge_wakeup = asyncio.Event()
@@ -122,7 +128,9 @@ class Service:
             if self.enabled:
                 logger.warning("Twitch-Chat nicht gestartet: %s", ", ".join(self.missing))
             return
-        self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
+        # Das Limit gilt je Server: Hängt Twitchs Anmeldung, bleiben Verbindungen für alles andere frei.
+        self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15),
+                                          connector=aiohttp.TCPConnector(limit=0, limit_per_host=50))
         self.tasks = [asyncio.create_task(self.maintain(), name="twitch-chat-maintain"),
                       asyncio.create_task(self.maintain_badges(), name="twitch-chat-badges"),
                       asyncio.create_task(self.process(), name="twitch-chat-process"),
@@ -134,6 +142,11 @@ class Service:
         for task in self.tasks:
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
+        for uid, role in list(self._unsaved):
+            try:
+                self.tokens(uid, role)
+            except (TwitchError, sqlite3.Error):
+                logger.exception("Twitch-Chat: Erneuertes Token konnte nicht gespeichert werden (user=%s, role=%s).", uid, role)
         if self.http:
             await self.http.close()
 
@@ -177,8 +190,10 @@ class Service:
             return self._app_token
 
     async def api(self, method, path, *, account=None, **kwargs):
+        token = ""
         for attempt in range(2):
-            token = await self.user_token(*account, force=bool(attempt)) if account else await self.app_token(force=bool(attempt))
+            # Die stündliche Prüfung läuft im Abgleich. Sie darf hier nichts aufhalten, etwa eine AutoMod-Aktion.
+            token = await self.user_token(*account, rejected=token, validate=False) if account else await self.app_token(force=bool(attempt))
             try:
                 return await self.request(method, HELIX + path, headers={"Client-Id": self.client_id, "Authorization": "Bearer " + token}, **kwargs)
             except TwitchError as exc:
@@ -219,21 +234,44 @@ class Service:
         user = profile["data"][0]
         data["expires_at"] = time.time() + data["expires_in"]
         data["scope"] = valid.get("scopes") or []
-        async with self._account_lock:
+        async with self._account_locks[uid, role]:
             self.store.save_account(uid, role, user["login"], user["display_name"], self.encrypt(data))
             self._validated[(uid, role)] = time.time()
         self.wakeup.set()
         self.badge_wakeup.set()
         return uid
 
-    async def user_token(self, uid, role="channel", force=False):
-        # Refresh tokens rotate: serialize refresh and validation across workers.
-        async with self._account_lock:
-            row = self.store.account(uid, role)
-            if not row:
-                raise TwitchError("reauth", 401)
-            data = self.decrypt(row["credentials"])
-            if force or time.time() > data.get("expires_at", 0) - 90:
+    def tokens(self, uid, role):
+        row = self.store.account(uid, role)
+        if not row:
+            raise TwitchError("reauth", 401)
+        replaced, data = self._unsaved.get((uid, role), ("", {}))
+        if replaced == row["credentials"]:
+            self.save_tokens(row, data)
+            return data
+        # Nach einer neuen Anmeldung ist das ungespeicherte Token überholt.
+        self._unsaved.pop((uid, role), None)
+        return self.decrypt(row["credentials"])
+
+    def save_tokens(self, row, data):
+        # Ein Refresh-Token gilt nur einmal. Scheitert das Speichern, wäre die Freigabe ohne diese Kopie verloren.
+        self._unsaved[row["user_id"], row["role"]] = row["credentials"], data
+        self.store.save_account(row["user_id"], row["role"], row["login"], row["display_name"], self.encrypt(data))
+        del self._unsaved[row["user_id"], row["role"]]
+
+    async def user_token(self, uid, role="channel", *, rejected="", validate=True):
+        def usable(data):
+            return data["access_token"] != rejected and time.time() <= data.get("expires_at", 0) - 90
+
+        if not validate:
+            data = self.tokens(uid, role)
+            if usable(data):
+                return data["access_token"]
+        # Refresh tokens rotate: serialize refresh and validation per account. A slow login
+        # server must only hold up the accounts that need it right now.
+        async with self._account_locks[uid, role]:
+            data = self.tokens(uid, role)
+            if not usable(data):
                 try:
                     refreshed = await self.request("POST", OAUTH + "/token", data={
                         "client_id": self.client_id, "client_secret": self.client_secret,
@@ -245,8 +283,10 @@ class Service:
                     raise
                 data.update(refreshed)
                 data["expires_at"] = time.time() + refreshed["expires_in"]
-                self.store.save_account(uid, role, row["login"], row["display_name"], self.encrypt(data))
                 self._validated.pop((uid, role), None)
+                self.save_tokens(self.store.account(uid, role), data)
+            if not validate:
+                return data["access_token"]
             if time.time() - self._validated.get((uid, role), 0) >= 3600:
                 try:
                     valid = await self.validate(data["access_token"])
@@ -258,7 +298,7 @@ class Service:
                 scopes = valid.get("scopes") or []
                 if data.get("scope") != scopes:
                     data["scope"] = scopes
-                    self.store.save_account(uid, role, row["login"], row["display_name"], self.encrypt(data))
+                    self.save_tokens(self.store.account(uid, role), data)
                 self._validated[(uid, role)] = time.time()
             return data["access_token"]
 
@@ -304,13 +344,26 @@ class Service:
         self.overlays.cleanup()
         # Validate even inactive channel grants because browser sessions still exist.
         accounts = self.store.conn.execute("SELECT user_id,role FROM twitch_chat_accounts").fetchall()
-        for uid, role in accounts:
+
+        async def check(uid, role):
+            failure = None
             try:
                 await self.user_token(uid, role)
-            except (TwitchError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                if role == "channel":
-                    self.store.status(uid, "error", "Twitch-Freigabe prüfen oder erneut anmelden.")
+            except Exception as exc:
+                failure = exc
                 logger.warning("Twitch-Chat: Tokenprüfung fehlgeschlagen (%s).", exc.diagnostic if isinstance(exc, TwitchError) else type(exc).__name__)
+            channel = self.store.channel(uid) if role == "channel" else None
+            if not channel:
+                return
+            # A temporary failure says nothing about the grant; a revoked one is reported by forget_account().
+            if channel["enabled"] and isinstance(failure, TwitchError) and failure.code == "token_key_changed":
+                self.store.status(uid, "error", "Twitch-Freigabe prüfen oder erneut anmelden.")
+            elif not channel["enabled"] and not failure and (channel["error"] or channel["status"] != "disabled"):
+                self.store.status(uid, "disabled")
+
+        # In groups, so a slow login server does not keep new channels waiting for minutes.
+        for start in range(0, len(accounts), 20):
+            await asyncio.gather(*(check(uid, role) for uid, role in accounts[start:start + 20]))
         bot_ready = bool(self.store.account(self.bot_id, "bot"))
         desired = {c["user_id"]: c for c in self.store.channels() if c["enabled"] and bot_ready and self.store.account(c["user_id"])}
         subscriptions, cursor = [], ""
@@ -323,7 +376,16 @@ class Service:
         callback = self.base_url + "/twitch/eventsub"
         overlay_desired, overlay_status = self.overlay_plan(bot_ready)
         managed = overlay_desired | {(cid, CHAT_MESSAGE) for cid in desired}
-        found = set()
+        found, failed, obsolete = set(), [], []
+
+        async def remove(sub):
+            try:
+                await self.api("DELETE", "eventsub/subscriptions", params={"id": sub["id"]})
+            except (TwitchError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                if not isinstance(exc, TwitchError) or exc.status != 404:
+                    logger.warning("Twitch-EventSub: Entfernen fehlgeschlagen (%s, %s).", sub["type"],
+                                   exc.diagnostic if isinstance(exc, TwitchError) else type(exc).__name__)
+
         for sub in subscriptions:
             # Do not touch the existing Discord live notification integration or other apps.
             if sub.get("transport", {}).get("callback") != callback:
@@ -334,12 +396,11 @@ class Service:
             event_type = sub["type"]
             key = cid, event_type
             current = sub["status"]
-            if key not in managed or current not in {"enabled", "webhook_callback_verification_pending"}:
-                try:
-                    await self.api("DELETE", "eventsub/subscriptions", params={"id": sub["id"]})
-                except TwitchError as exc:
-                    if exc.status != 404:
-                        logger.warning("Twitch-EventSub: Entfernen fehlgeschlagen (%s, %s).", event_type, exc.diagnostic)
+            if key not in managed:
+                obsolete.append(sub)
+                continue
+            if current not in {"enabled", "webhook_callback_verification_pending"}:
+                failed.append((key, sub))
                 continue
             found.add(key)
             state = "connected" if current == "enabled" else "connecting"
@@ -347,8 +408,8 @@ class Service:
                 self.store.status(cid, state)
             if key in overlay_desired:
                 overlay_status[key] = state
-        # Preserve priority for the chatbot when Twitch applies a request or subscription limit.
-        for cid, event_type in sorted(managed - found, key=lambda key: (key[1] != CHAT_MESSAGE, key)):
+
+        async def create(cid, event_type):
             try:
                 await self.create_subscription(cid, event_type, callback)
                 state = "connecting"
@@ -360,11 +421,28 @@ class Service:
                 self.store.status(cid, state, "Twitch konnte den Chat nicht verbinden. Freigaben und Botkonto prüfen." if state == "error" else "")
             if (cid, event_type) in overlay_desired:
                 overlay_status[(cid, event_type)] = state
+
+        # Preserve priority for the chatbot when Twitch applies a request or subscription limit.
+        # New chats come first: replacing failed subscriptions takes a while when Twitch does not answer.
+        replaced = {key for key, _ in failed}
+        missing = sorted(managed - found, key=lambda key: (key[1] != CHAT_MESSAGE, key in replaced, key))
+        fresh = sum(key[1] == CHAT_MESSAGE and key not in replaced for key in missing)
+        for key in missing[:fresh]:
+            await create(*key)
+        for start in range(0, len(failed), 20):
+            await asyncio.gather(*(remove(sub) for _, sub in failed[start:start + 20]))
+        for key in missing[fresh:]:
+            await create(*key)
         self.overlay_status = overlay_status
         if not bot_ready:
             for channel in self.store.channels():
                 if channel["enabled"]:
                     self.store.status(channel["user_id"], "error", "Das Botkonto muss erneut mit Twitch verbunden werden.")
+        # Leftovers of other channels come last: a slow cleanup must not keep new channels waiting.
+        for sub in obsolete:
+            if self.wakeup.is_set():
+                break
+            await remove(sub)
 
     async def refresh_overlay_badges(self):
         channels = {
@@ -429,29 +507,61 @@ class Service:
                 delay = 10 if "connecting" in self.overlay_status.values() else 60
                 await asyncio.wait_for(self.wakeup.wait(), timeout=delay)
 
-    async def process(self):
+    async def repeat(self, step, task):
+        """Ein Lese-, Schreib- oder Netzwerkfehler darf keine Aufgabe beenden: Sie bedient alle Channels."""
+        pause = 1
         while True:
-            rows = self.store.conn.execute("SELECT * FROM twitch_chat_events WHERE processed=0 ORDER BY created LIMIT 50").fetchall()
-            for row in rows:
+            try:
+                await step()
+                pause = 1
+            except Exception:
+                logger.exception("Twitch-Chat: %s unterbrochen, neuer Versuch in %s s.", task, pause)
+                await asyncio.sleep(pause)
+                pause = min(pause * 2, 5)
+
+    async def process(self):
+        waiting = deque()
+
+        async def step():
+            if not waiting:
+                waiting.extend(self.store.conn.execute("SELECT * FROM twitch_chat_events WHERE processed=0 ORDER BY created LIMIT 50").fetchall())
+            while waiting:
+                row = waiting.popleft()
                 try:
-                    result = self.engine.process(dict(row))
-                except Exception:
-                    logger.exception("Twitch-Chat: Nachricht konnte nicht verarbeitet werden.")
-                    # A broken event must not block the queue or mutate balances repeatedly.
-                    self.store.finish(row["id"], "failed")
-                    continue
-                if "moderate" in result or time.time() - row["created"] >= 120 or "_overlay_created" not in row["payload"]:
-                    continue
-                try:
-                    event = json.loads(row["payload"])
-                    created = event.get("_overlay_created")
-                    cid = row["channel_id"]
-                    channel = self.store.channel(cid)
-                    if created and channel and channel["enabled"] and self.store.account(cid):
-                        self.overlays.ingest(cid, CHAT_MESSAGE, event, "", created, self.bot_id, channel["settings"]["prefix"])
-                except Exception:
-                    logger.exception("Twitch-Overlay: Geprüfte Chatnachricht konnte nicht angezeigt werden.")
+                    self.process_event(dict(row))
+                except Exception as exc:
+                    if storage_error(exc):
+                        waiting.appendleft(row)
+                    raise
             await asyncio.sleep(.2)
+
+        await self.repeat(step, "Chat-Verarbeitung")
+
+    def process_event(self, row):
+        try:
+            result = self.engine.process(row)
+        except Exception as exc:
+            # Everything was rolled back, so the same message can simply be tried again.
+            if storage_error(exc):
+                raise
+            logger.exception("Twitch-Chat: Nachricht konnte nicht verarbeitet werden.")
+            # A broken event must not block the queue or mutate balances repeatedly.
+            self.store.finish(row["id"], "failed")
+            return
+        if "moderate" in result or time.time() - row["created"] >= 120 or "_overlay_created" not in row["payload"]:
+            return
+        try:
+            event = json.loads(row["payload"])
+            created = event.get("_overlay_created")
+            cid = row["channel_id"]
+            channel = self.store.channel(cid)
+            if created and channel and channel["enabled"] and self.store.account(cid):
+                self.overlays.ingest(cid, CHAT_MESSAGE, event, "", created, self.bot_id, channel["settings"]["prefix"])
+        except Exception as exc:
+            # The next attempt only gets the stored result: nothing is booked or checked twice.
+            if storage_error(exc):
+                raise
+            logger.exception("Twitch-Overlay: Geprüfte Chatnachricht konnte nicht angezeigt werden.")
 
     async def refresh_live(self, ids: set[str]):
         # Twitch accepts up to 100 user IDs per request. Cache for at most a minute.
@@ -556,8 +666,7 @@ class Service:
             # Twitch applies it, a restart sends this hint instead of replaying it.
             event = json.loads(row["payload"])
             pending = {"reply": f"@{event['chatter_user_login']} Streamänderung konnte nicht bestätigt werden. Bitte den aktuellen Stand auf Twitch prüfen."}
-            with self.store.conn:
-                self.store.conn.execute("UPDATE twitch_chat_events SET result=? WHERE id=?", (json.dumps(pending), row["id"]))
+            self.store.save_result(row["id"], pending)
             await self.api("PATCH", "channels", account=(cid, "channel"), params={"broadcaster_id": cid}, json=body)
             return reply
         except (TwitchError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
@@ -573,24 +682,85 @@ class Service:
             return "Streaminformationen konnten nicht bestätigt werden. Bitte auf Twitch prüfen und später erneut versuchen."
 
     async def deliver(self, moderation: bool):
-        action = "moderation" if moderation else "send"
-        while True:
+        await (self.deliver_moderation() if moderation else self.deliver_replies())
+
+    async def deliver_replies(self):
+        started = False
+
+        async def step():
+            nonlocal started
+            if not started:
+                self.store.drop_interrupted_replies()
+                started = True
             self.store.expire_deliveries(time.time())
-            row = self.store.next_delivery(moderation, time.time())
-            if not row:
+            row = self.store.next_delivery(False, time.time())
+            if row:
+                await self.deliver_row(row, False)
+            else:
                 await asyncio.sleep(.2)
-                continue
+
+        await self.repeat(step, "Chat-Versand")
+
+    async def deliver_moderation(self):
+        """Channels und Personen nebeneinander: Ein langsames Konto oder ein Spammer hält niemanden sonst auf."""
+        running: dict[asyncio.Task, tuple[str, str]] = {}
+
+        async def moderate(row):
+            try:
+                await self.deliver_row(row, True)
+            except Exception:
+                logger.exception("Twitch-Chat: AutoMod-Aktion unterbrochen, neuer Versuch folgt.")
+                await asyncio.sleep(1)
+
+        async def step():
+            for task in [task for task in running if task.done()]:
+                del running[task]
+            now = time.time()
+            self.store.expire_deliveries(now)
+            active = set(running.values())
+            per_channel = Counter(cid for cid, _ in active)
+            for item in self.store.pending_moderations(now):
+                cid, person = item["channel_id"], item["person"]
+                if (cid, person) in active or per_channel[cid] >= MAX_CHANNEL_MODERATIONS:
+                    continue
+                self.store.dispatch_attempt(cid, True, now)
+                row = self.store.conn.execute("SELECT * FROM twitch_chat_events WHERE id=?", (item["id"],)).fetchone()
+                running[group.create_task(moderate(row))] = cid, person
+                active.add((cid, person))
+                per_channel[cid] += 1
+            if running:
+                await asyncio.wait(running, timeout=.2, return_when=asyncio.FIRST_COMPLETED)
+            else:
+                await asyncio.sleep(.2)
+
+        async with asyncio.TaskGroup() as group:
+            await self.repeat(step, "AutoMod")
+
+    async def record(self, save):
+        """Twitch hat schon geantwortet. Ginge das Ergebnis verloren, liefe dieselbe Aktion noch einmal."""
+        while True:
+            try:
+                return save()
+            except sqlite3.Error as exc:
+                if not storage_error(exc):
+                    raise
+                logger.exception("Twitch-Chat: Ergebnis konnte nicht gespeichert werden, neuer Versuch in 1 s.")
+            await asyncio.sleep(1)
+
+    async def deliver_row(self, row, moderation: bool):
+        action = "moderation" if moderation else "send"
+        try:
             cid = row["channel_id"]
             channel = self.store.channel(cid)
             result = json.loads(row["result"] or "{}")
             if not result or not channel or not channel["enabled"] or time.time() - row["created"] > 120:
                 self.store.finish(row["id"], "expired" if time.time() - row["created"] >= 120 else "cancelled")
-                continue
+                return
             await asyncio.sleep(0)
             # Pause/removal can happen after selection or during a live-status request.
             if not self.store.channel(cid)["enabled"]:
                 self.store.finish(row["id"], "cancelled")
-                continue
+                return
             attempted_delivery = False
             try:
                 automatic = result.get("auto_message")
@@ -602,35 +772,35 @@ class Service:
                             or not self.store.auto_message_can_send(cid, time.time())
                             or (automatic["live_only"] and not self._live[cid][1])):
                         self.store.finish(row["id"], "cancelled")
-                        continue
+                        return
                 # Timer edits cancel pending copies, including one already waiting here.
                 current = self.store.conn.execute("SELECT delivered FROM twitch_chat_events WHERE id=?", (row["id"],)).fetchone()
                 if not current or current[0] or time.time() - row["created"] > 120:
                     self.store.finish(row["id"], "expired")
-                    continue
+                    return
                 if not self.store.channel(cid)["enabled"]:
                     self.store.finish(row["id"], "cancelled")
-                    continue
+                    return
                 event = json.loads(row["payload"])
                 if not moderation and result.get("stream_update"):
                     reply = await self.stream_reply(row, result["stream_update"])
                     if reply is None or not self.command_active(row):
                         self.store.finish(row["id"], "expired" if time.time() - row["created"] >= 120 else "cancelled")
-                        continue
+                        return
                     result = {"reply": f"@{event['chatter_user_login']} {reply}"[:500]}
                     # Persist the resolved reply before sending. A chat retry must never
                     # apply an older stream change again after a newer command.
-                    with self.store.conn:
-                        self.store.conn.execute("UPDATE twitch_chat_events SET result=? WHERE id=?", (json.dumps(result), row["id"]))
+                    await self.record(lambda: self.store.save_result(row["id"], result))
                 spotify_link = result.get("spotify_link_id")
                 if not moderation and spotify_link:
                     reply = await self.spotify.playback_reply(self.http, cid, spotify_link)
                     if (reply is None or not self.command_active(row) or self.store.spotify_link_id(cid) != spotify_link
                             or custom_command_uses_spotify(self.store.channel(cid)["settings"]["custom_commands"])):
-                        self.store.finish(row["id"], "cancelled")
-                        continue
+                        self.store.finish(row["id"], "expired" if time.time() - row["created"] >= 120 else "cancelled")
+                        return
                     result["reply"] = f"@{event['chatter_user_login']} {reply}"
-                self.store.dispatch_attempt(cid, moderation, time.time())
+                if not moderation:
+                    self.store.dispatch_attempt(cid, False, time.time(), row["id"])
                 attempted_delivery = True
                 if moderation:
                     mod = result["moderate"]
@@ -639,9 +809,12 @@ class Service:
                         await self.api("POST", "moderation/bans", account=(cid, "channel"), params=params,
                                        json={"data": {"user_id": event["chatter_user_id"], "duration": mod["duration"], "reason": "Yami AutoMod: " + mod["reason"]}})
                     else:
-                        await self.api("DELETE", "moderation/chat", account=(cid, "channel"), params={**params, "message_id": event["message_id"]})
-                    with self.store.conn:
-                        self.store.conn.execute("UPDATE twitch_chat_modlog SET outcome='ok' WHERE id=?", (mod["log_id"],))
+                        try:
+                            await self.api("DELETE", "moderation/chat", account=(cid, "channel"), params={**params, "message_id": event["message_id"]})
+                        except TwitchError as exc:
+                            # Schon weg, etwa durch einen Moderator oder den ersten von zwei Versuchen.
+                            if exc.status != 404:
+                                raise
                 else:
                     sent = await self.api("POST", "chat/messages", json={"broadcaster_id": cid, "sender_id": self.bot_id,
                                                "message": result["reply"], "for_source_only": True})
@@ -652,27 +825,45 @@ class Service:
                         dropped = items[0].get("drop_reason")
                         reason = dropped.get("code", "") if isinstance(dropped, dict) else ""
                         raise TwitchError("chat_message_dropped", 200, reason=reason)
+
+                def save_success():
+                    if moderation:
+                        self.store.finish_moderation(row["id"], cid, event["chatter_user_id"], result["moderate"])
                     if automatic:
                         self.store.auto_message_sent(cid, time.time())
-                self.store.delivery_status(cid, action)
-                self.store.finish(row["id"], "sent")
+                    self.store.delivery_status(cid, action)
+                    self.store.finish(row["id"], "sent")
+
+                await self.record(save_success)
             except (TwitchError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                retry = isinstance(exc, TwitchError) and (exc.status == 429 or exc.status >= 500) and row["attempts"] < 2
-                # Network timeouts are ambiguous: do not send the same payout message
-                # again. Its committed result remains in SQLite for diagnosis.
-                with self.store.conn:
-                    retry_at = time.time() + max(5, exc.retry_after if isinstance(exc, TwitchError) else 0)
-                    self.store.conn.execute("UPDATE twitch_chat_events SET attempts=attempts+1,next_attempt=? WHERE id=?", (retry_at, row["id"]))
-                    if isinstance(exc, TwitchError) and exc.status == 429 and attempted_delivery:
-                        # Chat sends share a bot-wide bucket; moderation uses the broadcaster's token.
-                        self.store.defer_dispatch(cid if moderation else "*", action, retry_at)
-                    if moderation:
-                        self.store.conn.execute("UPDATE twitch_chat_modlog SET outcome=? WHERE id=?", ("retry" if retry else "failed", result["moderate"]["log_id"]))
-                if not retry:
-                    self.store.finish(row["id"], "failed")
-                self.store.delivery_status(cid, action, delivery_error(exc, moderation))
+                # Network timeouts are ambiguous: do not send the same payout message again, its
+                # committed result remains in SQLite for diagnosis. Repeating a timeout is harmless.
+                temporary = exc.status == 429 or exc.status >= 500 if isinstance(exc, TwitchError) else moderation
+                retry = temporary and row["attempts"] < 2
+                retry_at = time.time() + max(5, exc.retry_after if isinstance(exc, TwitchError) else 0)
+                error = delivery_error(exc, moderation)
+                limited = isinstance(exc, TwitchError) and exc.status == 429 and attempted_delivery
+
+                def save_failure():
+                    with self.store.conn:
+                        still_open = self.store.conn.execute(
+                            "UPDATE twitch_chat_events SET attempts=?,next_attempt=?,outcome='' WHERE id=? AND delivered=0",
+                            (row["attempts"] + 1, retry_at, row["id"])).rowcount
+                        if limited:
+                            # Chat sends share a bot-wide bucket; moderation uses the broadcaster's token.
+                            self.store.defer_dispatch(cid if moderation else "*", action, retry_at)
+                        if moderation and still_open:
+                            self.store.conn.execute("UPDATE twitch_chat_modlog SET outcome=? WHERE id=?", ("retry" if retry else "failed", result["moderate"]["log_id"]))
+                    if not retry:
+                        self.store.finish(row["id"], "failed")
+                    self.store.delivery_status(cid, action, error)
+
+                await self.record(save_failure)
                 logger.warning("Twitch-Chat: Zustellung fehlgeschlagen (channel=%s, action=%s, %s).", cid, action,
                                exc.diagnostic if isinstance(exc, TwitchError) else type(exc).__name__)
-            except Exception:
-                logger.exception("Twitch-Chat: Unerwarteter Zustellungsfehler.")
-                self.store.finish(row["id"], "failed")
+        except Exception as exc:
+            # Until Twitch has answered nothing is lost: the row stays open for the next attempt.
+            if storage_error(exc):
+                raise
+            logger.exception("Twitch-Chat: Unerwarteter Zustellungsfehler.")
+            await self.record(lambda: self.store.finish(row["id"], "failed"))

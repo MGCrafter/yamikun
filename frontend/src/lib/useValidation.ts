@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { runValidators, type Validator } from "./validators";
+import { isBlank, runValidators, type Validator } from "./validators";
 
 // Nicht-invasiver Validierungs-Hook: die Page behält ihre eigenen useState-Felder.
 // Man übergibt die AKTUELLEN Werte + ein Schema (Feldname → Validatoren).
@@ -26,13 +26,18 @@ export function useValidation<T extends Record<string, unknown>>(
 ) {
   const [touched, setTouched] = useState<Partial<Record<keyof T, boolean>>>({});
   const [submitted, setSubmitted] = useState(false);
+  // Nach einem Erfolg geleerte Felder: Wer sie nur verlässt, hat nichts falsch gemacht.
+  const [cleared, setCleared] = useState<Partial<Record<keyof T, boolean>>>({});
 
   const fieldError = (k: keyof T): string | null =>
     runValidators(values[k], schema[k] ?? []);
 
   // onBlur-Handler-Fabrik: <input onBlur={v.blur("name")} />
-  const blur = (k: keyof T) => () =>
+  const blur = (k: keyof T) => () => {
+    if (cleared[k] && isBlank(values[k])) return;
+    setCleared((c) => ({ ...c, [k]: false }));
     setTouched((t) => ({ ...t, [k]: true }));
+  };
 
   // Vor dem Absenden aufrufen; gibt true zurück, wenn alles gültig ist.
   const validateAll = (): boolean => {
@@ -47,9 +52,11 @@ export function useValidation<T extends Record<string, unknown>>(
   const showError = (k: keyof T): string | undefined =>
     touched[k] || submitted ? (fieldError(k) ?? undefined) : undefined;
 
+  // Nach erfolgreichem Absenden aufrufen, wenn das Formular geleert wird.
   const reset = () => {
     setTouched({});
     setSubmitted(false);
+    setCleared(Object.fromEntries(Object.keys(values).map((k) => [k, true])) as typeof cleared);
   };
 
   return { blur, validateAll, isValid, showError, reset };

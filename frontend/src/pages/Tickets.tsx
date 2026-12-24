@@ -8,6 +8,7 @@ import { PageHeader, Panel, EmptyState, InfoBanner } from "../components/common"
 import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
 import { knownId, useServerForm } from "../lib/useServerForm";
+import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { useValidation } from "../lib/useValidation";
 import { required, maxLen, emoji, DISCORD } from "../lib/validators";
 
@@ -69,7 +70,7 @@ const readPanel = (d: TicketsData | null) => ({ panelChannel: knownId(d?.channel
 export default function Tickets() {
   const { gid } = useParams();
   const { push } = useToast();
-  const { data, error, reload, patch } = useApiData<TicketsData>(`/api/g/${gid}/tickets`);
+  const { data, error, reload, fresh, patch } = useApiData<TicketsData>(`/api/g/${gid}/tickets`);
 
   const config = useServerForm(data, readConfig);
   const { supportRole, logChannel, title, text } = config.values;
@@ -97,19 +98,23 @@ export default function Tickets() {
     { label: [required("Bitte einen Namen für das Thema angeben."), maxLen(100)], emoji: [emoji()] },
   );
 
+  useUnsavedWarning(config.dirty || panel.dirty || [catLabel, catEmoji, catDesc].some((text) => text.trim() !== ""));
+
   if (!data) return <LoadState error={error} onRetry={reload} />;
 
   async function saveConfig() {
     if (!cfgv.validateAll()) return;
     setBusy(true);
     try {
+      const values = config.merged(await fresh());
+      const { supportRole, logChannel, title, text } = values;
       await api.post(`/api/g/${gid}/tickets/config`, {
         support_role_id: supportRole,
         log_channel_id: logChannel,
         title,
         text,
       });
-      config.saved(config.values);
+      config.saved(values);
       patch({ support_role_id: supportRole || null, log_channel_id: logChannel || null, title, text });
       push("ok", "Einstellungen gespeichert.");
       reload();
@@ -144,6 +149,7 @@ export default function Tickets() {
     setPanelBusy(true);
     try {
       await api.post(`/api/g/${gid}/tickets/disable`, {});
+      pv.reset(); // Der Channel ist jetzt leer, das soll nicht sofort als Fehler dastehen.
       push("ok", "Ticket-System deaktiviert.");
       reload();
     } catch (err) {
@@ -246,13 +252,13 @@ export default function Tickets() {
             {data.tickets.map((t) => (
               <div
                 key={t.number}
-                className="flex items-center justify-between gap-3 rounded-md border border-border bg-surface-2 px-4 py-3 transition-colors hover:border-border-strong"
+                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md border border-border bg-surface-2 px-4 py-3 transition-colors hover:border-border-strong"
               >
-                <div className="flex min-w-0 items-center gap-3">
+                <div className="flex min-w-0 flex-1 basis-60 items-center gap-3">
                   <span
                     className={`flex-none rounded-full px-2 py-0.5 text-[0.7rem] font-bold ${
                       t.status === "open"
-                        ? "bg-[var(--r-uncommon)]/20 text-[var(--r-uncommon)]"
+                        ? "bg-success/15 text-success"
                         : "bg-surface-3 text-faint"
                     }`}
                   >
@@ -268,7 +274,7 @@ export default function Tickets() {
                   href={t.thread_link}
                   target="_blank"
                   rel="noreferrer"
-                  className="hidden flex-none text-[0.8rem] text-faint hover:text-accent sm:inline"
+                  className="flex-none text-[0.8rem] text-faint hover:text-accent"
                 >
                   Thread öffnen ↗
                 </a>
@@ -383,16 +389,17 @@ export default function Tickets() {
                 key={c.id}
                 className="flex items-center justify-between gap-3 rounded-md border border-border bg-surface-2 px-4 py-3 transition-colors hover:border-border-strong"
               >
-                <div className="flex min-w-0 items-center gap-3">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
                   <span className="text-lg leading-none">{c.emoji || "🎫"}</span>
-                  <span className="font-semibold">{c.label}</span>
+                  <span className="min-w-0 font-semibold [overflow-wrap:anywhere]">{c.label}</span>
                   {c.description && (
-                    <span className="hidden truncate text-[0.82rem] text-faint sm:inline">— {c.description}</span>
+                    <span className="truncate text-[0.82rem] text-faint">— {c.description}</span>
                   )}
                 </div>
                 <button
                   onClick={() => removeCategory(c)}
                   title="Entfernen"
+                  aria-label={`Thema „${c.label}“ entfernen`}
                   className="grid h-8 w-8 flex-none place-items-center rounded-lg text-faint transition hover:bg-danger/10 hover:text-danger"
                 >
                   <Icon name="x" size={16} />
@@ -403,42 +410,44 @@ export default function Tickets() {
         )}
 
         <div className="eyebrow mb-2">Thema hinzufügen</div>
-        <div className="grid gap-3 sm:grid-cols-[80px_1fr]">
-          <Field label="Emoji" error={catv.showError("emoji")}>
+        <fieldset disabled={catBusy} className="min-w-0">
+          <div className="grid gap-3 sm:grid-cols-[80px_1fr]">
+            <Field label="Emoji" error={catv.showError("emoji")}>
+              <input
+                className="field"
+                value={catEmoji}
+                onChange={(e) => setCatEmoji(e.target.value)}
+                onBlur={catv.blur("emoji")}
+                placeholder="🎫"
+                maxLength={64}
+              />
+            </Field>
+            <Field label="Thema-Name" required error={catv.showError("label")}>
+              <input
+                className="field"
+                value={catLabel}
+                onChange={(e) => setCatLabel(e.target.value)}
+                onBlur={catv.blur("label")}
+                placeholder="Name (z.B. Support, Bewerbung, Report)"
+                maxLength={100}
+              />
+            </Field>
+          </div>
+          <Field label="Beschreibung (optional)" className="mt-3">
             <input
               className="field"
-              value={catEmoji}
-              onChange={(e) => setCatEmoji(e.target.value)}
-              onBlur={catv.blur("emoji")}
-              placeholder="🎫"
-              maxLength={64}
-            />
-          </Field>
-          <Field label="Thema-Name" required error={catv.showError("label")}>
-            <input
-              className="field"
-              value={catLabel}
-              onChange={(e) => setCatLabel(e.target.value)}
-              onBlur={catv.blur("label")}
-              placeholder="Name (z.B. Support, Bewerbung, Report)"
+              value={catDesc}
+              onChange={(e) => setCatDesc(e.target.value)}
+              placeholder="Optionaler Hinweistext unter dem Thema"
               maxLength={100}
             />
           </Field>
-        </div>
-        <Field label="Beschreibung (optional)" className="mt-3">
-          <input
-            className="field"
-            value={catDesc}
-            onChange={(e) => setCatDesc(e.target.value)}
-            placeholder="Optionaler Hinweistext unter dem Thema"
-            maxLength={100}
-          />
-        </Field>
-        <div className="mt-4 flex justify-end">
-          <button className="btn-ghost" onClick={addCategory} disabled={catBusy || !catv.isValid}>
-            <Icon name="plus" size={16} /> Thema hinzufügen
-          </button>
-        </div>
+          <div className="mt-4 flex justify-end">
+            <button className="btn-ghost" onClick={addCategory} disabled={!catv.isValid}>
+              <Icon name="plus" size={16} /> Thema hinzufügen
+            </button>
+          </div>
+        </fieldset>
       </Panel>
     </>
   );

@@ -8,15 +8,24 @@ Embed-Bild erst deutlich nach der Nachricht erscheint.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 import math
 import os
-from collections.abc import Callable
+import shutil
+import sys
+import time
+from collections.abc import Callable, Collection
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
-from typing import TypeVar
+from typing import BinaryIO, TypeVar
 
 from PIL import Image, ImageOps, ImageSequence
+
+from webpanel.constants import MIN_FREE_BYTES
+
+logger = logging.getLogger("oaken-tower-bot")
 
 
 def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
@@ -41,6 +50,11 @@ MAX_SOURCE_FRAMES = 1500
 MAX_SOURCE_VOLUME = 800_000_000  # Pixel aller Einzelbilder, z. B. 12 Sekunden Full HD mit 30 fps
 
 _FORMATS = ("PNG", "JPEG", "GIF", "WEBP")
+# Endung passend zum echten Inhalt. MPO sind Handyfotos und für alle anderen Programme JPEGs.
+_EXTENSIONS = {"PNG": ".png", "JPEG": ".jpg", "MPO": ".jpg", "GIF": ".gif", "WEBP": ".webp"}
+CHECK_SECONDS = 15
+# Dateien, die nach dieser Zeit zu keiner Nachricht gehören, stammen von einem Abbruch.
+_LEFTOVER_SECONDS = 3600
 _T = TypeVar("_T")
 # Ein einzelner Thread: Der Event-Loop bleibt frei, und nie liegen zwei große Bilder
 # gleichzeitig im Speicher.
@@ -48,11 +62,26 @@ _WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="card-image")
 
 
 class ImageRejected(ValueError):
-    """Bild unbrauchbar. ``code`` ist der Fehlercode fürs Panel: "size" oder "type"."""
+    """Bild nicht gespeichert. ``code`` ist der Fehlercode fürs Panel: "size", "type" oder "disk_full"."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+def disk_is_full(directory: Path, needed: int) -> bool:
+    """True, wenn nach ``needed`` weiteren Bytes zu wenig Platz für die Datenbank bliebe."""
+    if shutil.disk_usage(directory).free - needed >= MIN_FREE_BYTES:
+        return False
+    logger.warning("Der Datenträger ist fast voll, das Panel nimmt keine Bilder mehr an.")
+    return True
+
+
+def _make_directory(directory: Path, needed: int) -> None:
+    """Legt den Ordner an. Wirft, wenn dort kein Platz für ``needed`` Bytes ist."""
+    directory.mkdir(parents=True, exist_ok=True)
+    if disk_is_full(directory, needed):
+        raise ImageRejected("disk_full")
 
 
 async def run_image_job(job: Callable[..., _T], *args) -> _T:
@@ -128,16 +157,10 @@ def _save_animated_webp(source: Image.Image, dest: Path) -> None:
     _save_static_webp(first, dest, quality=min(WEBP_QUALITY, 76))
 
 
-def _write_optimized_webp(raw: bytes, dest: Path) -> None:
-    temp = dest.with_name(f".{dest.name}.tmp")
+@contextlib.contextmanager
+def _rejecting_broken_images():
     try:
-        with Image.open(BytesIO(raw), formats=_FORMATS) as source:
-            _check_source(source)
-            if _is_animated(source):
-                _save_animated_webp(source, temp)
-            else:
-                _save_static_webp(_static_frame(source), temp)
-        temp.replace(dest)
+        yield
     except (ImageRejected, MemoryError):
         raise
     except Image.DecompressionBombError as exc:
@@ -146,6 +169,19 @@ def _write_optimized_webp(raw: bytes, dest: Path) -> None:
         if getattr(exc, "errno", None):  # volle Platte o. Ä. liegt nicht am Bild
             raise
         raise ImageRejected("type") from exc
+
+
+def _write_optimized_webp(raw: bytes, dest: Path) -> None:
+    temp = dest.with_name(f".{dest.name}.tmp")
+    try:
+        with _rejecting_broken_images():
+            with Image.open(BytesIO(raw), formats=_FORMATS) as source:
+                _check_source(source)
+                if _is_animated(source):
+                    _save_animated_webp(source, temp)
+                else:
+                    _save_static_webp(_static_frame(source), temp)
+            temp.replace(dest)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -153,10 +189,10 @@ def _write_optimized_webp(raw: bytes, dest: Path) -> None:
 def save_card_upload(raw: bytes, ext: str, directory: Path, stem: str) -> Path:
     """Validiert und speichert ein Kartenbild als Discord-freundliches WebP.
 
-    Wirft ImageRejected, wenn das Bild defekt oder zu groß ist.
+    Wirft ImageRejected, wenn das Bild defekt oder zu groß ist oder der Platz ausgeht.
     """
     del ext  # Der echte Bildtyp wird von Pillow erkannt, nicht vom Dateinamen.
-    directory.mkdir(parents=True, exist_ok=True)
+    _make_directory(directory, len(raw))
     dest = directory / f"{stem}.webp"
     _write_optimized_webp(raw, dest)
     return dest
@@ -181,3 +217,102 @@ def optimize_existing_card_image(path: Path) -> Path:
     if path != dest:
         path.unlink(missing_ok=True)
     return dest
+
+
+# --- Bilder, die unverändert bleiben (Nachrichten, Willkommen, Boost, Avatar) ---
+
+
+async def store_original(source: BinaryIO, directory: Path, stem: str, slots: asyncio.Semaphore) -> Path:
+    """Speichert ein Bild unverändert und liefert den Pfad mit der Endung des echten Formats.
+
+    Unter dem endgültigen Namen gibt es die Datei erst, wenn sie vollständig und geprüft ist.
+    Wirft ImageRejected, wenn sie kein lesbares Bild ist oder der Platz ausgeht.
+    """
+    temp = directory / f"{stem}.tmp"
+
+    def copy() -> None:
+        _make_directory(directory, source.seek(0, os.SEEK_END))
+        source.seek(0)
+        with temp.open("wb") as target:
+            shutil.copyfileobj(source, target)
+
+    try:
+        async with slots:  # auch beim Kopieren, sonst zählen viele gleichzeitig denselben freien Platz
+            await asyncio.to_thread(copy)
+            extension = await _check_original(temp)
+        return temp.replace(temp.with_suffix(extension))
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+async def _check_original(path: Path) -> str:
+    """Prüft das Bild in einem eigenen Prozess und liefert die passende Endung.
+
+    Präparierte Dateien können Pillow minutenlang beschäftigen. Einen Thread kann man dann nicht
+    abbrechen, und bis dahin könnte kein anderer Server mehr ein Bild hochladen.
+    """
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "webpanel.images", str(path.resolve()),
+        cwd=Path(__file__).resolve().parent.parent,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        out, err = await asyncio.wait_for(process.communicate(), CHECK_SECONDS)
+    except asyncio.TimeoutError:
+        raise ImageRejected("size") from None
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    answer = out.decode().strip()
+    if answer in _EXTENSIONS.values():
+        return answer
+    if answer not in ("size", "type"):
+        logger.warning("Bildprüfung abgebrochen (%s): %s", process.returncode, err.decode(errors="replace")[-500:])
+    # Ein negativer Code heißt: vom System beendet, etwa wegen der Rechenzeit.
+    raise ImageRejected("size" if answer == "size" or process.returncode < 0 else "type")
+
+
+def _original_extension(path: str) -> str:
+    with _rejecting_broken_images(), Image.open(path, formats=_FORMATS) as source:
+        if source.width * source.height > MAX_SOURCE_PIXELS:
+            raise ImageRejected("size")
+        extension = _EXTENSIONS[source.format]
+        source.draft("RGB", (1, 1))  # JPEGs verkleinert dekodieren, das spart viel Zeit
+        source.load()
+        return extension
+
+
+def make_room(directory: Path, prefix: str, needed: int, limit: int, in_use: Collection[str]) -> bool:
+    """True, wenn mit ``needed`` weiteren Bytes höchstens ``limit`` Bytes belegt sind.
+
+    Löscht dafür nur Dateien, die nach einem Abbruch übrig blieben (nicht in ``in_use``).
+    """
+    total, leftovers = needed, []
+    for path in directory.glob(f"{prefix}*"):
+        try:
+            info = path.stat()
+        except FileNotFoundError:  # gerade gelöscht
+            continue
+        total += info.st_size
+        if path.name not in in_use and time.time() - info.st_mtime > _LEFTOVER_SECONDS:
+            leftovers.append((path, info.st_size))
+    for path, size in leftovers:
+        if total <= limit:
+            break
+        path.unlink(missing_ok=True)
+        total -= size
+    return total <= limit
+
+
+if __name__ == "__main__":
+    try:
+        os.nice(10)  # Der Bot selbst hat Vorrang, auch auf einem Server mit nur einem Kern.
+        import resource  # Falls der Bot stirbt, darf die Prüfung nicht endlos weiterlaufen.
+        resource.setrlimit(resource.RLIMIT_CPU, (CHECK_SECONDS, CHECK_SECONDS))
+    except (AttributeError, ImportError, OSError, ValueError):  # Windows oder schon strenger begrenzt
+        pass
+    try:
+        print(_original_extension(sys.argv[1]))
+    except ImageRejected as rejected:
+        print(rejected.code)

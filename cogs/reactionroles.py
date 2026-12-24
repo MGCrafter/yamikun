@@ -18,14 +18,41 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from cogs.permissions import ROLE_ERRORS, is_elevated_role, role_grant_error
+from cogs.permissions import ROLE_ERRORS, guild_permissions_required, is_privileged_role, role_grant_error
 from cogs.replies import send_lines
 
 logger = logging.getLogger("oaken-tower-bot")
 
 # So lange darf das Ereignis zu einer vom Bot entfernten Reaktion auf sich warten lassen.
 OWN_REMOVAL_SECONDS = 60
-ARCHIVED_THREAD = 50083  # Discord-Fehlercode
+# Discord-Fehlercodes beim Reagieren und was sie bedeuten.
+BIND_ERRORS = {10014: "invalid_emoji", 30010: "too_many_reactions", 50083: "thread_archived"}
+BIND_ERROR_TEXTS = {
+    "message_not_found": "Nachricht nicht gefunden — stimmt die ID und der Channel?",
+    "forbidden_reaction": "Ich darf in dem Channel keine Reaktion hinzufügen.",
+    "invalid_emoji": "Das sieht nicht nach einem gültigen Emoji aus (oder ich kann dieses Server-Emoji nicht nutzen).",
+    "too_many_reactions": (
+        "An der Nachricht hängen schon 20 verschiedene Emojis, mehr erlaubt Discord nicht. "
+        "Nimm eine andere Nachricht oder entferne dort ein Emoji."
+    ),
+    "thread_archived": "Der Thread ist archiviert. Öffne ihn wieder und versuche es dann nochmal.",
+    "discord_busy": "Discord hat gerade eine Störung. Versuche es gleich nochmal.",
+    "reaction_rejected": "Discord hat die Reaktion abgelehnt. Prüfe Nachrichten-ID und Emoji.",
+}
+
+
+def bind_error(exc: discord.HTTPException) -> str:
+    """Schlüssel aus BIND_ERROR_TEXTS für den Grund, aus dem Discord die Reaktion nicht annimmt."""
+    # Der Code zuerst, er sagt genauer als der Status, woran es liegt.
+    if exc.code in BIND_ERRORS:
+        return BIND_ERRORS[exc.code]
+    if isinstance(exc, discord.NotFound):
+        return "message_not_found"
+    if isinstance(exc, discord.Forbidden):
+        return "forbidden_reaction"
+    if exc.status == 429 or exc.status >= 500:
+        return "discord_busy"
+    return "reaction_rejected"
 
 
 def emoji_key(emoji: discord.PartialEmoji | discord.Emoji | str) -> str:
@@ -134,9 +161,12 @@ class ReactionRolesCog(commands.Cog):
         member = payload.member or guild.get_member(payload.user_id)
         if role is None or member is None or member.bot:
             return
-        if is_elevated_role(role):
+        if is_privileged_role(role):
             # Bindungen aus älteren Versionen wurden ohne Prüfung der Rechte angelegt.
-            logger.warning("Reaction Role: Rolle %s in %s hat Verwaltungsrechte und wird nicht vergeben.", role.id, guild.id)
+            logger.warning(
+                "Reaction Role: Rolle %s in %s hat Verwaltungs- oder Moderationsrechte und wird nicht vergeben.",
+                role.id, guild.id,
+            )
             return
         # Optionale Voraussetzungs-Rolle: fehlt sie, vergeben wir nichts und
         # nehmen die Reaktion des Mitglieds wieder weg (klares Feedback).
@@ -226,6 +256,7 @@ class ReactionRolesCog(commands.Cog):
         channel="Channel der Nachricht (Standard: aktueller)",
         required_role="Optional: nur Mitglieder mit dieser Rolle bekommen die Reaction Role",
     )
+    @guild_permissions_required(manage_roles=True)
     async def rr_add(
         self,
         interaction: discord.Interaction,
@@ -254,23 +285,9 @@ class ReactionRolesCog(commands.Cog):
                 role.id,
                 required_role.id if required_role else None,
             )
-        except (discord.NotFound, ValueError):
-            await interaction.followup.send(
-                "⚠️ Nachricht nicht gefunden — stimmt die ID und der Channel?", ephemeral=True
-            )
-            return
-        except discord.Forbidden:
-            await interaction.followup.send(
-                "⚠️ Ich darf in dem Channel keine Reaktion hinzufügen.", ephemeral=True
-            )
-            return
-        except discord.HTTPException as exc:
-            await interaction.followup.send(
-                "⚠️ Der Thread ist archiviert. Öffne ihn wieder und versuche es dann nochmal."
-                if exc.code == ARCHIVED_THREAD else
-                "⚠️ Das sieht nicht nach einem gültigen Emoji aus (oder ich kann dieses Server-Emoji nicht nutzen).",
-                ephemeral=True,
-            )
+        except (discord.HTTPException, ValueError) as exc:
+            problem = bind_error(exc) if isinstance(exc, discord.HTTPException) else "message_not_found"
+            await interaction.followup.send(f"⚠️ {BIND_ERROR_TEXTS[problem]}", ephemeral=True)
             return
         extra = f" (nur für {required_role.mention})" if required_role else ""
         await interaction.followup.send(
@@ -279,6 +296,7 @@ class ReactionRolesCog(commands.Cog):
 
     @group.command(name="remove", description="Entfernt eine Reaction-Role-Bindung.")
     @app_commands.describe(message_id="ID der Nachricht", emoji="Das gebundene Emoji")
+    @guild_permissions_required(manage_roles=True)
     async def rr_remove(self, interaction: discord.Interaction, message_id: str, emoji: str) -> None:
         if not message_id.isdigit():
             await interaction.response.send_message("⚠️ Ungültige Nachrichten-ID.", ephemeral=True)
@@ -288,6 +306,7 @@ class ReactionRolesCog(commands.Cog):
         await interaction.response.send_message(msg, ephemeral=True)
 
     @group.command(name="list", description="Zeigt alle Reaction-Role-Bindungen dieses Servers.")
+    @guild_permissions_required(manage_roles=True)
     async def rr_list(self, interaction: discord.Interaction) -> None:
         rows = self.db.list_reaction_roles(interaction.guild_id)
         if not rows:
@@ -299,7 +318,9 @@ class ReactionRolesCog(commands.Cog):
         for channel_id, message_id, emoji, role_id, required_role_id in rows:
             disp = emoji if ":" not in emoji else f"<:{emoji}>"
             req = f" · nur <@&{required_role_id}>" if required_role_id else ""
-            lines.append(f"• {disp} → <@&{role_id}>  (Nachricht `{message_id}`{req})")
+            role = interaction.guild.get_role(role_id)  # type: ignore[union-attr]
+            blocked = " · ⚠️ wird wegen ihrer Moderationsrechte nicht vergeben" if role and is_privileged_role(role) else ""
+            lines.append(f"• {disp} → <@&{role_id}>  (Nachricht `{message_id}`{req}){blocked}")
         await send_lines(interaction, lines)
 
 

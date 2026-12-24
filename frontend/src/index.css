@@ -20,6 +20,8 @@
 
   /* Akzent (Yami-Violett) */
   --accent: #a855f7;
+  --accent-text: #c084fc; /* Akzent als Textfarbe */
+  --accent-fill: #9333ea; /* Akzentfläche unter Text in --accent-ink */
   --accent-ink: #f7ecff;
   --accent-soft: color-mix(in oklab, var(--accent) 16%, transparent);
 
@@ -52,11 +54,13 @@
   --border-strong: rgba(216, 180, 254, 0.22);
   --text: #f6efff;
   --muted: #b7a8c9;
-  --faint: #7d6a93;
+  --faint: #9a89b0;
   --shadow: 0 22px 65px -28px rgba(0, 0, 0, 0.95);
   --card-art-1: #1b102c;
   --card-art-2: #090410;
   --danger: #f8717a;
+  --success: #45d684;
+  --warning: #f6c552;
   --danger-soft: color-mix(in oklab, var(--danger) 16%, transparent);
 }
 
@@ -71,13 +75,17 @@
   --border: rgba(15, 20, 30, 0.09);
   --border-strong: rgba(15, 20, 30, 0.16);
   --text: #15181d;
-  --muted: #5d646e;
-  --faint: #8b919b;
+  --muted: #4f5661;
+  --faint: #5b626d;
   --shadow: 0 16px 40px -24px rgba(20, 25, 40, 0.4);
+  --accent-text: #8224d6;
+  --accent-fill: #a855f7;
   --accent-ink: #11140a;
   --card-art-1: #eef0f3;
   --card-art-2: #dde0e6;
-  --danger: #dc2f3a;
+  --danger: #b81a25;
+  --success: #14693b;
+  --warning: #7a5200;
   --danger-soft: color-mix(in oklab, var(--danger) 14%, transparent);
 }
 
@@ -285,7 +293,7 @@
     color: var(--text);
   }
   .btn-primary {
-    background: var(--accent);
+    background: var(--accent-fill);
     color: var(--accent-ink);
     border-color: transparent;
     font-weight: 700;
@@ -366,7 +374,7 @@
     height: 42px;
     border-radius: 16px;
     background: color-mix(in oklab, var(--accent) 18%, transparent);
-    color: var(--accent);
+    color: var(--accent-text);
     border: 1px solid color-mix(in oklab, var(--accent) 32%, transparent);
     box-shadow: 0 12px 28px -18px color-mix(in oklab, var(--accent) 80%, transparent);
   }
@@ -409,7 +417,7 @@
   }
   .support-choice svg {
     flex: none;
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .support-choice b,
   .support-choice small {
@@ -481,7 +489,7 @@
   }
   .support-success-kicker {
     margin: 0 0 7px;
-    color: var(--accent);
+    color: var(--accent-text);
     font-size: 12px;
     font-weight: 800;
     letter-spacing: 0.08em;
@@ -575,20 +583,33 @@
     color: var(--text);
   }
   .seg button[data-on="true"] {
-    background: var(--accent);
+    background: var(--accent-fill);
     color: var(--accent-ink);
   }
 
   /* ---- Toggle-Switch ---- */
   .switch {
     position: relative;
+    display: inline-block;
     width: 46px;
     height: 26px;
     flex: none;
     cursor: pointer;
   }
+  /* Unsichtbar statt display:none, sonst ist der Schalter per Tastatur nicht erreichbar. */
   .switch input {
-    display: none;
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: inherit;
+  }
+  .switch input:focus-visible + .track {
+    outline: 2px solid var(--text);
+    outline-offset: 3px;
   }
   .switch .track {
     position: absolute;
@@ -653,8 +674,9 @@
     font-weight: 600;
     letter-spacing: 0.12em;
     text-transform: uppercase;
-    color: var(--rc, var(--muted));
-    background: color-mix(in oklab, var(--rc, var(--muted)) 16%, transparent);
+    /* Liegt auf beliebigen Kartenbildern: deckender Grund, Schrift halb in Textfarbe. */
+    color: color-mix(in oklab, var(--rc, var(--muted)) 45%, var(--text));
+    background: color-mix(in oklab, var(--rc, var(--muted)) 16%, var(--surface));
     border: 1px solid color-mix(in oklab, var(--rc, var(--muted)) 45%, transparent);
   }
 
@@ -736,7 +758,7 @@
     font-family: var(--font-display);
     font-weight: 700;
     font-size: clamp(34px, 6vw, 60px);
-    color: color-mix(in oklab, var(--rc) 65%, var(--text));
+    color: color-mix(in oklab, var(--rc) 45%, var(--text));
     opacity: 0.92;
     text-shadow: 0 2px 18px color-mix(in oklab, var(--rc) 50%, transparent);
   }
@@ -749,7 +771,7 @@
     font-size: 9px;
     letter-spacing: 0.14em;
     text-transform: uppercase;
-    color: var(--faint);
+    color: var(--muted);
   }
   .card-holo {
     position: absolute;
@@ -874,7 +896,9 @@
     color: var(--muted);
   }
   .group-head h3 {
+    min-width: 0;
     margin: 0;
+    overflow-wrap: anywhere;
     font-size: 16px;
     font-weight: 700;
     text-transform: lowercase;
@@ -899,6 +923,7 @@
     margin-bottom: 26px;
   }
   .page-head .bar {
+    flex: none;
     width: 5px;
     height: 38px;
     border-radius: 99px;
@@ -908,17 +933,10 @@
     margin: 0;
     font-family: var(--font-display);
     font-weight: 700;
-    font-size: 40px;
+    font-size: clamp(26px, 4.5vw, 40px);
     letter-spacing: -0.03em;
-    white-space: nowrap;
-  }
-  @media (max-width: 640px) {
-    .page-head h1 {
-      font-size: 26px;
-      white-space: normal;
-      overflow-wrap: anywhere;
-      hyphens: auto;
-    }
+    overflow-wrap: anywhere;
+    hyphens: auto;
   }
   .page-head .sub {
     font-family: var(--font-mono);
@@ -981,7 +999,7 @@
     display: grid;
     place-items: center;
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-text);
     margin-bottom: 18px;
   }
   .stat-card .sc-v {
@@ -1029,7 +1047,7 @@
     transform: translateX(3px);
   }
   .quick-row .qi {
-    color: var(--accent);
+    color: var(--accent-text);
     display: grid;
     place-items: center;
     flex: none;
@@ -1042,7 +1060,7 @@
     place-items: center;
   }
   .quick-row:hover .arr {
-    color: var(--accent);
+    color: var(--accent-text);
     transform: translateX(3px);
   }
   .list-row {
@@ -1126,7 +1144,7 @@
   }
   .lb .coins {
     font-family: var(--font-mono);
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .lb tr.me td {
     background: color-mix(in oklab, var(--accent) 7%, transparent);
@@ -1205,6 +1223,10 @@
     border-color: color-mix(in oklab, var(--accent) 60%, transparent);
     background-color: var(--accent-soft);
   }
+  .dropzone:has(:focus-visible) {
+    outline: 2px solid var(--text);
+    outline-offset: 2px;
+  }
   .dropzone.has-file {
     border-style: solid;
     border-color: color-mix(in oklab, var(--accent) 50%, transparent);
@@ -1253,7 +1275,11 @@
     background-position: center;
   }
   .dc-body {
-    padding: 0 18px 18px;
+    padding: 18px;
+  }
+  /* Das Profilbild ragt ins Banner. Ohne Banner verschwände so die erste Zeile. */
+  .dc-banner + .dc-body {
+    padding-top: 0;
     margin-top: -26px;
   }
   .dc-av {
@@ -1264,7 +1290,7 @@
   }
   .dc-name {
     font-weight: 700;
-    color: var(--accent);
+    color: var(--accent-text);
     margin: 8px 0 6px;
     display: flex;
     align-items: center;
@@ -1273,6 +1299,7 @@
   .dc-text {
     font-size: 14px;
     line-height: 1.55;
+    overflow-wrap: anywhere; /* lange Links schieben sonst die ganze Seite breit */
     color: var(--text);
   }
   .dc-text b {
@@ -1295,6 +1322,7 @@
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .rr-emoji {
+    overflow: hidden; /* hier steht auch, was gerade noch getippt wird */
     width: 44px;
     height: 44px;
     border-radius: var(--r-xs);
@@ -1364,7 +1392,7 @@
     color: var(--text);
   }
   .filter-pill[data-on="true"] {
-    background: var(--accent);
+    background: var(--accent-fill);
     color: var(--accent-ink);
     border-color: transparent;
   }
@@ -1402,6 +1430,7 @@
   .log-row .ltxt {
     flex: 1;
     min-width: 0;
+    overflow-wrap: anywhere;
   }
   .log-row .ltxt b {
     font-weight: 700;
@@ -1425,7 +1454,7 @@
     color: var(--faint);
   }
   .icon-btn:hover {
-    color: var(--r-mythic);
+    color: var(--danger);
     border-color: color-mix(in oklab, var(--r-mythic) 50%, transparent);
   }
 
@@ -1503,7 +1532,7 @@
     line-height: 1;
   }
   .stat .v.coins {
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .stat .k {
     font-family: var(--font-mono);
@@ -1555,7 +1584,7 @@
     place-items: center;
     background: var(--surface-2);
     border: 1px solid var(--border);
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .s-head h2 {
     margin: 0;
@@ -1641,13 +1670,13 @@
 }
 .album-heading,.album-tools { position:relative; z-index:2; display:flex; align-items:flex-end; gap:24px; }
 .album-heading { justify-content:space-between; }
-.album-kicker { color:var(--accent); font:800 10px/1 var(--font-mono); letter-spacing:.2em; text-transform:uppercase; }
+.album-kicker { color:var(--accent-text); font:800 10px/1 var(--font-mono); letter-spacing:.2em; text-transform:uppercase; }
 .album-heading h2 { margin:8px 0 6px; font:500 clamp(30px,4vw,49px)/1 var(--font-display); letter-spacing:-.045em; }
 .album-heading h2 em { color:color-mix(in oklab,var(--accent) 75%,var(--text)); font-style:italic; font-weight:400; }
 .album-heading p,.album-exchange>p { margin:0; color:var(--muted); font-size:13px; }
 .album-resources { display:flex; gap:9px; }
 .album-resource { display:grid; grid-template-columns:auto auto; align-items:center; column-gap:8px; min-width:145px; padding:10px 13px; border:1px solid var(--border-strong); border-radius:12px; background:color-mix(in oklab,var(--inset) 88%,transparent); }
-.album-resource>span { grid-row:1/3; color:var(--accent); font-size:17px; }
+.album-resource>span { grid-row:1/3; color:var(--accent-text); font-size:17px; }
 .album-resource>b { font-size:14px; }
 .album-resource>small { color:var(--faint); font-size:9px; text-transform:uppercase; letter-spacing:.08em; }
 .album-tools { align-items:center; margin-top:20px; }
@@ -1666,7 +1695,7 @@
 .album-spread.album-single-page { grid-template-columns:1fr; }
 .album-leaf { position:relative; min-width:0; padding:26px 29px 22px; overflow:hidden; border:1px solid color-mix(in oklab,var(--border-strong) 150%,transparent); background:
   radial-gradient(circle at 50% 0,color-mix(in oklab,var(--accent) 8%,transparent),transparent 42%),
-  repeating-linear-gradient(100deg,color-mix(in oklab,var(--surface-2) 86%,#120d19) 0 2px,color-mix(in oklab,var(--surface) 90%,#0d0913) 3px 6px);
+  repeating-linear-gradient(100deg,color-mix(in oklab,var(--surface-2) 86%,var(--album-shade,#0f0b16)) 0 2px,color-mix(in oklab,var(--surface) 90%,var(--album-shade,#0f0b16)) 3px 6px);
   box-shadow:inset 0 0 40px rgba(0,0,0,.4);
 }
 .album-left { border-radius:15px 3px 3px 15px; }
@@ -1677,7 +1706,7 @@
 .album-single-page .album-left { border-radius:15px; }
 .album-single-page .album-left::after { display:none; }
 .album-leaf-head { position:relative; z-index:2; display:flex; align-items:center; gap:10px; height:42px; margin-bottom:17px; border-bottom:1px solid var(--border-strong); }
-.album-leaf-head>span { color:var(--accent); }
+.album-leaf-head>span { color:var(--accent-text); }
 .album-leaf-head h3 { min-width:0; margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:600 18px var(--font-display); }
 .album-leaf-head small { color:var(--faint); font-size:9px; }
 .album-leaf-head b { margin-left:auto; color:var(--faint); font:500 10px var(--font-mono); }
@@ -1692,13 +1721,14 @@ button.album-owned:hover { z-index:4; transform:translateY(-7px) scale(1.025); f
 .album-card-art i { position:absolute; z-index:2; inset:-70%; opacity:.22; background:linear-gradient(110deg,transparent 44%,#fff 49%,transparent 54%); transform:translateX(-45%); transition:transform .65s; }
 .album-owned:hover .album-card-art i { transform:translateX(45%); }
 .album-card-caption { position:absolute; left:6px; right:6px; bottom:4px; height:34px; padding:4px 6px; overflow:hidden; border-top:1px solid var(--rarity); background:color-mix(in oklab,var(--inset) 94%,transparent); }
-.album-card-caption b { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:9px; }
-.album-card-caption small { color:var(--rarity); font:600 6px var(--font-mono); letter-spacing:.12em; text-transform:uppercase; }
-.album-quantity { position:absolute; z-index:3; right:9px; top:9px; padding:2px 6px; border:1px solid var(--border-strong); border-radius:99px; background:rgba(5,3,8,.82); font-size:9px; }
-.album-locked { display:grid; place-items:center; text-align:center; cursor:not-allowed!important; }
+.album-card-caption b { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:9px; line-height:1.35; }
+.album-card-caption small { display:block; color:color-mix(in oklab,var(--rarity) 45%,var(--text)); font:600 6px var(--font-mono); letter-spacing:.12em; text-transform:uppercase; }
+.album-quantity { position:absolute; z-index:3; right:9px; top:9px; padding:2px 6px; border:1px solid var(--border-strong); border-radius:99px; background:rgba(5,3,8,.82); color:#fff; font-size:9px; }
+.album-locked { display:grid; place-items:center; text-align:center!important; cursor:not-allowed!important; }
 .album-locked .album-lock-sigil { color:var(--faint); font-size:24px; opacity:.45; }
-.album-locked>small { position:absolute; bottom:20px; left:0; right:0; color:var(--faint); opacity:.55; font:500 7px var(--font-mono); letter-spacing:.11em; text-transform:uppercase; }
+.album-locked>small { position:absolute; bottom:20px; left:0; right:0; color:var(--faint); font:500 7px var(--font-mono); letter-spacing:.11em; text-transform:uppercase; }
 .album-unused { opacity:.18; border-style:dashed; }
+.album-blank { display:grid; place-items:center; color:var(--faint); }
 .album-page-number { position:absolute; bottom:10px; z-index:3; color:var(--faint); font:italic 10px var(--font-display); }
 .album-left .album-page-number { left:29px; }.album-right .album-page-number { right:29px; }
 .album-turn { position:absolute; z-index:12; top:50%; width:44px; height:44px; display:grid; place-items:center; border:1px solid color-mix(in oklab,var(--accent) 45%,var(--border)); border-radius:50%; color:var(--text); background:color-mix(in oklab,var(--surface-2) 90%,transparent); box-shadow:0 8px 22px rgba(0,0,0,.5); cursor:pointer; transition:.2s; }
@@ -1708,7 +1738,13 @@ button.album-owned:hover { z-index:4; transform:translateY(-7px) scale(1.025); f
 .album-flip>div { position:absolute; inset:0; backface-visibility:hidden; border:1px solid var(--border-strong); background:var(--surface-2); }.album-flip>div+div{transform:rotateY(180deg)}
 @keyframes album-turn-next { from{transform:rotateY(0)} to{transform:rotateY(-180deg)} }
 @keyframes album-turn-prev { from{transform:rotateY(0)} to{transform:rotateY(180deg)} }
-.album-page-indicator { position:relative; margin-top:12px; color:var(--faint); text-align:center; font:500 9px var(--font-mono); }
+.album-page-indicator { position:relative; margin-top:22px; color:var(--muted); text-align:center; font:500 9px var(--font-mono); }
+/* Die dunklen Schatten des Albums machen im hellen Design die Schrift darauf unlesbar. */
+[data-theme="light"] .album-book { filter:drop-shadow(0 8px 6px rgba(20,25,40,.18)); }
+[data-theme="light"] .album-left::after { background:linear-gradient(90deg,transparent,rgba(20,25,40,.12)); }
+[data-theme="light"] .album-right::after { background:linear-gradient(90deg,rgba(20,25,40,.12),transparent); }
+[data-theme="light"] .album-leaf { --album-shade:#cfd2d9; box-shadow:inset 0 0 40px rgba(20,25,40,.08); }
+[data-theme="light"] button.album-slot { box-shadow:inset 0 0 24px rgba(20,25,40,.1); }
 .album-empty { position:relative; z-index:2; margin-top:22px; padding:50px; border:1px dashed var(--border-strong); border-radius:14px; color:var(--muted); text-align:center; }
 .album-modal-backdrop { position:fixed; z-index:100; inset:0; display:grid; place-items:center; padding:20px; overflow:auto; background:rgba(4,2,7,.82); backdrop-filter:blur(9px); animation:album-fade .2s; }
 @keyframes album-fade { from{opacity:0} }
@@ -1722,11 +1758,11 @@ button.album-owned:hover { z-index:4; transform:translateY(-7px) scale(1.025); f
 .album-dialog-preview>span { display:grid; place-items:center; width:190px; height:285px; border:1px solid var(--accent); border-radius:11px; background:var(--surface-2); font:600 70px var(--font-display); }
 .album-dialog-body { padding:30px; }.album-dialog-body h3,.album-exchange h3{margin:8px 0 14px;font:600 27px var(--font-display)}.album-dialog-body>p{color:var(--muted);font-size:13px;line-height:1.6}
 .album-close { position:absolute; z-index:3; right:16px; top:13px; border:0; color:var(--faint); background:transparent; font-size:23px; cursor:pointer; }
-.album-reward-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:19px; }.album-reward-grid>div{padding:12px;border:1px solid var(--border-strong);border-radius:10px;background:var(--inset)}.album-reward-grid small{display:block;color:var(--faint);font-size:11px}.album-reward-grid b{display:block;margin-top:4px;color:#f2ca72;font-size:13px}
+.album-reward-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:19px; }.album-reward-grid>div{padding:12px;border:1px solid var(--border-strong);border-radius:10px;background:var(--inset)}.album-reward-grid small{display:block;color:var(--faint);font-size:11px}.album-reward-grid b{display:block;margin-top:4px;color:var(--warning);font-size:13px}
 .album-dialog-actions { display:flex; gap:9px; margin-top:24px; }.album-dismantle{padding:10px 14px;border:1px solid color-mix(in oklab,var(--danger) 55%,var(--border));border-radius:9px;color:color-mix(in oklab,var(--danger) 70%,var(--text));background:var(--danger-soft);cursor:pointer}.album-dismantle:disabled{opacity:.4;cursor:not-allowed}
-.album-exchange { width:min(1050px,100%); padding:30px; }.album-exchange>p code{color:var(--accent)}
+.album-exchange { width:min(1050px,100%); padding:30px; }.album-exchange>p code{color:var(--accent-text)}
 .album-booster-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:15px; max-height:62vh; margin-top:22px; overflow:auto; }
-.album-booster { padding:17px; border:1px solid var(--border-strong); border-radius:13px; background:linear-gradient(155deg,hsl(var(--pack-hue) 35% 20%),var(--inset) 65%); }.album-pack{width:105px;height:145px;margin:4px auto 15px;display:grid;place-items:center;align-content:center;gap:9px;clip-path:polygon(4% 0,96% 0,100% 5%,96% 10%,100% 15%,96% 20%,100% 25%,96% 30%,100% 35%,96% 40%,100% 45%,96% 50%,100% 55%,96% 60%,100% 65%,96% 70%,100% 75%,96% 80%,100% 85%,96% 90%,100% 95%,96% 100%,4% 100%,0 95%,4% 90%,0 85%,4% 80%,0 75%,4% 70%,0 65%,4% 60%,0 55%,4% 50%,0 45%,4% 40%,0 35%,4% 30%,0 25%,4% 20%,0 15%,4% 10%,0 5%);background:linear-gradient(145deg,hsl(var(--pack-hue) 62% 48%),var(--surface-2));box-shadow:0 0 24px hsl(var(--pack-hue) 70% 55% / .3)}.album-pack>span{font:600 36px var(--font-display)}.album-pack>small{max-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:8px}.album-booster h4{margin:0;font:600 16px var(--font-display)}.album-booster>p{min-height:33px;color:var(--muted);font-size:10px}.album-booster>div:last-child{display:flex;align-items:center;justify-content:space-between}.album-booster>div b{color:#f2ca72}.album-booster button{padding:8px 10px;border:1px solid var(--accent);border-radius:8px;color:var(--text);background:var(--accent-soft);cursor:pointer}.album-booster button:disabled{opacity:.4;cursor:not-allowed}
+.album-booster { padding:17px; border:1px solid var(--border-strong); border-radius:13px; background:linear-gradient(155deg,hsl(var(--pack-hue) 35% 20%),var(--inset) 65%); }.album-pack{width:105px;height:145px;margin:4px auto 15px;display:grid;place-items:center;align-content:center;gap:9px;clip-path:polygon(4% 0,96% 0,100% 5%,96% 10%,100% 15%,96% 20%,100% 25%,96% 30%,100% 35%,96% 40%,100% 45%,96% 50%,100% 55%,96% 60%,100% 65%,96% 70%,100% 75%,96% 80%,100% 85%,96% 90%,100% 95%,96% 100%,4% 100%,0 95%,4% 90%,0 85%,4% 80%,0 75%,4% 70%,0 65%,4% 60%,0 55%,4% 50%,0 45%,4% 40%,0 35%,4% 30%,0 25%,4% 20%,0 15%,4% 10%,0 5%);background:linear-gradient(145deg,hsl(var(--pack-hue) 62% 48%),var(--surface-2));box-shadow:0 0 24px hsl(var(--pack-hue) 70% 55% / .3)}.album-pack>span{font:600 36px var(--font-display)}.album-pack>small{max-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:8px}.album-booster h4{margin:0;font:600 16px var(--font-display)}.album-booster>p{min-height:33px;color:var(--muted);font-size:10px}.album-booster>div:last-child{display:flex;align-items:center;justify-content:space-between}.album-booster>div b{color:var(--warning)}.album-booster button{padding:8px 10px;border:1px solid var(--accent);border-radius:8px;color:var(--text);background:var(--accent-soft);cursor:pointer}.album-booster button:disabled{opacity:.4;cursor:not-allowed}
 @media(max-width:980px){.album-book{height:500px}.album-card-slots{height:370px;gap:10px}.album-leaf{padding:20px}.album-card-caption b{font-size:8px}.album-heading{align-items:flex-start}.album-resources{flex-direction:column}.album-resource{min-width:135px}}
 @media(max-width:780px){.album-shell{padding:22px 14px}.album-heading,.album-tools{align-items:stretch;flex-direction:column}.album-resources{display:grid;grid-template-columns:1fr 1fr;flex-direction:row}.album-resource{min-width:0}.album-progress{width:100%;margin-left:0}.album-book{height:570px;margin:0 8px}.album-leaf{padding:18px}.album-card-slots{height:445px;gap:10px}.album-turn{width:38px;height:38px}.album-prev{left:-18px}.album-next{right:-18px}.album-flip{left:0;width:100%}.album-card-dialog{grid-template-columns:1fr}.album-dialog-preview{display:none}.album-booster-grid{grid-template-columns:1fr}.album-exchange{padding:24px 18px}.album-reward-grid{grid-template-columns:1fr}}
 @media(max-width:480px){.album-card-slots{grid-template-columns:repeat(2,1fr);grid-template-rows:repeat(3,1fr)}.album-card-caption{height:31px}.album-card-art{inset:5px 5px 35px}.album-heading h2{font-size:32px}.album-resource{grid-template-columns:auto 1fr}.album-book{height:665px}.album-card-slots{height:540px}}
@@ -1740,9 +1776,6 @@ button.album-owned:hover { z-index:4; transform:translateY(-7px) scale(1.025); f
 .twitch-bot-tag { display: inline-block; margin-right: .4rem; padding: .08rem .3rem; background: var(--twitch-brand); color: var(--twitch-ink); border-radius: 3px; font-size: .62rem; font-weight: 800; vertical-align: middle; }
 .twitch-feedback { padding: 1rem 1.2rem; border: 1px solid var(--border-strong); border-radius: var(--r-md); background: var(--surface-2); color: var(--text); overflow-wrap: anywhere; }
 .twitch-feedback-error { border-color: var(--r-mythic); }
-.twitch-page .switch input:focus-visible ~ .track { outline: 2px solid var(--text); outline-offset: 4px; }
-.twitch-page .switch input { display: block; position: absolute; width: 100%; height: 100%; opacity: 0; margin: 0; }
-.twitch-page .switch { display: inline-block; }
 .twitch-page input[type="number"] { min-width: 0; }
 .twitch-page button, .twitch-page a.btn { min-height: 44px; }
 .twitch-page header nav .btn { padding-inline: .6rem; }

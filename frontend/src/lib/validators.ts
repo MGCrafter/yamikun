@@ -12,7 +12,7 @@ export const DISCORD = {
 
 export type Validator = (value: unknown) => string | null;
 
-const isBlank = (v: unknown) =>
+export const isBlank = (v: unknown) =>
   v == null || (typeof v === "string" && v.trim() === "");
 
 /** Pflichtfeld: darf nicht leer/whitespace sein. */

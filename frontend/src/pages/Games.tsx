@@ -1,23 +1,27 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useApiData } from "../lib/useApiData";
-import { api, errText, type GameCfg, type GamesData } from "../lib/api";
+import { api, ApiError, errText, type GameCfg, type GamesData } from "../lib/api";
 import { useToast } from "../components/ui/Toast";
 import { Icon } from "../components/Icon";
 import { NumberStepper } from "../components/ui/NumberStepper";
 import { PageHeader, Panel, EmptyState } from "../components/common";
 import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
-import { useServerForm } from "../lib/useServerForm";
+import { same, useServerForm } from "../lib/useServerForm";
+import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { useValidation } from "../lib/useValidation";
 import { required, maxLen } from "../lib/validators";
+
+const EMPTY_GAME = { game: "", interval: "30", cap: "12", emoji: "" };
 
 export default function Games() {
   const { gid } = useParams();
   const { push } = useToast();
-  const { data, error, reload, patch } = useApiData<GamesData>(`/api/g/${gid}/games`);
+  const { data, error, reload, fresh, patch } = useApiData<GamesData>(`/api/g/${gid}/games`);
 
-  const [newGame, setNewGame] = useState({ game: "", interval: "30", cap: "12", emoji: "" });
+  const [newGame, setNewGame] = useState(EMPTY_GAME);
+  const [adding, setAdding] = useState(false);
   const known = data?.games.some((g) => g.name.toLowerCase() === newGame.game.trim().toLowerCase());
   const v = useValidation(
     { game: newGame.game },
@@ -29,26 +33,50 @@ export default function Games() {
     },
   );
 
-  if (!data) return <LoadState error={error} onRetry={reload} />;
+  // Jede Zeile ist ein eigenes Formular, gewarnt wird aber nur einmal für die ganze Seite.
+  const [dirtyRows, setDirtyRows] = useState<Record<string, boolean>>({});
+  const markRow = useCallback(
+    (name: string, dirty: boolean) => setDirtyRows((rows) => ({ ...rows, [name]: dirty })),
+    [],
+  );
+  useUnsavedWarning(newGame.game.trim() !== "" || Object.values(dirtyRows).includes(true));
 
-  async function save(payload: Record<string, unknown>, okMsg: string) {
-    try {
-      await api.post(`/api/g/${gid}/games/add`, payload);
-      push("ok", okMsg);
-      void reload();
-      return true;
-    } catch (err) {
-      push("err", errText(err));
-      return false;
-    }
-  }
+  if (!data) return <LoadState error={error} onRetry={reload} />;
 
   async function addGame(e: React.FormEvent) {
     e.preventDefault();
     if (!v.validateAll()) return;
-    if (!(await save(newGame, "Spiel hinzugefügt."))) return;
-    setNewGame({ game: "", interval: "30", cap: "12", emoji: "" });
-    v.reset();
+    setAdding(true);
+    try {
+      const name = newGame.game.trim().toLowerCase();
+      // Inzwischen anderswo angelegt? Dann nicht überschreiben, der Hinweis steht jetzt am Feld.
+      if ((await fresh()).games.some((g) => g.name.toLowerCase() === name)) return;
+      await api.post(`/api/g/${gid}/games/add`, newGame);
+      push("ok", "Spiel hinzugefügt.");
+      setNewGame((now) => (same(now, newGame) ? EMPTY_GAME : now)); // ein schon getipptes nächstes Spiel bleibt
+      v.reset();
+      void reload();
+    } catch (err) {
+      push("err", errText(err));
+    } finally {
+      setAdding(false);
+    }
+  }
+
+  /** Speichert eine Zeile und liefert die abgeschickten Werte, bei einem Fehler null. */
+  async function saveRow(name: string, merged: (g: GameCfg) => RowValues) {
+    try {
+      const current = (await fresh()).games.find((g) => g.name === name);
+      if (!current) throw new ApiError(404, "unknown_game");
+      const values = merged(current);
+      await api.post(`/api/g/${gid}/games/add`, { game: name, ...values });
+      push("ok", "Gespeichert.");
+      void reload();
+      return values;
+    } catch (err) {
+      push("err", errText(err));
+      return null;
+    }
   }
 
   async function removeGame(name: string) {
@@ -66,9 +94,11 @@ export default function Games() {
     try {
       await api.post(`/api/g/${gid}/games/alias`, { game, alias });
       push("ok", "Alias gespeichert.");
-      reload();
+      void reload();
+      return true;
     } catch (err) {
       push("err", errText(err));
+      return false;
     }
   }
 
@@ -137,7 +167,7 @@ export default function Games() {
             />
             /Tag
           </span>
-          <button className="btn-primary" disabled={!v.isValid || !newGame.interval || !newGame.cap}>
+          <button className="btn-primary" disabled={adding || !v.isValid || !newGame.interval || !newGame.cap}>
             Hinzufügen
           </button>
         </form>
@@ -150,7 +180,8 @@ export default function Games() {
               <GameRow
                 key={g.name}
                 g={g}
-                onSave={save}
+                onSave={saveRow}
+                onDirty={markRow}
                 onRemove={removeGame}
                 onAddAlias={addAlias}
                 onRemoveAlias={removeAlias}
@@ -166,6 +197,7 @@ export default function Games() {
         </p>
         <select
           className="field"
+          aria-label="Karten-Drop-Channel"
           value={data.channel_id ?? ""}
           onChange={(e) => setChannel(e.target.value)}
         >
@@ -181,7 +213,8 @@ export default function Games() {
   );
 }
 
-const readGame = (g: GameCfg | null) => ({
+type RowValues = { interval: string; cap: string; emoji: string };
+const readGame = (g: GameCfg | null): RowValues => ({
   interval: String(g?.interval ?? ""),
   cap: String(g?.cap ?? ""),
   emoji: g?.emoji ?? "",
@@ -190,35 +223,43 @@ const readGame = (g: GameCfg | null) => ({
 function GameRow({
   g,
   onSave,
+  onDirty,
   onRemove,
   onAddAlias,
   onRemoveAlias,
 }: {
   g: GameCfg;
-  onSave: (p: Record<string, unknown>, msg: string) => Promise<boolean>;
+  onSave: (name: string, merged: (g: GameCfg) => RowValues) => Promise<RowValues | null>;
+  onDirty: (name: string, dirty: boolean) => void;
   onRemove: (name: string) => void;
-  onAddAlias: (game: string, alias: string) => void;
+  onAddAlias: (game: string, alias: string) => Promise<boolean>;
   onRemoveAlias: (alias: string) => void;
 }) {
   const form = useServerForm(g, readGame);
   const { interval, cap, emoji } = form.values;
   const [alias, setAlias] = useState("");
 
+  const dirty = form.dirty || alias.trim() !== "";
+  useEffect(() => {
+    onDirty(g.name, dirty);
+    return () => onDirty(g.name, false);
+  }, [g.name, dirty, onDirty]);
+
   async function submit() {
-    if (await onSave({ game: g.name, interval, cap, emoji }, "Gespeichert.")) form.saved(form.values);
+    const sent = await onSave(g.name, form.merged);
+    if (sent) form.saved(sent);
   }
 
-  function submitAlias(e: React.FormEvent) {
+  async function submitAlias(e: React.FormEvent) {
     e.preventDefault();
     const clean = alias.trim();
-    if (!clean) return;
-    onAddAlias(g.name, clean);
-    setAlias("");
+    // Ein abgelehnter Alias bleibt zum Korrigieren stehen.
+    if (clean && (await onAddAlias(g.name, clean))) setAlias((now) => (now.trim() === clean ? "" : now));
   }
 
   return (
     <div className="flex items-start gap-2">
-      <div className="flex flex-1 flex-col gap-2 rounded-md border border-border bg-surface-2 px-3.5 py-2.5">
+      <div className="flex min-w-0 flex-1 flex-col gap-2 rounded-md border border-border bg-surface-2 px-3.5 py-2.5">
         <div className="flex flex-wrap items-center gap-3.5">
           <span className="inline-flex min-w-[150px] flex-1 items-center gap-2 truncate font-semibold">
             <span className="text-faint">
@@ -238,10 +279,10 @@ function GameRow({
               onChange={(value) => form.set({ cap: value })} />
             /Tag
           </span>
-          <label className="inline-flex items-center gap-1.5 text-[0.82rem] text-muted">
+          <label className="inline-flex max-w-full items-center gap-1.5 text-[0.82rem] text-muted">
             Emote
             <input
-              className="field w-52 px-2 py-1.5"
+              className="field w-52 min-w-0 px-2 py-1.5"
               value={emoji}
               placeholder="Server-Emoji-Name (leer = 🎴)"
               onChange={(e) => form.set({ emoji: e.target.value })}
@@ -267,8 +308,9 @@ function GameRow({
               <button
                 key={a}
                 type="button"
-                className="rounded-full border border-border bg-bg2 px-2 py-1 text-fg hover:border-danger"
+                className="rounded-full border border-border max-w-full truncate bg-bg2 px-2 py-1 text-txt hover:border-danger"
                 title="Alias entfernen"
+                aria-label={`Alias „${a}“ entfernen`}
                 onClick={() => onRemoveAlias(a)}
               >
                 {a} ×
@@ -276,18 +318,19 @@ function GameRow({
             ))
           )}
           <input
-            className="field w-52 px-2 py-1.5"
+            className="field w-52 min-w-0 px-2 py-1.5"
+            aria-label={`Zusätzlicher Discord-Name für ${g.name}`}
             value={alias}
             placeholder="z.B. Valorant Tracker"
             maxLength={100}
             onChange={(e) => setAlias(e.target.value)}
           />
-          <button className="btn-secondary px-3 py-1.5" disabled={!alias.trim()}>
+          <button className="btn px-3 py-1.5 text-[0.82rem]" disabled={!alias.trim()}>
             Alias hinzufügen
           </button>
         </form>
       </div>
-      <button title="Entfernen" onClick={() => onRemove(g.name)} className="icon-btn flex-none">
+      <button title="Entfernen" aria-label={`Spiel „${g.name}“ entfernen`} onClick={() => onRemove(g.name)} className="icon-btn flex-none">
         <Icon name="x" size={16} />
       </button>
     </div>

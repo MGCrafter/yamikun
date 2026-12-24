@@ -9,6 +9,7 @@ import { Icon } from "../components/Icon";
 import { PageHeader, Panel, InfoBanner, EmptyState } from "../components/common";
 import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
+import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { useValidation } from "../lib/useValidation";
 import { required, maxLen, DISCORD } from "../lib/validators";
 import { DiscordMarkdown } from "../components/DiscordMarkdown";
@@ -37,6 +38,12 @@ type AnnounceData = {
 
 const COMMON_EMOJIS = ["🎉", "🔥", "✅", "❗", "⚠️", "📢", "🎁", "⭐", "❤️", "😎", "👀", "🚀"];
 
+const DEFAULT_COLOR = "#7C3AED";
+const colorOf = (m: SentMessage) => (m.color?.startsWith("#") ? m.color : DEFAULT_COLOR);
+
+type Content = Pick<SentMessage, "content" | "as_embed" | "title" | "color" | "ping_roles">;
+const EMPTY: Content = { content: "", as_embed: false, title: "", color: "", ping_roles: [] };
+
 export default function Announce() {
   const { gid } = useParams();
   const { push } = useToast();
@@ -46,19 +53,20 @@ export default function Announce() {
   const [content, setContent] = useState("");
   const [asEmbed, setAsEmbed] = useState(false);
   const [title, setTitle] = useState("");
-  const [color, setColor] = useState("#7C3AED");
+  const [color, setColor] = useState(DEFAULT_COLOR);
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [filePreview, setFilePreview] = useState<string | null>(null);
   const [existingImage, setExistingImage] = useState<string | null>(null);
   const [removeImage, setRemoveImage] = useState(false);
-  const [pingRoles, setPingRoles] = useState<string[]>([]);
+  const [chosenRoles, setChosenRoles] = useState<string[]>([]);
   const [showRoles, setShowRoles] = useState(false);
   const [showEmojis, setShowEmojis] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [listFilter, setListFilter] = useState("");
   const [busy, setBusy] = useState(false);
   // Angefangener Text, während eine gesendete Nachricht bearbeitet wird.
-  const draft = useRef<(() => void) | null>(null);
+  const draft = useRef<{ dirty: boolean; restore: () => void } | null>(null);
+  const editedMessage = useRef(EMPTY); // Stand der Nachricht beim Klick auf „Bearbeiten“
   const taRef = useRef<HTMLTextAreaElement>(null);
   const topRef = useRef<HTMLDivElement>(null);
 
@@ -71,6 +79,24 @@ export default function Announce() {
       content: [maxLen(asEmbed ? DISCORD.EMBED_DESC : DISCORD.MESSAGE)],
     },
   );
+
+  // Eine inzwischen gelöschte Rolle steht nicht mehr zur Auswahl, ließe sich also auch nicht mehr abwählen.
+  const existing = (ids: string[]) => ids.filter((id) => data?.roles.some((r) => r.id === id));
+  const pingRoles = existing(chosenRoles);
+
+  const editing = editingId !== null;
+  /** Vergleichbarer Inhalt. Titel und Farbe zählen nur beim Embed: Sonst sind sie ausgeblendet und werden nicht gesendet. */
+  const contentKey = (c: Content) =>
+    JSON.stringify([
+      c.content, existing(c.ping_roles).sort(), c.as_embed ? c.title : "",
+      editing && c.as_embed && c.color, // Embed-Schalter und Farbe sind allein noch kein Entwurf.
+    ]);
+  const dirty =
+    !!imageFile ||
+    removeImage ||
+    contentKey({ content, as_embed: asEmbed, title, color, ping_roles: chosenRoles }) !==
+      contentKey(editing ? editedMessage.current : EMPTY);
+  useUnsavedWarning(dirty || !!draft.current?.dirty);
 
   useEffect(() => {
     if (!imageFile) {
@@ -109,7 +135,7 @@ export default function Announce() {
   }
 
   function toggleRole(id: string) {
-    setPingRoles((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+    setChosenRoles((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   }
 
   function clearComposer() {
@@ -118,35 +144,48 @@ export default function Announce() {
     setImageFile(null);
     setExistingImage(null);
     setRemoveImage(false);
-    setPingRoles([]);
+    setChosenRoles([]);
   }
 
   /** Beendet das Bearbeiten und holt den vorherigen Entwurf samt Channel zurück. */
   function leaveEdit() {
     setEditingId(null);
     clearComposer();
-    draft.current?.();
+    draft.current?.restore();
     draft.current = null;
+    // Der Channel ist jetzt wieder Pflicht, soll aber nicht sofort als Fehler dastehen.
+    // Ein zu langer Entwurf dagegen schon, sonst bleibt „Senden“ ohne Erklärung aus.
+    v.reset();
+    v.blur("title")();
+    v.blur("content")();
   }
 
   function startEdit(m: SentMessage) {
+    if (
+      editing && dirty &&
+      !confirm("Du hast ungespeicherte Änderungen an der Nachricht, die du gerade bearbeitest. Verwerfen?")
+    ) return;
     // Beim Wechsel zwischen zwei Nachrichten bleibt der ursprüngliche Entwurf erhalten.
-    draft.current ??= () => {
-      setChannelId(channelId);
-      setContent(content);
-      setAsEmbed(asEmbed);
-      setTitle(title);
-      setColor(color);
-      setPingRoles(pingRoles);
-      setImageFile(imageFile);
+    draft.current ??= {
+      dirty,
+      restore: () => {
+        setChannelId(channelId);
+        setContent(content);
+        setAsEmbed(asEmbed);
+        setTitle(title);
+        setColor(color);
+        setChosenRoles(chosenRoles);
+        setImageFile(imageFile);
+      },
     };
+    editedMessage.current = { ...m, color: colorOf(m) };
     setEditingId(m.id);
     setChannelId(m.channel_id);
     setContent(m.content);
     setAsEmbed(m.as_embed);
     setTitle(m.title);
-    setColor(m.color?.startsWith("#") ? m.color : "#7C3AED");
-    setPingRoles(m.ping_roles);
+    setColor(colorOf(m));
+    setChosenRoles(m.ping_roles);
     setShowRoles(m.ping_roles.length > 0);
     setImageFile(null);
     setExistingImage(m.image);
@@ -186,6 +225,7 @@ export default function Announce() {
         // Die Nachricht gibt es nicht mehr: Der Text bleibt als neuer Entwurf stehen.
         setEditingId(null);
         setExistingImage(null);
+        setRemoveImage(false);
         draft.current = null;
         void reload();
       }
@@ -196,6 +236,7 @@ export default function Announce() {
 
   async function del(m: SentMessage) {
     if (!confirm("Diese Nachricht auch auf Discord löschen?")) return;
+    setBusy(true);
     try {
       await api.post(`/api/g/${gid}/announce/delete`, { id: m.id, delete_message: true });
       push("ok", "Nachricht gelöscht.");
@@ -203,10 +244,11 @@ export default function Announce() {
       void reload();
     } catch (err) {
       push("err", errText(err));
+    } finally {
+      setBusy(false);
     }
   }
 
-  const editing = editingId !== null;
   const messages = data.messages.filter((m) => !listFilter || m.channel_id === listFilter);
 
   return (
@@ -220,7 +262,9 @@ export default function Announce() {
       )}
       {!editing && !channelId && <InfoBanner>Wähle einen Ziel-Channel.</InfoBanner>}
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      {/* Während des Sendens gesperrt: Danach wird das Formular geleert, und was in der
+          Zwischenzeit getippt oder geladen wurde, wäre weg. */}
+      <fieldset disabled={busy} className="grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-2">
         <Panel title={editing ? "Bearbeiten" : "Verfassen"}>
           <Field label="Channel" required={!editing} error={v.showError("channel_id")} className="mb-5">
             <select
@@ -245,7 +289,7 @@ export default function Announce() {
               <span className="block text-sm text-muted">Hervorgehoben mit Titel, Farbe & Bild.</span>
             </span>
             <label className="switch">
-              <input type="checkbox" checked={asEmbed} onChange={() => setAsEmbed((v) => !v)} />
+              <input type="checkbox" aria-label="Als Embed senden" checked={asEmbed} onChange={() => setAsEmbed((v) => !v)} />
               <span className="track" />
               <span className="thumb" />
             </label>
@@ -281,6 +325,7 @@ export default function Announce() {
               <button
                 type="button"
                 onClick={() => setShowRoles((v) => !v)}
+                aria-expanded={showRoles}
                 className="flex w-full items-center justify-between rounded-md border border-border bg-surface-2 px-3 py-2 text-left transition-colors hover:border-border-strong"
               >
                 <span className="eyebrow">
@@ -298,6 +343,7 @@ export default function Announce() {
                           key={r.id}
                           type="button"
                           onClick={() => toggleRole(r.id)}
+                          aria-pressed={on}
                           className={`var-chip inline-flex items-center gap-1.5 ${
                             on ? "border-accent bg-[var(--accent-soft)] text-txt" : ""
                           }`}
@@ -323,7 +369,12 @@ export default function Announce() {
           {/* Textblock (zuerst) */}
           <div className="mb-2 flex items-center justify-between">
             <span className="label">Nachricht</span>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowEmojis((v) => !v)}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setShowEmojis((v) => !v)}
+              aria-expanded={showEmojis}
+            >
               <Icon name="sparkle" size={15} /> Emoji
             </button>
           </div>
@@ -364,6 +415,7 @@ export default function Announce() {
           <Field error={v.showError("content")}>
             <textarea
               ref={taRef}
+              aria-label="Nachricht"
               className="field min-h-[150px] resize-y font-sans"
               value={content}
               onChange={(e) => setContent(e.target.value)}
@@ -383,6 +435,7 @@ export default function Announce() {
             <ImageDropzone
               imageUrl={preview}
               onFile={(f) => {
+                if (busy) return;
                 setImageFile(f);
                 setRemoveImage(false);
               }}
@@ -391,7 +444,7 @@ export default function Announce() {
                 if (existingImage) setRemoveImage(true);
               }}
               label="Bild"
-              limit={asEmbed ? undefined : "max. 10 MB (ab Boost-Level 2: 50 MB)"}
+              limit={asEmbed ? "max. 50 MB" : "max. 10 MB (ab Boost-Level 2: 50 MB)"}
             />
           </div>
 
@@ -401,7 +454,7 @@ export default function Announce() {
                 Abbrechen
               </button>
             )}
-            <button className="btn-primary" onClick={submit} disabled={busy || !canSubmit || !v.isValid}>
+            <button className="btn-primary" onClick={submit} disabled={!canSubmit || !v.isValid}>
               {busy ? "…" : editing ? (
                 <>
                   <Icon name="check" size={16} /> Aktualisieren
@@ -424,10 +477,7 @@ export default function Announce() {
                     <span
                       key={r.id}
                       className="rounded px-1.5 py-0.5 text-[0.85rem] font-medium"
-                      style={{
-                        color: r.color ?? "var(--accent)",
-                        background: "color-mix(in oklab, var(--accent) 16%, transparent)",
-                      }}
+                      style={{ background: `color-mix(in oklab, ${r.color ?? "var(--accent)"} 22%, transparent)` }}
                     >
                       @{r.name}
                     </span>
@@ -436,7 +486,7 @@ export default function Announce() {
               )}
               {asEmbed ? (
                 <div className="rounded-md border-l-4 bg-surface-2 p-4" style={{ borderColor: color }}>
-                  {title && <div className="mb-1 font-bold text-txt">{title}</div>}
+                  {title && <div className="mb-1 font-bold text-txt [overflow-wrap:anywhere]">{title}</div>}
                   <div className="dc-text whitespace-pre-wrap"><DiscordMarkdown text={content} /></div>
                   {preview && (
                     <img src={preview} alt="" className="mt-3 max-h-64 w-full rounded-md object-cover" />
@@ -456,7 +506,7 @@ export default function Announce() {
           </motion.div>
           <p className="mt-3 text-[0.8rem] text-faint">So erscheint die Nachricht ungefähr im Channel.</p>
         </Panel>
-      </div>
+      </fieldset>
 
       {/* Zuletzt gesendet — bearbeiten */}
       <Panel title="Zuletzt gesendet">
@@ -464,6 +514,7 @@ export default function Announce() {
           <span className="text-sm text-muted">{messages.length} Nachricht(en)</span>
           <select
             className="field mb-0 ml-auto max-w-[240px]"
+            aria-label="Nach Channel filtern"
             value={listFilter}
             onChange={(e) => setListFilter(e.target.value)}
           >
@@ -499,7 +550,7 @@ export default function Announce() {
                     {m.title || m.content || (m.image ? "Bild" : "(leer)")}
                   </div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[12px] text-muted">
-                    <span>#{m.channel_name ?? m.channel_id}</span>
+                    <span className="min-w-0 [overflow-wrap:anywhere]">#{m.channel_name ?? m.channel_id}</span>
                     <span>·</span>
                     <span>{m.as_embed ? "Embed" : "Text"}</span>
                     {m.ping_roles.length > 0 && (
@@ -525,16 +576,18 @@ export default function Announce() {
                   <button
                     type="button"
                     title="Bearbeiten"
+                    disabled={busy}
                     onClick={() => startEdit(m)}
-                    className="grid h-8 w-8 place-items-center rounded-lg border border-border text-muted hover:border-accent hover:text-accent"
+                    className="grid h-8 w-8 place-items-center rounded-lg border border-border text-muted hover:border-accent hover:text-accent disabled:opacity-50"
                   >
                     <Icon name="edit" size={15} />
                   </button>
                   <button
                     type="button"
                     title="Löschen"
+                    disabled={busy}
                     onClick={() => del(m)}
-                    className="grid h-8 w-8 place-items-center rounded-lg border border-border text-muted hover:border-danger hover:text-danger"
+                    className="grid h-8 w-8 place-items-center rounded-lg border border-border text-muted hover:border-danger hover:text-danger disabled:opacity-50"
                   >
                     <Icon name="trash" size={15} />
                   </button>

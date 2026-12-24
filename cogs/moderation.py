@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import logging
 import re
 import time
+from weakref import WeakValueDictionary
 
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+from cogs.audit import OwnActions, logged_text
+from cogs.permissions import guild_permissions_required
 from cogs.replies import EMBED_TEXT_LIMIT, MESSAGE_LIMIT, mentions_for, split_lines
 
 logger = logging.getLogger("oaken-tower-bot")
@@ -20,6 +25,9 @@ logger = logging.getLogger("oaken-tower-bot")
 MAX_PURGE = 100         # Discord-Limit für komfortables Bulk-Delete
 SCAN_FACTOR = 10        # bei User-Filter so viel mehr Verlauf durchsuchen
 SCAN_CAP = 1000
+
+# Womit eine Anfrage an Discord scheitern kann, auch bei abgebrochener Verbindung.
+DISCORD_ERRORS = (discord.HTTPException, aiohttp.ClientError, OSError)
 
 WARNING_REMOVE_FORBIDDEN = (
     "⛔ Du kannst nur Verwarnungen von Mitgliedern entfernen, die in der Rollen-Hierarchie unter dir stehen."
@@ -197,6 +205,12 @@ class ModerationCog(commands.Cog):
         self.bot = bot
         self.db = getattr(bot, "db")
         self.automod_state = AutomodState()
+        self._fallback_actions = OwnActions()
+        self._honeypot_locks: WeakValueDictionary[tuple, asyncio.Lock] = WeakValueDictionary()
+
+    @property
+    def _own_actions(self) -> OwnActions:
+        return getattr(self.bot.get_cog("AuditCog"), "own_actions", self._fallback_actions)
 
     async def _log_moderation_action(
         self,
@@ -206,15 +220,16 @@ class ModerationCog(commands.Cog):
         *,
         actor: discord.Member,
         target: discord.abc.User | None = None,
-        channel: discord.abc.GuildChannel | None = None,
+        channel: discord.abc.Snowflake | None = None,
         detail: str | None = None,
+        category: str = "members",
     ) -> None:
         """Schreibt ins Web-Audit und sendet dasselbe Ereignis in den Audit-Channel."""
         audit = self.bot.get_cog("AuditCog")
         if audit is not None and hasattr(audit, "log"):
             await audit.log(  # type: ignore[attr-defined]
                 guild,
-                "members",
+                category,
                 event_type,
                 summary,
                 actor=actor,
@@ -223,9 +238,11 @@ class ModerationCog(commands.Cog):
                 detail=detail,
             )
             return
+        if not self.db.is_audit_enabled(guild.id, category):
+            return
         self.db.add_audit_log(
             guild.id,
-            "members",
+            category,
             event_type,
             summary,
             actor_id=actor.id,
@@ -276,63 +293,105 @@ class ModerationCog(commands.Cog):
         if reasons:
             await self._delete_and_flag(message, reasons)
 
-    async def _handle_honeypot_message(self, message: discord.Message, config: dict) -> None:
-        guild = message.guild
-        if guild is None:
-            return
-        delete_seconds = clamp_honeypot_delete_seconds(config["honeypot_delete_seconds"])
-        channel_id_for_log = getattr(message.channel, "id", None)
-        detail = message.content[:900]
+    async def _delete_message(self, message: discord.Message) -> bool:
+        """Löscht eine Nachricht für AutoMod. True, wenn sie weg ist.
 
-        deleted = "gelöscht"
+        Den Audit-Eintrag muss dann der Aufrufer schreiben, das Ereignis von Discord bleibt still.
+        """
+        own = self._own_actions
+        own.start(message.id)
         try:
             await message.delete()
         except discord.NotFound:
             pass  # Schon weg, z.B. durch einen anderen Bot.
-        except discord.Forbidden:
-            deleted = "konnte nicht gelöscht werden"
-            logger.warning(
-                "Honeypot konnte Nachricht %s in Channel %s nicht löschen: Missing Permissions.",
-                message.id, channel_id_for_log,
+        except DISCORD_ERRORS as exc:
+            if not own.cancel(message.id):
+                logger.warning(
+                    "AutoMod konnte Nachricht %s in Channel %s nicht löschen: %s",
+                    message.id, getattr(message.channel, "id", "?"), exc,
+                )
+                return False
+        finally:
+            own.finish(message.id)
+        return True
+
+    async def _honeypot_ban(self, guild: discord.Guild, member: discord.Member, delete_seconds: int) -> bool:
+        event = ("ban_event", guild.id, member.id)
+        keys = [event, ("ban", guild.id, member.id)]
+        if delete_seconds:
+            keys.append(("ban_messages", guild.id, member.id))
+        own = self._own_actions
+        for key in keys:
+            own.start(key)
+        try:
+            await guild.ban(
+                member,
+                reason="Honeypot spam protection: wrote in protected channel",
+                delete_message_seconds=delete_seconds,
             )
-        except discord.HTTPException as exc:
-            deleted = "konnte nicht gelöscht werden"
-            logger.warning("Honeypot-Löschung fehlgeschlagen (%s): %s", message.id, exc)
+        except DISCORD_ERRORS as exc:
+            # Kam das Ereignis schon an, hat der Ban geklappt und nur die Antwort ging verloren.
+            if not own.cancel(event):
+                own.cancel(*keys)
+                logger.warning("Honeypot-Ban fehlgeschlagen (%s): %s", member.id, exc)
+                return False
+        finally:
+            own.finish(*keys)
+        return True
 
-        action = "honeypot_delete"
-        summary = f"Honeypot: Nachricht von {message.author} {deleted}."
-        if config["honeypot_ban"]:
-            try:
-                await guild.ban(
-                    message.author,
-                    reason="Honeypot spam protection: wrote in protected channel",
-                    delete_message_seconds=delete_seconds,
-                )
-                action = "honeypot_ban"
-                cleaned = (
-                    f"Nachrichten der letzten {delete_seconds // 3600}h gelöscht"
-                    if delete_seconds else f"Nachricht {deleted}"
-                )
-                summary = f"Honeypot: {message.author} gebannt; {cleaned}."
-            except discord.Forbidden:
-                logger.warning("Honeypot-Ban fehlgeschlagen: Missing Permissions für User %s.", message.author.id)
-                summary = f"Honeypot: Nachricht von {message.author} {deleted}, Ban fehlgeschlagen."
-            except discord.HTTPException as exc:
-                logger.warning("Honeypot-Ban fehlgeschlagen (%s): %s", message.author.id, exc)
-                summary = f"Honeypot: Nachricht von {message.author} {deleted}, Ban fehlgeschlagen."
+    async def _handle_honeypot_message(self, message: discord.Message, config: dict) -> None:
+        guild, author = message.guild, message.author
+        if guild is None:
+            return
+        delete_seconds = clamp_honeypot_delete_seconds(config["honeypot_delete_seconds"])
+        deleted = "gelöscht" if await self._delete_message(message) else "konnte nicht gelöscht werden"
 
+        # Kommen mehrere Nachrichten zugleich, warten die späteren, ob schon die erste zum Ban führt.
+        key = ("ban", guild.id, author.id)
+        lock = self._honeypot_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            already_banned = self._own_actions.covers(key)
+            banned = already_banned or (
+                config["honeypot_ban"] and await self._honeypot_ban(guild, author, delete_seconds)
+            )
+
+        if banned and self.db.is_audit_enabled(guild.id, "members"):
+            if already_banned:
+                return  # steht schon im Eintrag zum Ban
+            cleaned = (
+                f"Nachrichten der letzten {delete_seconds // 3600}h gelöscht"
+                if delete_seconds else f"Nachricht {deleted}"
+            )
+            category, action = "members", "honeypot_ban"
+            summary = f"Honeypot: {author} gebannt; {cleaned}."
+        else:
+            category, action = "messages", "honeypot_delete"
+            failed = ", Ban fehlgeschlagen" if config["honeypot_ban"] and not banned else ""
+            summary = f"Honeypot: Nachricht von {author} {deleted}{failed}."
+        logger.info(summary)
+        await self._log_automod(message, category, action, "honeypot", summary)
+
+    async def _log_automod(
+        self, message: discord.Message, category: str, event_type: str, reason_text: str, summary: str,
+    ) -> None:
+        """Schreibt den Eintrag und meldet ihn im Audit-Channel, wenn die Kategorie an ist."""
+        guild = message.guild
+        if guild is None or not self.db.is_audit_enabled(guild.id, category):
+            return
+        # Wer Nachrichten nicht protokolliert, will ihren Text auch beim Ban nicht lesen.
+        show_text = self.db.is_audit_enabled(guild.id, "messages")
+        detail = (logged_text(message) or "")[:900] if show_text else ""
         self.db.add_audit_log(
             guild.id,
-            "members",
-            action,
+            category,
+            event_type,
             summary,
             actor_id=self.bot.user.id if self.bot.user else None,
             target_id=message.author.id,
-            channel_id=channel_id_for_log,
+            channel_id=getattr(message.channel, "id", None),
             detail=detail,
         )
-        await self._send_automod_log(message, "honeypot", detail, summary)
-        logger.info(summary)
+        await self._send_automod_log(message, reason_text, detail, None if event_type == "automod_delete" else summary)
 
     async def _send_automod_log(
         self,
@@ -364,42 +423,16 @@ class ModerationCog(commands.Cog):
             embed.add_field(name="Inhalt", value=detail[:1024], inline=False)
         try:
             await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException:
+        except DISCORD_ERRORS:
             logger.warning("AutoMod-Audit-Meldung in Channel %s fehlgeschlagen.", channel_id)
 
     async def _delete_and_flag(self, message: discord.Message, reasons: list[str]) -> None:
+        if not await self._delete_message(message):
+            return
         reason_text = ", ".join(reasons)
-        try:
-            await message.delete()
-        except discord.Forbidden:
-            logger.warning(
-                "AutoMod konnte Nachricht %s in Channel %s nicht löschen: Missing Permissions.",
-                message.id, getattr(message.channel, "id", "?"),
-            )
-            return
-        except discord.HTTPException as exc:
-            logger.warning("AutoMod-Löschung fehlgeschlagen (%s): %s", message.id, exc)
-            return
-
-        guild = message.guild
-        if guild is None:
-            return
-        channel_id_for_log = getattr(message.channel, "id", None)
         summary = f"AutoMod: Nachricht von {message.author} gelöscht ({reason_text})."
-        detail = message.content[:900]
-        self.db.add_audit_log(
-            guild.id,
-            "messages",
-            "automod_delete",
-            summary,
-            actor_id=self.bot.user.id if self.bot.user else None,
-            target_id=message.author.id,
-            channel_id=channel_id_for_log,
-            detail=detail,
-        )
         logger.info(summary)
-
-        await self._send_automod_log(message, reason_text, detail)
+        await self._log_automod(message, "messages", "automod_delete", reason_text, summary)
 
     @app_commands.command(
         name="purge",
@@ -416,7 +449,7 @@ class ModerationCog(commands.Cog):
         self,
         interaction: discord.Interaction,
         anzahl: app_commands.Range[int, 1, MAX_PURGE],
-        user: discord.Member | None = None,
+        user: discord.User | None = None,  # discord.Member würde Ausgetretene ablehnen
     ) -> None:
         channel = interaction.channel
         if not isinstance(channel, (discord.TextChannel, discord.Thread, discord.VoiceChannel)):
@@ -427,53 +460,58 @@ class ModerationCog(commands.Cog):
 
         await interaction.response.defer(ephemeral=True)
 
-        matched = 0
+        own = self._own_actions
+        matched: list[int] = []
 
         def check(message: discord.Message) -> bool:
-            nonlocal matched
-            if matched >= anzahl:
+            if len(matched) >= anzahl or (user is not None and message.author.id != user.id):
                 return False
-            if user is not None and message.author.id != user.id:
-                return False
-            matched += 1
+            matched.append(message.id)
+            own.start(message.id)
             return True
 
         # Ohne Filter genau `anzahl` Nachrichten; mit Filter mehr Verlauf scannen.
         scan = anzahl if user is None else min(anzahl * SCAN_FACTOR, SCAN_CAP)
+        error: Exception | None = None
         try:
-            deleted = await channel.purge(limit=scan, check=check, bulk=True)
-        except discord.Forbidden:
+            deleted = len(await channel.purge(limit=scan, check=check, bulk=True))
+        except DISCORD_ERRORS as exc:
+            # Ein Teil kann schon gelöscht sein. Auch der gehört ins Audit-Log.
+            deleted, error = own.cancel(*matched), exc
+        finally:
+            own.finish(*matched)
+
+        logger.info(
+            "Purge in Channel %s durch %s: %d Nachricht(en) gelöscht.",
+            channel.id, interaction.user.id, deleted,
+        )
+        if deleted:
+            author = f" von **{user}**" if user else ""
+            await self._log_moderation_action(
+                interaction.guild,  # type: ignore[arg-type]
+                "purge",
+                f"🧹 **{interaction.user}** löschte **{deleted}** Nachricht(en){author} in {channel.mention}",
+                actor=interaction.user,  # type: ignore[arg-type]
+                target=user,
+                channel=channel,
+                category="messages",
+            )
+        if isinstance(error, discord.Forbidden):
             await interaction.followup.send(
                 "⚠️ Mir fehlt die Berechtigung **Nachrichten verwalten** in diesem Channel.",
                 ephemeral=True,
             )
             return
-        except discord.HTTPException as exc:
+        if error is not None:
             await interaction.followup.send(
-                f"⚠️ Löschen fehlgeschlagen: {exc}. "
+                f"⚠️ Löschen fehlgeschlagen: {error}. "
                 "(Nachrichten älter als 14 Tage lassen sich nicht massenweise löschen.)",
                 ephemeral=True,
             )
             return
-
         suffix = f" von {user.mention}" if user else ""
-        logger.info(
-            "Purge in Channel %s durch %s: %d Nachricht(en) gelöscht.",
-            channel.id, interaction.user.id, len(deleted),
-        )
-        if deleted:
-            author = f" von **{user}**" if user else ""
-            self.db.add_audit_log(
-                interaction.guild_id,
-                "messages",
-                "purge",
-                f"🧹 **{interaction.user}** löschte **{len(deleted)}** Nachricht(en){author} in {channel.mention}",
-                actor_id=interaction.user.id,
-                target_id=user.id if user else None,
-                channel_id=channel.id,
-            )
         await interaction.followup.send(
-            f"🧹 **{len(deleted)}** Nachricht(en){suffix} gelöscht.", ephemeral=True
+            f"🧹 **{deleted}** Nachricht(en){suffix} gelöscht.", ephemeral=True
         )
 
     @app_commands.command(name="say", description="Lässt den Bot eine Nachricht schreiben.")
@@ -507,11 +545,8 @@ class ModerationCog(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         # Slash-Eingaben sind einzeilig: literales \n (und \r\n) in echte Umbrüche wandeln.
         text = text.replace("\\r\\n", "\n").replace("\\n", "\n")
-        mentions = mentions_for(interaction.user, target, text)
-        # @everyone/@here bewusst sperren (kein Massen-Ping über den Bot).
-        mentions.everyone = False
         try:
-            await target.send(text, allowed_mentions=mentions)
+            await target.send(text, allowed_mentions=mentions_for(interaction.user, target, text))
         except discord.Forbidden:
             await interaction.followup.send(
                 "⚠️ Mir fehlt die Berechtigung, in diesem Channel zu schreiben.", ephemeral=True
@@ -528,7 +563,7 @@ class ModerationCog(commands.Cog):
         await interaction.followup.send(f"✅ Gesendet in {target.mention}.", ephemeral=True)
 
     @warn.command(name="add", description="Verwarnt ein Mitglied und speichert den Grund.")
-    @app_commands.checks.has_permissions(moderate_members=True)
+    @guild_permissions_required(moderate_members=True)
     @app_commands.describe(user="Mitglied, das verwarnt werden soll", grund="Grund der Verwarnung")
     async def warn_add(
         self,
@@ -600,7 +635,7 @@ class ModerationCog(commands.Cog):
         )
 
     @warn.command(name="list", description="Zeigt die Verwarnungen eines Mitglieds.")
-    @app_commands.checks.has_permissions(moderate_members=True)
+    @guild_permissions_required(moderate_members=True)
     @app_commands.describe(user="Mitglied, dessen Verwarnungen du sehen möchtest")
     async def warn_list(self, interaction: discord.Interaction, user: discord.User) -> None:
         rows = self.db.list_warnings(interaction.guild_id, user.id)
@@ -634,7 +669,7 @@ class ModerationCog(commands.Cog):
             send = interaction.followup.send
 
     @warn.command(name="remove", description="Entfernt eine Verwarnung anhand ihrer ID.")
-    @app_commands.checks.has_permissions(moderate_members=True)
+    @guild_permissions_required(moderate_members=True)
     @app_commands.describe(warn_id="ID aus /warn list")
     async def warn_remove(self, interaction: discord.Interaction, warn_id: int) -> None:
         await interaction.response.defer(ephemeral=True)
@@ -670,7 +705,7 @@ class ModerationCog(commands.Cog):
         )
 
     @warn.command(name="clear", description="Entfernt alle Verwarnungen eines Mitglieds.")
-    @app_commands.checks.has_permissions(moderate_members=True)
+    @guild_permissions_required(moderate_members=True)
     @app_commands.describe(user="Mitglied, dessen Verwarnungen gelöscht werden sollen")
     async def warn_clear(self, interaction: discord.Interaction, user: discord.User) -> None:
         await interaction.response.defer(ephemeral=True)
@@ -700,6 +735,7 @@ class ModerationCog(commands.Cog):
         )
 
     @automod.command(name="status", description="Zeigt die aktuelle AutoMod-Konfiguration.")
+    @guild_permissions_required(manage_messages=True)
     async def automod_status(self, interaction: discord.Interaction) -> None:
         config = self.db.get_automod_config(interaction.guild_id)
         roles = config["exempt_role_ids"]
@@ -738,6 +774,7 @@ class ModerationCog(commands.Cog):
 
     @automod.command(name="enabled", description="Schaltet AutoMod an oder aus.")
     @app_commands.describe(aktiv="An = Spam/Massenpings löschen, Aus = nur normale Moderation")
+    @guild_permissions_required(manage_messages=True)
     async def automod_enabled(self, interaction: discord.Interaction, aktiv: bool) -> None:
         if not await self._may_arm_honeypot(interaction, enabled=aktiv):
             return
@@ -751,6 +788,7 @@ class ModerationCog(commands.Cog):
         description="Schaltet das Löschen von @everyone/@here für normale User.",
     )
     @app_commands.describe(aktiv="An = @everyone/@here löschen, Aus = nicht anfassen")
+    @guild_permissions_required(manage_messages=True)
     async def automod_massmentions(self, interaction: discord.Interaction, aktiv: bool) -> None:
         self.db.set_automod_mass_mentions(interaction.guild_id, aktiv)
         await interaction.response.send_message(
@@ -760,6 +798,7 @@ class ModerationCog(commands.Cog):
 
     @automod.command(name="exempt_add", description="Nimmt eine Rolle vom AutoMod aus.")
     @app_commands.describe(role="Rolle, die AutoMod ignorieren soll")
+    @guild_permissions_required(manage_messages=True)
     async def automod_exempt_add(self, interaction: discord.Interaction, role: discord.Role) -> None:
         roles = self.db.add_automod_exempt_role(interaction.guild_id, role.id)
         await interaction.response.send_message(
@@ -770,6 +809,7 @@ class ModerationCog(commands.Cog):
 
     @automod.command(name="exempt_remove", description="Entfernt eine Ausnahme-Rolle vom AutoMod.")
     @app_commands.describe(role="Rolle, die nicht mehr ausgenommen sein soll")
+    @guild_permissions_required(manage_messages=True)
     async def automod_exempt_remove(self, interaction: discord.Interaction, role: discord.Role) -> None:
         roles = self.db.remove_automod_exempt_role(interaction.guild_id, role.id)
         await interaction.response.send_message(
@@ -782,6 +822,7 @@ class ModerationCog(commands.Cog):
         description="Fügt einen Honeypot-Channel hinzu: Wer dort schreibt, wird automatisch gebannt.",
     )
     @app_commands.describe(channel="Channel, in dem normale User nicht schreiben sollen")
+    @guild_permissions_required(manage_messages=True)
     async def automod_honeypot_add(
         self,
         interaction: discord.Interaction,
@@ -805,6 +846,7 @@ class ModerationCog(commands.Cog):
 
     @automod.command(name="honeypot_remove", description="Entfernt einen Honeypot-Channel.")
     @app_commands.describe(channel="Channel, der nicht mehr als Honeypot dienen soll")
+    @guild_permissions_required(manage_messages=True)
     async def automod_honeypot_remove(
         self,
         interaction: discord.Interaction,
@@ -822,6 +864,7 @@ class ModerationCog(commands.Cog):
         ban="An = User automatisch bannen; Aus = nur Nachricht löschen und loggen",
         delete_days="Nachrichten der letzten X Tage beim Ban löschen (0–7)",
     )
+    @guild_permissions_required(manage_messages=True)
     async def automod_honeypot_config(
         self,
         interaction: discord.Interaction,

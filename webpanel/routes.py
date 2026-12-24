@@ -7,6 +7,8 @@ from typing import Any
 
 from aiohttp import web
 
+from webpanel.middleware import never_cache_errors
+
 
 def register_routes(
     app: web.Application,
@@ -21,6 +23,8 @@ def register_routes(
     die URL-Struktur zentral, damit `cogs/webpanel.py` kleiner und übersichtlicher
     bleibt.
     """
+    app.on_response_prepare.append(never_cache_errors)
+
     # --- OAuth (server-seitig, liefert Redirects/Cookies) ---
     app.add_routes([
         web.get("/login", cog.h_login),

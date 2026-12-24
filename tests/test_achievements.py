@@ -205,3 +205,31 @@ def test_friend_payload_never_exposes_secret_achievements_even_when_unlocked(tmp
         assert "Das Haus kennt dich" not in {item["title"] for item in items}
     finally:
         db.close()
+
+
+def test_looking_at_a_friend_does_not_swallow_the_unlock_message(tmp_path):
+    db = Database(str(tmp_path / "bot.db"))
+    try:
+        db.get_user(1, 20)
+        db.mark_achievements_initialized(20)
+        db.add_coins(1, 20, 1_000)
+
+        items = friend_achievement_payload(db, 1, 20)
+
+        purse = next(item for item in items if item["id"] == "first_purse")
+        assert not purse["unlocked"] and purse["progress"]["percent"] == 100
+        assert [item.key for item in sync_user_achievements(db, 1, 20, notify_limit=1)] == ["first_purse"]
+    finally:
+        db.close()
+
+
+def test_friend_view_still_backfills_members_from_before_the_achievements(tmp_path):
+    db = Database(str(tmp_path / "bot.db"))
+    try:
+        db.add_coins(1, 20, 1_000)
+
+        items = friend_achievement_payload(db, 1, 20)
+
+        assert next(item for item in items if item["id"] == "first_purse")["unlocked"]
+    finally:
+        db.close()

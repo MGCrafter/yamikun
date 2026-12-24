@@ -11,9 +11,16 @@ BUILTIN_NAMES = frozenset({
     "hit", "stand", "double", "split", "link",
     "title", "titel", "game", "spiel", "category", "kategorie",
 })
+# Lead-Moderatoren haben bei Twitch dieses Abzeichen anstelle des normalen Moderator-Abzeichens.
+MODERATOR_BADGES = frozenset({"moderator", "lead_moderator"})
 LEVELS = ("everyone", "subscriber", "vip", "moderator", "broadcaster")
 NAME = re.compile(r"[a-z0-9][a-z0-9_]{0,24}\Z")
 PLACEHOLDER = re.compile(r"\{(user|channel|target|args)\}")
+
+
+def has_content(text: str) -> bool:
+    """Zeichen wie U+2800 gelten als Inhalt: Damit schicken Streamer absichtlich eine leere Zeile."""
+    return any(unicodedata.category(c) != "Cf" and not c.isspace() for c in text)
 
 
 def validate_commands(commands):
@@ -36,7 +43,7 @@ def validate_commands(commands):
                 raise ValueError("custom_commands")
         response = item["response"]
         if (not isinstance(response, str) or not 1 <= len(response.strip()) <= 500
-                or not "".join(c for c in response if unicodedata.category(c) != "Cf").strip()
+                or not has_content(response)
                 or any(ord(c) < 32 or ord(c) == 127 for c in response)):
             raise ValueError("custom_commands")
         if not isinstance(item["aliases"], list) or len(item["aliases"]) > 5:
@@ -56,7 +63,7 @@ def permitted(command, event):
     badges = {b.get("set_id") for b in event.get("badges", [])}
     if event["chatter_user_id"] == event["broadcaster_user_id"]:
         level = 4
-    elif "moderator" in badges:
+    elif badges & MODERATOR_BADGES:
         level = 3
     elif "vip" in badges:
         level = 2

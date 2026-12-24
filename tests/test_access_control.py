@@ -29,6 +29,7 @@ class Role:
         self.color = SimpleNamespace(value=0)
         self.permissions = discord.Permissions(**permissions)
         self._default, self.mentionable = default, False
+        self.guild = SimpleNamespace(default_role=SimpleNamespace(permissions=discord.Permissions.none()))
 
     def is_default(self):
         return self._default
@@ -53,6 +54,7 @@ class Member:
 
 class Guild:
     unavailable = False
+    filesize_limit = 10 * 1024 * 1024
 
     def __init__(self, gid, members=(), roles=(), channels=(), owner_id=1):
         self.id, self.name, self.owner_id = gid, f"guild-{gid}", owner_id
@@ -73,6 +75,14 @@ class Guild:
         return self.channels.get(cid)
 
     get_channel_or_thread = get_channel
+
+
+def text_channel(cid, name, **permissions):
+    """Channel, in dem alle lesen und schreiben dürfen, dazu die genannten Rechte."""
+    channel = Mock(spec=discord.TextChannel, id=cid)
+    channel.name = name
+    channel.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages=True, **permissions)
+    return channel
 
 
 class Bot:
@@ -119,7 +129,7 @@ async def panel(db, tmp_path, monkeypatch):
         (tmp_path / "data" / "static" / folder).mkdir(parents=True)
     helper, admin = Role(10, 10), Role(20, 20, administrator=True)
     member = Member(42, helper, manage_guild=True, manage_roles=True)
-    guild = Guild(111, [member], [helper, admin, Role(5, 5)], [SimpleNamespace(id=7, name="log")])
+    guild = Guild(111, [member], [helper, admin, Role(5, 5)], [text_channel(7, "log", mention_everyone=True)])
     bot = Bot(db, guild)
     cog = WebPanelCog(bot)
     app = web.Application(middlewares=[cog._access_mw])
@@ -213,6 +223,8 @@ async def test_panel_access_follows_current_discord_permissions(panel):
     assert (await get("/api/u/111/achievements")).status == 200
     me = await (await get("/api/me")).json()
     assert me["guilds"] == [] and [guild["id"] for guild in me["member_guilds"]] == ["111"]
+    # Daran erkennt ein offener Tab nach einer neuen Anmeldung, ob es noch dasselbe Konto ist.
+    assert me["user_id"] == "42"
 
     panel.guild.members.clear()
     panel.cog._member_cache.clear()
@@ -331,8 +343,7 @@ async def test_audit_channel_must_belong_to_the_same_server(panel):
 async def test_automod_log_never_reaches_another_server(db):
     foreign = Mock(spec=discord.TextChannel, id=777)
     guild = Guild(111)
-    cog = object.__new__(ModerationCog)
-    cog.db, cog.bot = db, Bot(db, guild, Guild(222, channels=[foreign]))
+    cog = ModerationCog(Bot(db, guild, Guild(222, channels=[foreign])))
     db.set_audit_channel(111, 777)
     author = Member(5, Role(1, 1))
     author.display_avatar = SimpleNamespace(url="https://a/1.png")
