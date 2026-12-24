@@ -266,6 +266,7 @@ bis zu 50 eigene Text-Commands pro Channel verwalten. Anschließend
   Namen müssen im gesamten Channel eindeutig sein, auch bei pausierten Commands.
 - **Rechte:** alle Zuschauer, Abonnenten einschließlich VIPs/Moderatoren,
   VIPs einschließlich Moderatoren, Moderatoren oder nur der Broadcaster.
+  Lead-Moderatoren gelten als Moderatoren.
   Founder zählen als Abonnenten; der Broadcaster darf alle eigenen Commands nutzen.
 - **Channel-Cooldown:** 0–3.600 Sekunden zwischen Nutzungen durch beliebige Personen.
 - **Persönlicher Cooldown:** zusätzlich 0–86.400 Sekunden pro Zuschauer.
@@ -343,12 +344,46 @@ Live-Bedingung. Andere fällige Timer können weiter eingeplant werden.
 Eigene Filter ergänzen Twitchs eingebauten AutoMod: Links, Caps (mindestens
 12 Buchstaben, davon 80 % groß), Spam (6 Nachrichten oder 3 identische Nachrichten
 in 8 Sekunden) und bis zu 100 gesperrte Begriffe. Begriffe werden ohne Beachtung
-der Groß-/Kleinschreibung und auch innerhalb längerer Wörter erkannt. Keine
-frei eingebbaren regulären Ausdrücke. Broadcaster und Moderatoren sind ausgenommen.
+der Groß-/Kleinschreibung und auch innerhalb längerer Wörter erkannt. Unsichtbare
+Zeichen und mehrfache Leerzeichen spielen beim Vergleich keine Rolle. Keine
+frei eingebbaren regulären Ausdrücke. Broadcaster, Moderatoren und Lead-Moderatoren
+sind ausgenommen.
 Timeout `0` löscht nur die einzelne Nachricht; sonst gilt die eingestellte Dauer.
 Das Dashboard zeigt Erfolg oder Fehler der letzten Aktionen. Moderationsprotokolle
 werden 30 Tage aufbewahrt. Der Spam-Zähler liegt im Arbeitsspeicher und beginnt
 nach einem Neustart neu.
+
+**Caps:** Gezählt werden nur selbst geschriebene Buchstaben. Twitch-Emotes wie
+`LUL`, Cheermotes und Erwähnungen (auch der Name, den Twitch beim Antworten
+voranstellt) zählen nicht mit. Emotes aus Erweiterungen wie BTTV oder 7TV liefert
+Twitch als normalen Text; sie zählen deshalb als Buchstaben.
+
+**Links:** Als Link zählt
+
+1. alles mit `https://`, `http://` oder `www.`,
+2. eine Adresse mit Pfad, Port oder Parameter, bei jeder Endung: `discord.gg/abc`,
+   `example.gg:8080`, `example.gg?ref=1`,
+3. ein Name mit einer Endung, die in keinem Satz als Wort vorkommt: `.com`, `.net`,
+   `.org`, `.de`, `.ch`, `.eu`, `.tv`, `.io`, `.xyz`, `.icu` und ähnliche,
+4. ein Name mit einer Endung, die bei Spam beliebt, aber auch ein normales Wort ist:
+   `.live`, `.top`, `.pro`, `.bet`, `.link`, `.vip`, `.fun`, `.win`, `.ai`, `.shop`,
+   `.store`, `.online`, `.site`, `.club`, `.click`, `.casino`, `.app`, `.info` und
+   ähnliche. Hier entscheidet, was davor steht, denn meistens fehlt nur ein
+   Leerzeichen nach dem Punkt:
+   - Steht vor dem Punkt ein gewöhnliches deutsches oder englisches Wort oder eine
+     Uhrzeit, ist es ein Satz: `bin wieder da.online bis 8`, `gut gemacht.top stream`.
+   - Sonst ist es ein Link, wenn der Name am Anfang steht, auf ein Satzzeichen oder
+     auf ein Wort wie „auf“, „bei“, „schau“, „on“ oder „visit“ folgt:
+     `bestviewers.live`, `geh auf cheap.link`.
+   - Mitten im Satz ist es nur dann ein Link, wenn der Name einen Bindestrich oder
+     Ziffern enthält oder nach typischer Werbung aussieht: `hey csgo-skins.bet`.
+5. `.at` und `.to` wie unter 4, außer es folgt ein englisches Wort wie in
+   `look.at this` oder `nice.to meet you`.
+
+Alle übrigen Endungen brauchen Regel 1 oder 2, zum Beispiel `.gg`, `.me`, `.so`
+oder `.stream`. Die Listen stehen in `twitch_chat/text.py`. Ganz ohne Fehler geht
+es nicht: Ein seltenes Wort direkt vor `.live` kann als Link gelten, ein
+unauffälliger Name mitten im Satz durchrutschen.
 
 Webhooks werden schnell bestätigt und dauerhaft zwischengespeichert. Chat-ID,
 Spielmutation und Ergebnis werden atomar verarbeitet; doppelte Twitch-Zustellungen

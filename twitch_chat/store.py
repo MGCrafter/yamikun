@@ -13,6 +13,8 @@ import sqlite3
 import time
 import uuid
 
+from twitch_chat.text import normalize_text
+
 DEFAULTS = {
     "prefix": "!", "social_enabled": True, "gambling_enabled": True,
     "automod_enabled": False, "block_links": False, "block_caps": False,
@@ -23,6 +25,15 @@ DEFAULTS = {
 
 MAX_CHANNEL_REPLIES = 10
 MAX_TOTAL_REPLIES = 50
+
+# Gesperrt, voll, nicht beschreibbar: Das trifft die ganze Datenbank und nicht den einzelnen Eintrag.
+# Was dabei abbricht, ist zurückgerollt und muss wiederholt werden, statt als fehlerhaft zu gelten.
+STORAGE_ERRORS = {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_IOERR,
+                  sqlite3.SQLITE_FULL, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_PROTOCOL}
+
+
+def storage_error(exc: BaseException) -> bool:
+    return isinstance(exc, sqlite3.OperationalError) and getattr(exc, "sqlite_errorcode", sqlite3.SQLITE_BUSY) & 0xFF in STORAGE_ERRORS
 
 
 class Store:
@@ -53,12 +64,15 @@ class Store:
             );
             CREATE INDEX IF NOT EXISTS twitch_chat_pending ON twitch_chat_events(delivered, created);
             CREATE INDEX IF NOT EXISTS twitch_chat_channel_events ON twitch_chat_events(channel_id, created);
+            -- Der Chat-Worker fragt fünfmal pro Sekunde; erledigte Nachrichten bleiben einen Tag liegen.
+            CREATE INDEX IF NOT EXISTS twitch_chat_unprocessed ON twitch_chat_events(created) WHERE processed=0;
             CREATE TABLE IF NOT EXISTS twitch_chat_wallets (
                 channel_id TEXT NOT NULL, user_id TEXT NOT NULL, login TEXT NOT NULL,
                 coins INTEGER NOT NULL DEFAULT 0 CHECK(coins >= 0),
                 daily_at REAL NOT NULL DEFAULT 0, command_at REAL NOT NULL DEFAULT 0,
                 PRIMARY KEY(channel_id, user_id)
             );
+            CREATE INDEX IF NOT EXISTS twitch_chat_wallet_logins ON twitch_chat_wallets(channel_id, login);
             CREATE TABLE IF NOT EXISTS twitch_chat_games (
                 channel_id TEXT NOT NULL, user_id TEXT NOT NULL,
                 state TEXT NOT NULL, expires REAL NOT NULL,
@@ -122,6 +136,16 @@ class Store:
                 conn.execute("ALTER TABLE twitch_chat_events ADD COLUMN next_attempt REAL NOT NULL DEFAULT 0")
             if "outcome" not in columns:
                 conn.execute("ALTER TABLE twitch_chat_events ADD COLUMN outcome TEXT NOT NULL DEFAULT ''")
+            # Das Dashboard fragt alle paar Sekunden nach diesen Zählern, nicht nach den vielen unauffälligen Nachrichten.
+            conn.execute("""CREATE INDEX IF NOT EXISTS twitch_chat_problems ON twitch_chat_events(channel_id, created)
+                WHERE outcome IN ('failed','expired','overloaded')""")
+            # Begriffe aus unsichtbaren Zeichen ließen sich früher speichern. Sie treffen nichts mehr, und das
+            # Panel lehnt sie ab; ohne Aufräumen ginge dort kein Speichern mehr.
+            for uid, raw in conn.execute("SELECT user_id,settings FROM twitch_chat_channels WHERE json_valid(settings)").fetchall():
+                saved = json.loads(raw)
+                words = [word for word in saved.get("blocked_words", []) if normalize_text(word)]
+                if words != saved.get("blocked_words", []):
+                    conn.execute("UPDATE twitch_chat_channels SET settings=? WHERE user_id=?", (json.dumps({**saved, "blocked_words": words}), uid))
 
     @staticmethod
     def digest(token: str) -> str:
@@ -321,6 +345,13 @@ class Store:
             self.conn.execute("DELETE FROM twitch_chat_events WHERE created<? AND delivered=1", (now - 86400,))
             self.conn.execute("DELETE FROM twitch_chat_modlog WHERE created<?", (now - 30 * 86400,))
 
+    def leaderboard(self, uid: str, limit: int = 10) -> list[dict]:
+        return [dict(row) for row in self.conn.execute("""SELECT w.login,
+            CASE WHEN l.discord_id IS NOT NULL THEN COALESCE(d.coins,0) ELSE w.coins END AS coins
+            FROM twitch_chat_wallets w LEFT JOIN twitch_chat_links l ON l.twitch_id=w.user_id
+            LEFT JOIN levels d ON d.guild_id=0 AND d.user_id=l.discord_id
+            WHERE channel_id=? ORDER BY coins DESC LIMIT ?""", (uid, limit))]
+
     def dashboard(self, uid: str) -> dict:
         channel = self.channel(uid)
         if channel:
@@ -331,22 +362,17 @@ class Store:
             if errors:
                 channel["error"] = " ".join(filter(None, [channel["error"], *errors]))
                 channel["status"] = "error"
-        leaders = self.conn.execute("""SELECT w.login,
-            CASE WHEN l.discord_id IS NOT NULL THEN COALESCE(d.coins,0) ELSE w.coins END AS coins
-            FROM twitch_chat_wallets w LEFT JOIN twitch_chat_links l ON l.twitch_id=w.user_id
-            LEFT JOIN levels d ON d.guild_id=0 AND d.user_id=l.discord_id
-            WHERE channel_id=? ORDER BY coins DESC LIMIT 10""", (uid,)).fetchall()
         logs = self.conn.execute("SELECT login,reason,action,created,outcome FROM twitch_chat_modlog WHERE channel_id=? ORDER BY id DESC LIMIT 15", (uid,)).fetchall()
         activity = self.conn.execute("SELECT * FROM twitch_chat_activity WHERE channel_id=?", (uid,)).fetchone()
         queue = self.conn.execute("""SELECT COUNT(*) AS pending,MIN(created) AS oldest,
             COALESCE(SUM(id LIKE 'auto:%'),0) AS timers FROM twitch_chat_events WHERE channel_id=? AND delivered=0""", (uid,)).fetchone()
         outcomes = {r[0]: r[1] for r in self.conn.execute("""SELECT outcome,COUNT(*) FROM twitch_chat_events
-            WHERE channel_id=? AND created>? GROUP BY outcome""", (uid, time.time() - 86400))}
+            WHERE channel_id=? AND created>? AND outcome IN ('failed','expired','overloaded') GROUP BY outcome""", (uid, time.time() - 86400))}
         errors = {r[0]: r[1] for r in self.conn.execute("SELECT action,error FROM twitch_chat_delivery_errors WHERE channel_id=?", (uid,))}
         diagnostics = {**(dict(activity) if activity else {}), "pending": queue["pending"], "pending_timers": queue["timers"],
                        "oldest_age": max(0, time.time() - queue["oldest"]) if queue["oldest"] else 0,
                        "failed_24h": outcomes.get("failed", 0), "expired_24h": outcomes.get("expired", 0),
                        "overloaded_24h": outcomes.get("overloaded", 0), "send_error": errors.get("send", ""),
                        "moderation_error": errors.get("moderation", "")}
-        return {"channel": channel, "leaderboard": [dict(r) for r in leaders], "moderation_log": [dict(r) for r in logs],
+        return {"channel": channel, "leaderboard": self.leaderboard(uid), "moderation_log": [dict(r) for r in logs],
                 "diagnostics": diagnostics}
