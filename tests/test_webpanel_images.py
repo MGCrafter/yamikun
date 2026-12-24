@@ -91,8 +91,9 @@ async def test_webpanel_start_does_not_wait_for_slow_card_migration(tmp_path, mo
 
     class FakeRunner:
         def __init__(self, _app, **options):
-            # Offene Overlay-Anfragen dürfen das Beenden nicht aufhalten.
-            assert options == {"shutdown_timeout": 2.0}
+            # Offene Overlay-Anfragen dürfen das Beenden nicht aufhalten, und gepackte Anfragen
+            # bleiben gepackt: Aus wenigen Kilobyte könnten sonst Gigabytes werden.
+            assert options == {"shutdown_timeout": 2.0, "auto_decompress": False}
 
         async def setup(self):
             pass
@@ -263,3 +264,14 @@ async def test_one_unusable_image_does_not_stop_the_migration(migration):
     urls = {card[0]: card[3] for card in cog.db.list_server_cards(0)}
     assert urls["a-bomb"].endswith("a-bomb.png") and urls["b-broken"].endswith("b-broken.png")
     assert "c-good.webp" in urls["c-good"] and (folder / "a-bomb.png").is_file()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", ["https://cdn.example/static/" + "a" * 300 + ".png", "https://cdn.example/static/%00.png"])
+async def test_an_external_address_that_is_no_file_name_does_not_stop_the_migration(migration, url):
+    cog, folder = migration
+    cog.db.add_server_card(0, "a-external", "a-external", "rare", url)
+    _old_card(cog, folder, "c-good")
+    assert await cog._optimize_existing_card_images() == 1
+    urls = {card[0]: card[3] for card in cog.db.list_server_cards(0)}
+    assert urls["a-external"] == url and "c-good.webp" in urls["c-good"]

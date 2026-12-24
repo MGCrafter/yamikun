@@ -91,6 +91,9 @@ class FakeChannel:
         self.name = name
         self.category = category
 
+    def permissions_for(self, _member):
+        return discord.Permissions.all()
+
 
 class FakeColor:
     def __init__(self, value: int):
@@ -146,6 +149,7 @@ class FakeGuild:
     unavailable = False
     owner_id = None
     premium_subscriber_role = None
+    filesize_limit = 10 * 1024 * 1024
 
     def __init__(self, gid: int, name: str, drop_channel: int | None):
         self.id = gid

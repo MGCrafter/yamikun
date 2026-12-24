@@ -31,6 +31,8 @@ def test_webpanel_helpers_are_available_from_dedicated_module():
 def test_webpanel_middleware_is_available_from_dedicated_module():
     assert rate_bucket("/api/me") == "api"
     assert rate_bucket("/login") == "auth"
+    assert rate_bucket("/t/abc") == "transcript"
     assert rate_bucket("/app") is None
+    assert rate_bucket("/twitch") is None
     assert callable(cache_compress_middleware)
     assert getattr(cache_compress_middleware, "__middleware_version__", None) == 1

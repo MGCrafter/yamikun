@@ -169,6 +169,15 @@ async def test_reaction_role_names_the_real_reason(panel, status, code, expected
     assert f"\n  {expected}: " in texts
 
 
+@pytest.mark.asyncio
+async def test_booster_emojis_must_fit_into_a_title(panel):
+    longest = f"<a:{'n' * 32}:{'9' * 20}>"
+    assert (await post(panel, "games/add", {"game": "x", "emoji": longest}))[0] == 200
+    status, body = await post(panel, "games/add", {"game": "y", "emoji": "e" * 101})
+    assert (status, body["error"]) == (400, "too_long")
+    assert [row[3] for row in panel.cog.db.list_reward_games_full(111)] == [longest]
+
+
 # --- Tickets und Voice ----------------------------------------------------------
 
 @pytest.mark.asyncio
@@ -209,5 +218,3 @@ async def test_voice_only_creates_a_new_lobby_when_asked(panel, extra, expected)
     assert (await post(panel, "voice", {"enabled": True, "lobby_name": "Neu", **extra}))[0] == 200
     options = setup.await_args.kwargs
     assert {key: value for key, value in options.items() if key == "create_lobby"} == expected
-
-

@@ -54,6 +54,7 @@ class Member:
 
 class Guild:
     unavailable = False
+    filesize_limit = 10 * 1024 * 1024
 
     def __init__(self, gid, members=(), roles=(), channels=(), owner_id=1):
         self.id, self.name, self.owner_id = gid, f"guild-{gid}", owner_id
@@ -74,6 +75,14 @@ class Guild:
         return self.channels.get(cid)
 
     get_channel_or_thread = get_channel
+
+
+def text_channel(cid, name, **permissions):
+    """Channel, in dem alle lesen und schreiben dürfen, dazu die genannten Rechte."""
+    channel = Mock(spec=discord.TextChannel, id=cid)
+    channel.name = name
+    channel.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages=True, **permissions)
+    return channel
 
 
 class Bot:
@@ -120,7 +129,7 @@ async def panel(db, tmp_path, monkeypatch):
         (tmp_path / "data" / "static" / folder).mkdir(parents=True)
     helper, admin = Role(10, 10), Role(20, 20, administrator=True)
     member = Member(42, helper, manage_guild=True, manage_roles=True)
-    guild = Guild(111, [member], [helper, admin, Role(5, 5)], [SimpleNamespace(id=7, name="log")])
+    guild = Guild(111, [member], [helper, admin, Role(5, 5)], [text_channel(7, "log", mention_everyone=True)])
     bot = Bot(db, guild)
     cog = WebPanelCog(bot)
     app = web.Application(middlewares=[cog._access_mw])

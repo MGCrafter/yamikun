@@ -4,6 +4,7 @@ import { Aurora } from "../components/ui/Aurora";
 import { Icon } from "../components/Icon";
 import { ThemeToggle } from "../components/ui/ThemeToggle";
 import { useAuth } from "../lib/auth";
+import { UPLOAD_ERRORS } from "../lib/api";
 
 const ERRORS: Record<string, string> = {
   no_access: "Du bist auf keinem Server, auf dem dieser Bot ist.",
@@ -57,7 +58,7 @@ export default function Landing() {
               className="mb-7 flex items-center gap-2.5 rounded-xl border border-danger/40 bg-danger/[0.12] px-4 py-3 text-sm text-[#ffb4b4]"
             >
               <Icon name="alert" size={17} />
-              {ERRORS[err] ?? "Es ist ein Fehler aufgetreten."}
+              {ERRORS[err] ?? UPLOAD_ERRORS[err] ?? "Es ist ein Fehler aufgetreten."}
             </motion.div>
           )}
 

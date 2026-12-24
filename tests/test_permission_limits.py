@@ -25,7 +25,7 @@ from cogs.voicemaster import OWNER_ACCESS, VoiceMasterCog
 from db import Database
 from discord_stubs import BOT_ID, GUILD_ID, Interaction, channel, make_guild, member, role
 from test_access_control import Bot, Guild, Member, Role, panel, post  # noqa: F401
-from test_webpanel_announce import announce
+from test_webpanel_announce import OLD, announce
 
 HELPER, TEAM, ADMIN = 10, 20, 30
 MODERATION_RIGHTS = [
@@ -208,7 +208,7 @@ async def test_switching_auto_roles_on_checks_every_role(panel):
 
 @pytest.fixture
 def target(panel):
-    sent = SimpleNamespace(id=900, edit=AsyncMock())
+    sent = SimpleNamespace(id=900, edit=AsyncMock(), delete=AsyncMock())
     target = Mock(spec=discord.TextChannel, id=8)
     target.send, target.fetch_message = AsyncMock(return_value=sent), AsyncMock(return_value=sent)
     target.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages=True)
@@ -239,6 +239,164 @@ async def test_panel_only_pings_roles_the_member_may_mention(panel, target):
     assert status == 200
     target.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages=True)
     assert (await announce(panel, "edit", id=body["id"], content="Neu", ping_roles="61"))[0] == 200
+
+
+# --- Einstellungen, nach denen der Bot von selbst schreibt oder pingt ----------------
+
+READ_ONLY = discord.Permissions(view_channel=True)
+SETTINGS = {
+    "welcome": {"enabled": True, "channel_id": "8", "message": "Hallo"},
+    "boost": {"enabled": True, "channel_id": "8", "message": "Danke", "mention": True},
+    "twitch": {"enabled": True, "login": "streamer", "channel_id": "8", "message": "Live", "mention_role_id": ""},
+    "levelup": {"channel_id": "8", "message": "Level {level}", "ping": True},
+    "tickets/config": {"log_channel_id": "8", "support_role_id": "", "title": "Hilfe", "text": "Text"},
+    "channel": {"channel_id": "8"},
+    "audit/channel": {"channel_id": "8"},
+}
+
+
+def settings(panel):
+    row = panel.cog.db.conn.execute("SELECT * FROM guild_settings WHERE guild_id = 111").fetchone()
+    return dict(row) if row else {}
+
+
+@pytest.fixture
+def configurable(panel, target):
+    target.name = "ziel"
+    panel.guild.text_channels.append(target)
+    panel.guild.emojis = []
+    return target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", SETTINGS)
+async def test_settings_only_point_the_bot_to_channels_the_member_may_write_in(panel, configurable, path):
+    data = SETTINGS[path]
+    configurable.permissions_for.return_value = READ_ONLY
+    before = settings(panel)
+    assert (await post(panel, path, data))[1].get("error") == "channel_forbidden"
+    assert settings(panel) == before
+    configurable.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages=True)
+    assert (await post(panel, path, data))[0] == 200
+    # Wer dort nicht schreiben darf, kann trotzdem alles speichern, was andere eingerichtet haben.
+    configurable.permissions_for.return_value = READ_ONLY
+    saved = settings(panel)
+    assert (await post(panel, path, data))[0] == 200 and settings(panel) == saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["welcome", "boost", "twitch"])
+async def test_switching_off_needs_no_permission_but_switching_on_and_new_text_do(panel, configurable, path):
+    data = SETTINGS[path]
+    assert (await post(panel, path, data))[0] == 200
+    configurable.permissions_for.return_value = READ_ONLY
+    assert (await post(panel, path, {**data, "message": "Mein Text"}))[1]["error"] == "channel_forbidden"
+    assert (await post(panel, path, {**data, "enabled": False, "message": "Mein Text"}))[0] == 200
+    assert (await post(panel, path, {**data, "message": "Mein Text"}))[1]["error"] == "channel_forbidden"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["welcome", "boost", "twitch", "levelup"])
+async def test_saving_an_untouched_default_text_is_no_change(panel, configurable, path):
+    assert (await post(panel, path, {**SETTINGS[path], "message": ""}))[0] == 200
+    configurable.permissions_for.return_value = READ_ONLY
+    page = await (await panel.client.get(f"/api/g/111/{path}")).json()
+    assert (await post(panel, path, {**SETTINGS[path], "message": page["message"]}))[0] == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["welcome", "boost"])
+async def test_images_of_automatic_messages_follow_the_same_rule(panel, configurable, path):
+    assert (await post(panel, path, SETTINGS[path]))[0] == 200
+    url = {"url": "https://bilder.test/a.png"}
+    assert (await post(panel, f"{path}/image", url))[0] == 200
+    configurable.permissions_for.return_value = READ_ONLY
+    assert (await post(panel, f"{path}/image", {"url": "https://bilder.test/b.png"}))[1]["error"] == "channel_forbidden"
+    upload = aiohttp.FormData()
+    upload.add_field("image", OLD, filename="a.png")
+    response = await panel.client.post(f"/api/g/111/{path}/upload", data=upload, headers=panel.client.csrf)
+    assert (await response.json())["error"] == "channel_forbidden"
+    assert (await post(panel, f"{path}/image", url))[0] == 200
+    assert (await post(panel, f"{path}/image", {"url": ""}))[0] == 200
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_or_foreign_channel_blocks_only_new_settings(panel, configurable):
+    panel.bot.guilds.append(Guild(222, channels=[SimpleNamespace(id=777, name="fremd")]))
+    for path in ("welcome", "boost", "levelup", "channel"):
+        assert (await post(panel, path, {**SETTINGS[path], "channel_id": "777"}))[1]["error"] == "channel_unknown"
+        assert (await post(panel, path, SETTINGS[path]))[0] == 200
+    del panel.guild.channels[8]
+    for path in ("welcome", "boost", "levelup"):
+        assert (await post(panel, path, {**SETTINGS[path], "message": "Neu"}))[0] == 200
+
+
+@pytest.mark.asyncio
+async def test_twitch_live_only_pings_roles_the_member_may_mention(panel, configurable):
+    role = Role(61, 5)
+    panel.guild.roles.append(role)
+    data = {**SETTINGS["twitch"], "mention_role_id": "61"}
+    assert (await post(panel, "twitch", data))[1]["error"] == "ping_forbidden"
+    configurable.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages=True, mention_everyone=True)
+    assert (await post(panel, "twitch", data))[0] == 200
+    configurable.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages=True)
+    assert (await post(panel, "twitch", data))[0] == 200
+    # Ein anderer Streamer löst den Ping zu einer Zeit aus, die der Admin selbst bestimmt.
+    assert (await post(panel, "twitch", {**data, "login": "ich"}))[1]["error"] == "ping_forbidden"
+    assert (await post(panel, "twitch", {**data, "login": "ich", "mention_role_id": ""}))[0] == 200
+    role.mentionable = True
+    assert (await post(panel, "twitch", data))[0] == 200
+
+
+@pytest.mark.asyncio
+async def test_ticket_settings_check_exactly_what_changes(panel, configurable):
+    db, support = panel.cog.db, Role(61, 5)
+    panel.guild.roles.append(support)
+    panel.bot.cogs["TicketCog"] = cog = SimpleNamespace(refresh_panel=AsyncMock(), post_panel=AsyncMock())
+    config = {**SETTINGS["tickets/config"], "log_channel_id": "", "support_role_id": "61"}
+    assert (await post(panel, "tickets/config", config))[1]["error"] == "ping_forbidden"  # wird bei jedem Ticket gepingt
+    support.mentionable = True
+    assert (await post(panel, "tickets/config", config))[0] == 200
+    support.mentionable = False
+    assert (await post(panel, "tickets/config", {**config, "text": "Anders"}))[0] == 200
+
+    configurable.permissions_for.return_value = READ_ONLY
+    assert (await post(panel, "tickets/panel", {"channel_id": "8"}))[1]["error"] == "channel_forbidden"
+    cog.post_panel.assert_not_awaited()
+    db.set_ticket_panel(111, 8, 900)
+    cog.refresh_panel.reset_mock()
+    assert (await post(panel, "tickets/config", {**config, "text": "Mein Text"}))[1]["error"] == "channel_forbidden"
+    assert (await post(panel, "tickets/category/add", {"label": "Mein Thema"}))[1]["error"] == "channel_forbidden"
+    cog.refresh_panel.assert_not_awaited()
+    assert (await post(panel, "tickets/config", {**config, "text": "Anders", "support_role_id": ""}))[0] == 200
+    assert (await post(panel, "tickets/disable", {}))[0] == 200
+    assert db.get_ticket_config(111)["panel_message_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_reaction_roles_need_a_channel_the_member_can_see(panel, configurable):
+    panel.bot.cogs["ReactionRolesCog"] = cog = SimpleNamespace(bind=AsyncMock())
+    data = {"channel_id": "8", "message_id": "9", "emoji": "🎮", "role_id": "5"}
+    configurable.permissions_for.return_value = discord.Permissions(send_messages=True)
+    assert (await post(panel, "reactionroles/add", data))[1]["error"] == "channel_hidden"
+    cog.bind.assert_not_awaited()
+    configurable.permissions_for.return_value = READ_ONLY
+    assert (await post(panel, "reactionroles/add", data))[0] == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delete_message", [True, False])
+async def test_announcements_are_only_deleted_where_the_member_may_write(panel, target, delete_message):
+    message_id = (await announce(panel, content="Hallo", image=OLD))[1]["id"]
+    sent = target.fetch_message.return_value
+    data = {"id": message_id, "delete_message": delete_message}
+    target.permissions_for.return_value = discord.Permissions(send_messages=True)
+    assert (await post(panel, "announce/delete", data))[1]["error"] == "channel_forbidden"
+    sent.delete.assert_not_awaited()
+    assert len(list((panel.static / "announce").iterdir())) == 1
+    del panel.guild.channels[8]  # Channel gelöscht: Der Eintrag muss trotzdem weg können
+    assert (await post(panel, "announce/delete", data))[0] == 200
+    assert panel.cog.db.list_announcements(111) == [] and not list((panel.static / "announce").iterdir())
 
 
 def test_the_bot_never_mentions_roles_or_everyone_by_default():

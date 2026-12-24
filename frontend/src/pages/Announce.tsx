@@ -391,7 +391,7 @@ export default function Announce() {
                 if (existingImage) setRemoveImage(true);
               }}
               label="Bild"
-              limit={asEmbed ? undefined : "max. 10 MB (ab Boost-Level 2: 50 MB)"}
+              limit={asEmbed ? "max. 50 MB" : "max. 10 MB (ab Boost-Level 2: 50 MB)"}
             />
           </div>
 

@@ -8,11 +8,12 @@ import time
 from aiohttp import web
 
 # --- Rate-Limiting (einfaches Fixed-Window pro IP) --------------------------
-# Schützt OAuth- und API-Endpunkte vor Flooding. Bewusst grob: ergänzt (ersetzt
+# Schützt OAuth-, API- und Transcript-Endpunkte vor Flooding. Bewusst grob: ergänzt (ersetzt
 # nicht) den feineren GAME_REQUEST_COOLDOWN.
 RATE_LIMITS = {
     "auth": (30, 300),
     "api": (300, 60),
+    "transcript": (30, 60),
 }
 _rate_state: dict[tuple[str, str], tuple[float, int]] = {}
 _PRUNE_INTERVAL = 60
@@ -35,6 +36,8 @@ def rate_bucket(path: str) -> str | None:
         return "auth"
     if path.startswith("/api/"):
         return "api"
+    if path.startswith("/t/"):  # ohne Login erreichbar und bei langen Tickets teuer
+        return "transcript"
     return None
 
 
@@ -148,3 +151,13 @@ async def cache_compress_middleware(request: web.Request, handler):
     if compressible and not partial:
         resp.enable_compression()
     return resp
+
+
+async def never_cache_errors(_request: web.Request, response: web.StreamResponse) -> None:
+    """Fehlerseiten nicht zwischenspeichern, sonst fehlt ein Bild noch, wenn es längst wieder da ist.
+
+    Dateiantworten merken erst beim Senden, dass die Datei fehlt. Deshalb läuft das als
+    ``on_response_prepare``-Signal und nicht in der Middleware.
+    """
+    if response.status >= 400:
+        response.headers["Cache-Control"] = "no-store"

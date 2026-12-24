@@ -195,6 +195,16 @@ async def test_cards_can_be_edited_from_another_server_without_touching_other_fi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("url", ["https://cdn.test/static/" + "a" * 300 + ".png", "https://cdn.test/static/%00.png"])
+async def test_a_card_with_an_unusual_external_image_does_not_block_deleting(panel, url):
+    panel.cog.db.add_custom_card(0, "fremd", "Fremd", "rare", url, "Spiel")
+    card_id = (await upload(panel, "cards/add", **KINDS[0][1]))[1]["id"]
+    for card in (card_id, "fremd"):
+        assert (await post(panel, "cards/delete", {"card_id": card}))[0] == 200
+    assert files(panel) == [] and panel.cog.db.list_custom_cards(0) == []
+
+
+@pytest.mark.asyncio
 async def test_names_are_limited_so_discord_menus_keep_working(panel):
     long = "a" * 101
     for path, fields in (
@@ -207,3 +217,21 @@ async def test_names_are_limited_so_discord_menus_keep_working(panel):
     assert (await post(panel, "games/add", {"game": long}))[1]["error"] == "too_long"
     status, _body = await upload(panel, "cards/add", game="b" * 100, name="a" * 100, rarity="rare")
     assert status == 200 and files(panel)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["game", "yami"])
+async def test_a_fused_card_shows_its_image_after_a_domain_change(panel, kind):
+    db = panel.cog.db
+    for name, rarity in (("low", "common"), ("high", "uncommon")):
+        url = f"https://frueher.test/static/yami/{name}.webp"
+        if kind == "game":
+            db.add_custom_card(111, name, name, rarity, url, "spiel")
+        else:
+            db.add_server_card(111, name, name, rarity, url)
+    for _ in range(5):
+        db.add_card(111, 42, "low") if kind == "game" else db.add_server_card_owned(111, 42, "low")
+    response = await panel.client.post("/api/u/111/fuse", json={"kind": kind, "game": "spiel", "rarity": "common"}, headers=panel.client.csrf)
+    body = await response.json()
+    assert response.status == 200, body
+    assert body["result"]["url"] == "/static/yami/high.webp"

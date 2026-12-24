@@ -207,6 +207,14 @@ export const UPLOAD_ERRORS: Record<string, string> = {
   thread_archived: "Der Thread ist archiviert. Öffne ihn in Discord wieder und versuche es dann noch einmal.",
   discord_busy: "Discord hat gerade eine Störung. Versuche es gleich noch einmal.",
   reaction_rejected: "Discord hat die Reaktion abgelehnt. Prüfe Nachrichten-ID und Emoji.",
+  image_size: "Das Bild ist zu groß. Als Anhang erlaubt Discord 10 MB (ab Boost-Level 2: 50 MB), im Embed gehen bis zu 50 MB und 50 Megapixel.",
+  avatar_size: "Das Bild ist zu groß. Für Avatare erlaubt Discord höchstens 10 MB.",
+  storage_full: "Der Platz für Nachrichtenbilder ist voll (500 MB pro Server). Lösche zuerst ältere Nachrichten mit Bild.",
+  upload_busy: "Es werden schon mehrere Bilder von dir hochgeladen. Warte kurz, bis sie fertig sind.",
+  delete_failed: "Discord hat die Nachricht gerade nicht gelöscht. Versuche es gleich noch einmal.",
+  delete_forbidden: "Yami kommt nicht mehr an die Nachricht. Gib dem Bot im Channel „Kanal anzeigen“ und „Nachrichtenverlauf anzeigen“ und versuche es noch einmal.",
+  channel_hidden: "Diesen Channel kannst du selbst nicht sehen, deshalb nutzt Yami ihn auch nicht für dich.",
+  discord_down: "Discord antwortet gerade nicht. Versuche es in ein paar Minuten noch einmal.",
 };
 
 export function errText(e: unknown): string {

@@ -126,6 +126,7 @@ export default function BotProfile() {
               onRemove={removeAvatar}
               label="Avatar"
               aspect="aspect-square"
+              limit="max. 10 MB"
             />
           </div>
           {!avatar && data.global_avatar && (

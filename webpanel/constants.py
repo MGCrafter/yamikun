@@ -20,6 +20,11 @@ SESSION_COOKIE = "ot_session"
 STATE_COOKIE = "ot_oauth_state"
 SESSION_TTL = 60 * 60 * 8  # 8 Stunden
 MAX_UPLOAD = 70 * 1024 * 1024  # 70 MB
+# Bilder in Nachrichten. Als Anhang gilt zusätzlich Discords Grenze für den Server.
+ANNOUNCE_IMAGE_MAX = 50 * 1024 * 1024
+ANNOUNCE_STORAGE_MAX = 500 * 1024 * 1024  # alle Nachrichtenbilder eines Servers zusammen
+AVATAR_MAX = 10 * 1024 * 1024  # mehr nimmt Discord nicht an
+MAX_PARALLEL_UPLOADS = 3  # je Person
 # Mindestabstand zwischen zwei Spiel-Anfragen desselben Users (Sekunden).
 # Verhindert, dass jemand die WebOwner mit DMs/API-Calls flutet (token-sparsam).
 GAME_REQUEST_COOLDOWN = 5 * 60
@@ -31,6 +36,7 @@ EMBED_TITLE_MAX = 256
 EMBED_DESC_MAX = 4096
 NICK_MAX = 32
 NAME_MAX = 100  # Karten- und Spielnamen stehen in Discord-Auswahllisten
+EMOJI_MAX = 100  # das längste Server-Emoji <a:name:id> hat 57 Zeichen
 COIN_AMOUNT_MAX = 1_000_000_000
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -93,6 +99,7 @@ header h1{{margin:0 0 6px;font-size:1.5rem}}
 .atts{{margin-top:6px;display:flex;flex-wrap:wrap;gap:8px}}
 .att-img{{max-width:320px;max-height:260px;border-radius:10px;border:1px solid var(--bd)}}
 .att-file{{display:inline-block;background:var(--surf2);border:1px solid var(--bd);border-radius:8px;padding:8px 12px;color:#a78bfa;text-decoration:none}}
+.att-gone{{color:var(--mut);border-style:dashed}}
 .empty{{color:var(--mut);text-align:center;padding:40px}}
 footer{{margin-top:30px;text-align:center;color:var(--mut);font-size:.8rem}}
 </style></head><body><div class="wrap">
