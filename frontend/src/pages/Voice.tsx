@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useParams } from "react-router-dom";
-import { api, errText } from "../lib/api";
+import { api, ApiError, errText } from "../lib/api";
 import { useApiData } from "../lib/useApiData";
 import { knownId, useServerForm } from "../lib/useServerForm";
 import { useToast } from "../components/ui/Toast";
@@ -66,9 +66,11 @@ export default function Voice() {
           voice_channels: [...data.voice_channels.filter((c) => c.id !== lobby.id), lobby],
         });
       } else {
-        patch({ enabled, ...(deleteLobby ? { lobby_id: null, lobby_name: null } : {}) });
+        patch({ enabled, ...(deleteLobby && !r.lobby_error ? { lobby_id: null, lobby_name: null } : {}) });
       }
-      push("ok", enabled ? "Join-to-Create wurde eingerichtet." : "Voice-System wurde deaktiviert.");
+      if (r.lobby_error) {
+        push("err", `Voice ist aus, aber die Lobby ist noch da. ${errText(new ApiError(200, r.lobby_error))}`);
+      } else push("ok", enabled ? "Join-to-Create wurde eingerichtet." : "Voice-System wurde deaktiviert.");
       void reload();
     } catch (err) {
       push("err", errText(err));

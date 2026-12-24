@@ -2141,12 +2141,16 @@ class WebPanelCog(commands.Cog):
         # Zuerst abschalten: Das muss auch klappen, wenn sich die Lobby nicht löschen lässt.
         self.db.set_voice_config(gid, **{**current, "enabled": False})
         if delete_lobby and isinstance(lobby, discord.VoiceChannel):
+            # Abgeschaltet ist schon: Ein Fehlerstatus sähe aus, als wäre nichts passiert.
             try:
                 await lobby.delete(reason=f"Voice-System im WebPanel deaktiviert durch {sess['user_id']}")
+            except discord.NotFound:
+                pass
             except discord.Forbidden:
-                raise self._err(web.HTTPForbidden, "bot_missing_voice_permissions")
-            except discord.HTTPException:
-                raise self._err(web.HTTPBadGateway, "discord_voice_disable_failed")
+                return web.json_response({"ok": True, "lobby_error": "bot_missing_voice_permissions"})
+            except (discord.HTTPException, aiohttp.ClientError, OSError) as exc:
+                logger.warning("Voice-Lobby %s konnte nicht gelöscht werden: %s", lobby.id, exc)
+                return web.json_response({"ok": True, "lobby_error": "discord_voice_disable_failed"})
             self.db.set_voice_config(gid, **{**current, "enabled": False, "lobby_id": None})
         return web.json_response({"ok": True})
 
