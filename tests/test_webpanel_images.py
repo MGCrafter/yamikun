@@ -90,8 +90,9 @@ async def test_webpanel_start_does_not_wait_for_slow_card_migration(tmp_path, mo
     release_migration = asyncio.Event()
 
     class FakeRunner:
-        def __init__(self, _app):
-            pass
+        def __init__(self, _app, **options):
+            # Offene Overlay-Anfragen dürfen das Beenden nicht aufhalten.
+            assert options == {"shutdown_timeout": 2.0}
 
         async def setup(self):
             pass

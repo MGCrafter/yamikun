@@ -269,7 +269,9 @@ class WebPanelCog(commands.Cog):
         self._twitch_panel.register(app)
         register_routes(app, self, static_dir=STATIC_DIR, assets_dir=ASSETS_DIR)
 
-        self._runner = web.AppRunner(app)
+        # OBS-Overlays halten Anfragen bis zu 15 Sekunden offen. So lange darf das Beenden
+        # nicht warten, sonst bricht `docker stop` ab, bevor Discord sauber getrennt ist.
+        self._runner = web.AppRunner(app, shutdown_timeout=2.0)
         await self._runner.setup()
         site = web.TCPSite(self._runner, self.host, self.port)
         await site.start()
@@ -2591,6 +2593,15 @@ class WebPanelCog(commands.Cog):
 
     # --- SPA-Auslieferung -----------------------------------------------------
 
+    @staticmethod
+    def _frontend_file(rel: str) -> Path | None:
+        """Datei aus dem Frontend-Build oder None. Pfade außerhalb von dist zählen nicht."""
+        try:
+            candidate = (FRONTEND_DIST / rel).resolve()
+            return candidate if FRONTEND_DIST in candidate.parents and candidate.is_file() else None
+        except (OSError, ValueError):  # zu langer Name oder Nullbyte
+            return None
+
     async def h_spa(self, request: web.Request) -> web.StreamResponse:
         """Liefert statische Frontend-Dateien bzw. index.html (Client-Routing).
 
@@ -2603,19 +2614,13 @@ class WebPanelCog(commands.Cog):
         # Fehlende Build-Assets (z. B. ein veralteter Chunk nach einem Deploy)
         # dürfen NICHT die index.html bekommen — sonst erhält der Browser HTML
         # statt JS und die Lazy-Imports brechen still. Lieber sauber 404.
+        file = self._frontend_file(rel)
+        if file is not None:
+            return web.FileResponse(file)
         if rel.startswith("appassets/"):
-            candidate = (FRONTEND_DIST / rel).resolve()
-            if (FRONTEND_DIST in candidate.parents) and candidate.is_file():
-                return web.FileResponse(candidate)
             raise self._err(web.HTTPNotFound, "not_found")
 
         if FRONTEND_DIST.is_dir():
-            if rel:
-                candidate = (FRONTEND_DIST / rel).resolve()
-                # Path-Traversal verhindern: muss innerhalb von dist liegen.
-                if (candidate == FRONTEND_DIST or FRONTEND_DIST in candidate.parents) \
-                        and candidate.is_file():
-                    return web.FileResponse(candidate)
             index = FRONTEND_DIST / "index.html"
             if index.is_file():
                 return web.FileResponse(index)

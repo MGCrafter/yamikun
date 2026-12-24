@@ -41,6 +41,11 @@ Domain aktivieren. Im Discord Developer Portal den Redirect
 `https://deine-domain.example/callback` eintragen. Weitere Variablen, Intents und
 Berechtigungen: [Einrichtung](setup.md) und [`.env.example`](../.env.example).
 
+`WEB_TRUSTED_PROXIES` legt fest, wie viele eigene Reverse-Proxys vor dem Panel
+stehen. Danach bestimmt das Rate-Limit die Adresse des Besuchers. Der Standard `1`
+passt für CapRover. Liegt zusätzlich ein Proxy wie Cloudflare davor, `2` eintragen,
+sonst teilen sich alle Besucher ein gemeinsames Limit. Ohne Proxy `0` setzen.
+
 Für Twitch Live werden `TWITCH_CLIENT_ID` und `TWITCH_CLIENT_SECRET` benötigt.
 Für den Chatbot sind weitere Schlüssel und der Twitch-Redirect nötig; siehe
 [Twitch-Chatbot](twitch-chat.md). Den `TWITCH_TOKEN_KEY` über Deployments hinweg

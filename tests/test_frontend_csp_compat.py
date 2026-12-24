@@ -25,6 +25,8 @@ async def test_csp_allows_declared_external_font_sources():
 
     assert "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com" in csp
     assert "font-src 'self' data: https://fonts.gstatic.com" in csp
+    # Die Bildvorschau auf der Nachrichtenseite nutzt URL.createObjectURL (blob:).
+    assert "img-src 'self' data: blob: https:" in csp
 
 
 def test_frontend_index_has_no_inline_scripts_or_event_handlers_blocked_by_csp():
