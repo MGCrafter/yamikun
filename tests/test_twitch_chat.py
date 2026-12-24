@@ -464,6 +464,30 @@ def test_automod_blocks_before_commands_and_exempts_mods(store, cfg, text, reaso
     assert run(engine, "!daily", uid="999", message_id="bot") == {}
 
 
+@pytest.mark.parametrize("text", [
+    "Das war gut.Aber egal", "Alles gut.danke dir", "Super.Weiter so", "haha.lol", "gut gespielt.gg", "geht.so",
+    "um 20.30 Uhr", "z.B. so", "warte...na gut", "Node.js ist ok", "Ja.Es läuft", "geiler.stream heute",
+])
+def test_link_filter_allows_sentences_without_a_space_after_the_period(store, text):
+    store.configure("100", True, {**DEFAULTS, "automod_enabled": True, "block_links": True})
+    assert run(Engine(store, "999"), text) == {}
+
+
+@pytest.mark.parametrize("text", [
+    "https://irgendwas.foo", "www.irgendwas.foo", "Example.COM", "geh auf example.com!", "(example.de)", "schau example.com, los",
+    "discord.gg/abc123", "youtu.be/abc", "t.me/kanal", "twitch.tv/yami", "sub.example.co.uk", "müller.de", "mail an a@example.org",
+])
+def test_link_filter_blocks_links_with_and_without_a_protocol(store, text):
+    store.configure("100", True, {**DEFAULTS, "automod_enabled": True, "block_links": True})
+    assert run(Engine(store, "999"), text)["moderate"]["reason"] == "Linkfilter"
+
+
+@pytest.mark.parametrize("prefix", ["!", "!!", "?", "$"])
+def test_command_errors_show_the_configured_prefix_once(store, prefix):
+    store.configure("100", True, {**DEFAULTS, "prefix": prefix})
+    assert run(Engine(store, "999"), f"{prefix}pay x")["reply"].endswith(f" {prefix}pay @name betrag")
+
+
 def test_spam_window_expires(store):
     engine = Engine(store, "999")
     store.configure("100", True, {**DEFAULTS, "automod_enabled": True})

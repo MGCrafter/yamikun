@@ -20,6 +20,7 @@ function BrowserSource({ source, accessKey }: { source: Source; accessKey: strin
   const [exiting, setExiting] = useState(false);
   const [now, setNow] = useState(Date.now() / 1000);
   const [offset, setOffset] = useState(0);
+  const [outdated, setOutdated] = useState(false);
 
   useEffect(() => {
     let stopped = false;
@@ -27,6 +28,7 @@ function BrowserSource({ source, accessKey }: { source: Source; accessKey: strin
     let timer: number | undefined;
     let revision: number | undefined;
     let cursor: number | undefined;
+    let build: string | null = null;
     let backoff = 1000;
     async function read() {
       const controller = new AbortController();
@@ -49,9 +51,13 @@ function BrowserSource({ source, accessKey }: { source: Source; accessKey: strin
           delay = 15000;
         } else if (response.ok) {
           backoff = 1000;
-          if (response.status !== 204) {
-            const next: Feed = await response.json();
-            if (stopped || next.source !== source) return;
+          const version = response.headers.get("X-Overlay-Version");
+          const next: Feed | null = response.status === 204 ? null : await response.json();
+          if (stopped) return;
+          build ??= version;
+          if (version && version !== build) setOutdated(true);
+          if (next) {
+            if (next.source !== source) return;
             revision = next.revision;
             cursor = next.cursor;
             const localNow = Date.now() / 1000;
@@ -87,6 +93,11 @@ function BrowserSource({ source, accessKey }: { source: Source; accessKey: strin
   }, [source]);
 
   const active = queue[0];
+  useEffect(() => {
+    // Finish queued alerts first: a reloaded source does not replay them.
+    if (outdated && !active) location.reload();
+  }, [outdated, active]);
+
   const alertConfig = feed?.source === "alerts" && feed.settings.enabled ? feed.settings : null;
   const duration = alertConfig?.duration;
 

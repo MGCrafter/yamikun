@@ -62,29 +62,33 @@
 .ov-alert-title { font-weight: 750; }
 .ov-event-label { color: var(--ov-accent); font-size: .64em; font-weight: 700; }
 .ov-alert .ov-event-label { margin-bottom: .28em; }
+/* Messages that do not fit completely wrap into a second column outside the visible area. */
 .ov-chat {
   display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
+  flex-flow: column-reverse wrap;
+  align-content: flex-start;
   gap: .35em;
   width: 100%;
-  min-height: 0;
-  max-height: 100%;
+  height: 100%;
   overflow: hidden;
   overflow: clip;
 }
+.ov-frame[data-position^="top"] .ov-chat { justify-content: flex-end; }
+.ov-frame:is([data-position="left"], [data-position="center"], [data-position="right"]) .ov-chat { justify-content: center; }
+.ov-chat-row { display: flex; flex: none; width: 100%; max-height: 100%; }
+.ov-frame:is([data-position="top"], [data-position="center"], [data-position="bottom"]) .ov-chat-row { justify-content: center; }
+.ov-frame[data-position$="right"] .ov-chat-row { justify-content: flex-end; }
 .ov-chat-message {
-  flex-shrink: 0;
-  align-self: flex-start;
   min-width: 0;
   max-width: 100%;
+  overflow: hidden;
   overflow-wrap: anywhere;
   padding: .43em .65em;
   border-inline-start: 2px solid var(--ov-accent);
   white-space: pre-wrap;
 }
 .ov-chat-author strong { color: var(--ov-accent); margin-inline-end: .15em; }
-.ov-chat[data-layout="block"] .ov-chat-message { align-self: stretch; }
+.ov-chat[data-layout="block"] .ov-chat-message { width: 100%; }
 .ov-chat[data-layout="block"] .ov-chat-author,
 .ov-chat[data-layout="block"] .ov-chat-text { display: block; }
 .ov-chat[data-layout="block"] .ov-chat-author { margin-block-end: .23em; font-size: .88em; }

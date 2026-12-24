@@ -278,7 +278,7 @@ def badge_images(data):
             if not isinstance(version, dict):
                 continue
             key = badge_key(group.get("set_id"), version.get("id"))
-            url = version.get("image_url_2x") or version.get("image_url_1x")
+            url = version.get("image_url_4x") or version.get("image_url_2x") or version.get("image_url_1x")
             if not key or not isinstance(url, str) or not url.startswith("https://") or len(url) > 1024:
                 continue
             title = version.get("title")
@@ -293,7 +293,8 @@ def chat_payload(event, bot_id, prefix):
         return None
     parts = []
     fragments = event["message"].get("fragments")
-    if isinstance(fragments, list) and 0 < len(fragments) <= 100:
+    # Twitch limits messages to 500 characters. Spaces between emotes are separate fragments.
+    if isinstance(fragments, list) and 0 < len(fragments) <= 500:
         for fragment in fragments:
             if not isinstance(fragment, dict) or not isinstance(fragment.get("text"), str):
                 continue
@@ -364,7 +365,11 @@ class OverlayStore:
     def settings(widget, row=None):
         config = deepcopy(DEFAULTS[widget])
         if row:
-            config.update(json.loads(row["settings"]))
+            saved = json.loads(row["settings"])
+            config.update(saved)
+            if widget == "chat":
+                # Sources from before badges existed keep their look until the streamer enables them.
+                config["show_badges"] = saved.get("show_badges", False)
             if widget == "alerts":
                 for group in ("events", "rewards"):
                     config[group] = {key: with_sound_mode(design, {}) for key, design in config[group].items()}

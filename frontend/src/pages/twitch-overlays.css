@@ -67,6 +67,7 @@
 .studio-preview-bar p { margin-top: .15rem; color: var(--muted); font-size: .79rem; }
 .studio-stage {
   position: relative;
+  width: 100%;
   min-height: 245px;
   height: clamp(245px, 30vw, 385px);
   overflow: hidden;
