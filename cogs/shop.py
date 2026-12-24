@@ -30,7 +30,9 @@ LUCK_PRICE = 20000
 LUCK_CHARGES = 5
 XP_PRICE = 10000
 XP_DURATION = 3600  # Sekunden (1 Stunde)
-MAX_SHOP_GAMES = 30  # mehr Spiel-Booster passen nicht in ein Embed (6000 Zeichen)
+# Mehr Spiel-Booster passen nicht in ein Embed (6000 Zeichen).
+MAX_SHOP_GAMES = 30
+MAX_SHOP_CHARS = 4500
 
 
 def _fmt(n: int) -> str:
@@ -101,8 +103,10 @@ class ShopCog(commands.Cog):
                 f"{_fmt(GAMECARD_PACK['price'])} {coin} ({GAMECARD_PACK['cards']} Karten)"
                 for g in games[:MAX_SHOP_GAMES]
             ]
-            if len(games) > MAX_SHOP_GAMES:
-                game_lines.append(f"… und {len(games) - MAX_SHOP_GAMES} weitere Spiele")
+            while sum(map(len, game_lines)) > MAX_SHOP_CHARS:
+                game_lines.pop()
+            if len(games) > len(game_lines):
+                game_lines.append(f"… und {len(games) - len(game_lines)} weitere Spiele")
             game_lines.append(
                 "Kaufen mit `/booster buygame spiel:<Spiel>`, öffnen mit `/booster opengame`.\n"
                 "_Oder einfach durchs Spielen erspielen!_"

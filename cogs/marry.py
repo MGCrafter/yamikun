@@ -16,6 +16,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from cogs.nekos import fetch_gif_file
+from cogs.pages import send_pages
 
 logger = logging.getLogger("oaken-tower-bot")
 
@@ -215,10 +216,8 @@ class MarryCog(commands.Cog):
             member = interaction.guild.get_member(other_id)
             name = member.mention if member else f"<@{other_id}>"
             lines.append(f"💍 {name} — seit <t:{int(since)}:D>")
-        embed = discord.Embed(
-            title=f"💖 Ehen von {target.display_name}", description="\n".join(lines), color=0xFF6FA5
-        )
-        await interaction.response.send_message(embed=embed)
+        embed = discord.Embed(title=f"💖 Ehen von {target.display_name}", color=0xFF6FA5)
+        await send_pages(interaction, embed, lines)
 
 
 async def setup(bot: commands.Bot) -> None:

@@ -108,11 +108,12 @@ class Interaction:
         )
         self.followup = SimpleNamespace(send=self._send)
 
-    async def _send(self, content=None, **kwargs) -> None:
+    async def _send(self, content=None, **kwargs) -> Message:
         if self.error is not None:
             raise self.error
         await asyncio.sleep(self.latency)
         self.log.append({"content": content, **kwargs})
+        return Message(self.log)
 
     async def _defer(self, **_kwargs) -> None:
         self.deferred += 1
@@ -147,9 +148,21 @@ def listen(view: discord.ui.View) -> None:
     view._start_listening_from_store(SimpleNamespace(remove_view=lambda _view: None))
 
 
+class Emoji(SimpleNamespace):
+    """Server-Emoji: ``str()`` ergibt wie bei discord.py den Code, den Discord anzeigt."""
+
+    def __str__(self) -> str:
+        return f"<:{self.name}:1234567890123456789>"
+
+
 async def click(item, interaction: Interaction, *, wait: bool = True):
     """Klick über discord.pys eigenen Dispatch. ``wait=False`` lässt ihn parallel laufen."""
     task = item.view._dispatch_item(item, interaction)
     if wait and task is not None:
         await task
     return task
+
+
+async def click_all(*clicks) -> None:
+    """Klicks (Button, Interaction), die alle ankommen, bevor der erste ausgeführt wird."""
+    await asyncio.gather(*[await click(item, interaction, wait=False) for item, interaction in clicks])

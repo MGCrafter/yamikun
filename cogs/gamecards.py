@@ -944,24 +944,17 @@ class GameCardsCog(commands.Cog):
             aliases_by_game.setdefault(game, []).append(alias)
         status = "🟢 aktiv" if self.bot.intents.presences else "🔴 Presence Intent aus"
 
-        def _line(g: str, iv: int, cap: int, emoji: str | None) -> str:
-            from cogs.booster import resolve_booster_emoji
-            em = resolve_booster_emoji(interaction.guild, self.db, g)
-            alias_txt = ""
-            if aliases_by_game.get(g):
-                alias_txt = "\n  ↳ Alias: " + ", ".join(f"`{a}`" for a in aliases_by_game[g])
-            return f"• {em} **{g}** — 1 Booster / {iv} Min · max. {cap}/Tag{alias_txt}"
+        from cogs.booster import resolve_booster_emoji
 
-        text = (
-            "\n".join(_line(g, iv, cap, emoji) for g, iv, cap, emoji in games)
-            if games else "_keine eingetragen_"
-        )
-        embed = discord.Embed(
-            title="🎮 Booster-Belohnungs-Spiele",
-            description=f"{text}\n\nTracking: {status}",
-            color=0x7C3AED,
-        )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        lines: list[str] = []
+        for g, iv, cap, _emoji in games:
+            em = resolve_booster_emoji(interaction.guild, self.db, g)
+            lines.append(f"• {em} **{g}** — 1 Booster / {iv} Min · max. {cap}/Tag")
+            names = [f"`{a}`" for a in aliases_by_game.get(g, [])]
+            lines += [f"  ↳ Alias: {part}" for part in split_text(names, 1000, ", ")]
+        embed = discord.Embed(title="🎮 Booster-Belohnungs-Spiele", color=0x7C3AED)
+        embed.set_footer(text=f"Tracking: {status}")
+        await send_pages(interaction, embed, lines or ["_keine eingetragen_"], ephemeral=True)
 
     @gamereward.command(
         name="addalias",

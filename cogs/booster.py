@@ -521,7 +521,8 @@ class BoosterCog(commands.Cog):
             f"**Spiel-Booster ({_game_of(t)})**: {n}×"
             for t, n in games.items()
         ]
-        await interaction.response.send_message("\n".join(lines), ephemeral=True)
+        embed = discord.Embed(title="📦 Deine Packs", color=0x7C3AED)
+        await send_pages(interaction, embed, lines, ephemeral=True)
 
     @booster.command(name="collection", description="Zeigt deine Yami-Karten-Sammlung.")
     @app_commands.describe(user="Optional: wessen Sammlung? (Standard: du)")

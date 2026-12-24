@@ -173,10 +173,8 @@ class SocialCog(commands.Cog):
             )
             return
         lines = [f"• <@{uid}> — `/friend accept`" for uid in ids]
-        embed = discord.Embed(
-            title="📬 Offene Freundschaftsanfragen", description="\n".join(lines), color=0x7C3AED
-        )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        embed = discord.Embed(title="📬 Offene Freundschaftsanfragen", color=0x7C3AED)
+        await send_pages(interaction, embed, lines, ephemeral=True)
 
     @friend.command(name="list", description="Zeigt deine globalen Freunde und Friendship-Level.")
     @app_commands.describe(user="Optional: wessen Freundesliste? (Standard: du)")
