@@ -8,10 +8,12 @@ Sichtbarkeit, Zugang und Eigentümer ohne Premium-Abonnement verwalten.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import sqlite3
-from typing import Optional
+import time
+from typing import Awaitable, Optional
 
 import discord
 from discord import app_commands
@@ -21,6 +23,18 @@ logger = logging.getLogger("oaken-tower-bot")
 
 DEFAULT_CATEGORY_NAME = "Yami Voice"
 DEFAULT_LOBBY_NAME = "➕ Eigenen Channel erstellen"
+RENAME_TIMEOUT = 8.0  # Discord bremst ab der dritten Umbenennung in 10 Minuten minutenlang
+NEW_CHANNEL_GRACE = 60.0  # frisch erstellte Channels sind leer, bis das Mitglied verschoben ist
+# Ohne eigene Freigabe sperrt sich der Bot mit aus, sobald ein Besitzer seinen Channel
+# sperrt oder versteckt. Dann könnte er ihn weder verwalten noch löschen.
+BOT_ACCESS = {
+    "view_channel": True, "connect": True, "send_messages": True, "embed_links": True,
+    "manage_channels": True, "move_members": True,
+}
+OWNER_ACCESS = {
+    "view_channel": True, "connect": True, "speak": True, "stream": True,
+    "manage_channels": True, "move_members": True,
+}
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _SPACE_RE = re.compile(r"\s+")
 
@@ -42,6 +56,19 @@ def is_join_to_create_trigger(config: dict, channel_id: int | None) -> bool:
         and channel_id is not None
         and channel_id == config.get("lobby_id")
     )
+
+
+def limit_overwrite(
+    guild: discord.Guild, overwrite: discord.PermissionOverwrite
+) -> discord.PermissionOverwrite:
+    """Entfernt Rechte, die der Bot selbst nicht hat; Discord lehnt sonst alles ab."""
+    if guild.me is None:
+        return overwrite
+    own = guild.me.guild_permissions
+    if not own.administrator:
+        own &= ~discord.Permissions(manage_roles=True)  # setzen dürfen das nur Administratoren
+    allow, deny = overwrite.pair()
+    return discord.PermissionOverwrite.from_pair(allow & own, deny & own)
 
 
 class RenameVoiceModal(discord.ui.Modal, title="Voice-Channel umbenennen"):
@@ -277,6 +304,7 @@ class VoiceMasterCog(commands.Cog):
                     ("Connect", permissions.connect),
                     ("ManageChannels", permissions.manage_channels),
                     ("MoveMembers", permissions.move_members),
+                    ("ManageRoles", permissions.manage_roles),
                 )
                 if not allowed
             ]
@@ -311,44 +339,53 @@ class VoiceMasterCog(commands.Cog):
             category = member.guild.get_channel(config["category_id"])
             if not isinstance(category, discord.CategoryChannel):
                 category = getattr(lobby, "category", None)
-            overwrites: dict[
-                discord.Role | discord.Member | discord.Object, discord.PermissionOverwrite
-            ] = {
-                member: discord.PermissionOverwrite(
-                    view_channel=True,
-                    connect=True,
-                    speak=True,
-                    stream=True,
-                    manage_channels=True,
-                    move_members=True,
-                )
-            }
             channel = await member.guild.create_voice_channel(
                 default_voice_name(member.display_name),
                 category=category,
-                overwrites=overwrites,
+                overwrites=self._new_channel_overwrites(member, category),
                 reason=f"Yami Join-to-Create für {member} ({member.id})",
             )
             self.db.add_temp_voice_channel(member.guild.id, channel.id, member.id)
             await member.move_to(channel, reason="Yami Join-to-Create")
-            await self._send_panel(channel, member)
-            await self._audit(
-                member.guild,
-                "temp_voice_create",
-                f"✨ Persönlicher Voice-Channel **{channel.name}** für **{member}** erstellt",
-                actor=member,
-                channel=channel,
-            )
         except (discord.Forbidden, discord.HTTPException) as exc:
             logger.warning("Join-to-Create für %s fehlgeschlagen: %s", member.id, exc)
             if channel is not None:
-                self.db.remove_temp_voice_channel(channel.id)
-                try:
-                    await channel.delete(reason="Join-to-Create fehlgeschlagen")
-                except discord.HTTPException:
-                    pass
+                await self._delete_temp_channel(channel, "Join-to-Create fehlgeschlagen")
+            return
         finally:
+            # Vor Steuerpult und Audit freigeben: Wer sofort zurück in die Lobby geht,
+            # soll wieder einen Channel bekommen.
             self._creation_locks.discard(member.id)
+        await self._send_panel(channel, member)
+        await self._audit(
+            member.guild,
+            "temp_voice_create",
+            f"✨ Persönlicher Voice-Channel **{channel.name}** für **{member}** erstellt",
+            actor=member,
+            channel=channel,
+        )
+
+    @staticmethod
+    def _new_channel_overwrites(
+        member: discord.Member, category: discord.CategoryChannel | None
+    ) -> dict[discord.Role | discord.Member, discord.PermissionOverwrite]:
+        """Rechte der Kategorie plus Zugriff für Bot und Besitzer.
+
+        Discord übernimmt die Kategorie-Rechte nicht mehr, sobald eigene mitgeschickt
+        werden. Ohne sie wäre der Channel auch in privaten Kategorien für alle offen.
+        """
+        overwrites = {
+            target: overwrite
+            for target, overwrite in (category.overwrites.items() if category else ())
+            if isinstance(target, (discord.Role, discord.Member))
+        }
+        for target, access in ((member.guild.me, BOT_ACCESS), (member, OWNER_ACCESS)):
+            if target is not None:
+                overwrites.setdefault(target, discord.PermissionOverwrite()).update(**access)
+        return {
+            target: limit_overwrite(member.guild, overwrite)
+            for target, overwrite in overwrites.items()
+        }
 
     async def _send_panel(self, channel: discord.VoiceChannel, owner: discord.Member) -> None:
         embed = discord.Embed(
@@ -378,61 +415,129 @@ class VoiceMasterCog(commands.Cog):
             return
         if any(not member.bot for member in channel.members):
             return
-        self.db.remove_temp_voice_channel(channel.id)
+        await self._delete_temp_channel(channel, "Yami Voice: temporärer Channel ist leer")
+
+    async def _delete_temp_channel(self, channel: discord.VoiceChannel, reason: str) -> None:
+        """Löscht den Channel; bei Fehlern bleibt der Eintrag für den nächsten Cleanup."""
         try:
-            await channel.delete(reason="Yami Voice: temporärer Channel ist leer")
+            await channel.delete(reason=reason)
         except discord.NotFound:
             pass
         except discord.HTTPException as exc:
             logger.warning("Temporärer Voice-Channel %s konnte nicht gelöscht werden: %s", channel.id, exc)
+            return
+        self.db.remove_temp_voice_channel(channel.id)
+
+    async def _apply(self, interaction: discord.Interaction, change: Awaitable, success: str) -> None:
+        """Antwortet zuerst und ändert dann: Discord kann Änderungen länger als 3 s bremsen."""
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await change
+        except asyncio.TimeoutError:
+            success = (
+                "⏳ Discord erlaubt nur zwei Namensänderungen in 10 Minuten. "
+                "Versuch es später noch mal."
+            )
+        except discord.Forbidden:
+            success = (
+                "⚠️ Mir fehlen Rechte für diesen Channel. Ich brauche **Kanäle verwalten** "
+                "und **Rollen verwalten**."
+            )
+        except discord.HTTPException:
+            logger.exception("Voice-Änderung fehlgeschlagen.")
+            success = "⚠️ Discord hat die Änderung abgelehnt. Versuch es gleich noch mal."
+        await interaction.followup.send(
+            success, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+        )
 
     async def rename_owned_channel(self, interaction: discord.Interaction, name: str) -> None:
         channel, _row = await self.require_owner(interaction)
         if channel is None:
             return
         cleaned = clean_voice_name(name)
-        await channel.edit(name=cleaned, reason=f"Voice-Name durch {interaction.user}")
-        await interaction.response.send_message(f"✅ Channel heißt jetzt **{cleaned}**.", ephemeral=True)
+        await self._apply(
+            interaction,
+            asyncio.wait_for(
+                channel.edit(name=cleaned, reason=f"Voice-Name durch {interaction.user}"),
+                RENAME_TIMEOUT,
+            ),
+            f"✅ Channel heißt jetzt **{cleaned}**.",
+        )
 
     async def set_owned_limit(self, interaction: discord.Interaction, limit: int) -> None:
         channel, _row = await self.require_owner(interaction)
         if channel is None:
             return
-        await channel.edit(user_limit=limit, reason=f"Voice-Limit durch {interaction.user}")
         text = "unbegrenzt" if limit == 0 else str(limit)
-        await interaction.response.send_message(f"✅ User-Limit: **{text}**.", ephemeral=True)
+        await self._apply(
+            interaction,
+            channel.edit(user_limit=limit, reason=f"Voice-Limit durch {interaction.user}"),
+            f"✅ User-Limit: **{text}**.",
+        )
+
+    @staticmethod
+    def _is_closed(channel: discord.VoiceChannel, permission: str) -> bool:
+        """True, wenn @everyone das Recht fehlt und es auch keine Rolle mehr freigibt."""
+        default_role = channel.guild.default_role
+        return getattr(channel.overwrites_for(default_role), permission) is False and not any(
+            isinstance(target, discord.Role) and getattr(overwrite, permission)
+            for target, overwrite in channel.overwrites.items()
+        )
+
+    async def _set_channel_access(
+        self, channel: discord.VoiceChannel, permission: str, closed: bool, reason: str
+    ) -> None:
+        """Sperrt ein Recht für alle oder stellt den Stand der Kategorie wieder her."""
+        guild = channel.guild
+        if guild.me is not None:
+            current = channel.overwrites_for(guild.me)
+            wanted = channel.overwrites_for(guild.me)
+            wanted.update(**BOT_ACCESS)
+            wanted = limit_overwrite(guild, wanted)
+            if wanted != current:
+                await channel.set_permissions(guild.me, overwrite=wanted, reason=reason)
+
+        values: dict
+        if closed:
+            # Eine Rollen-Freigabe aus der Kategorie würde das Verbot für @everyone aufheben.
+            values = {target: None for target, o in channel.overwrites.items() if getattr(o, permission)}
+            values[guild.default_role] = False
+        else:
+            source = channel.category.overwrites if channel.category else {}
+            values = {target: getattr(o, permission) for target, o in source.items()}
+            values.setdefault(guild.default_role, None)
+        for role, value in values.items():
+            overwrite = channel.overwrites_for(role)
+            if isinstance(role, discord.Role) and getattr(overwrite, permission) is not value:
+                overwrite.update(**{permission: value})
+                await channel.set_permissions(role, overwrite=overwrite, reason=reason)
+
+    async def set_owned_access(
+        self, interaction: discord.Interaction, permission: str, closed: bool | None = None
+    ) -> None:
+        """Sperrt/versteckt den Channel oder gibt ihn frei (None = umschalten)."""
+        channel, _row = await self.require_owner(interaction)
+        if channel is None:
+            return
+        if closed is None:
+            closed = not self._is_closed(channel, permission)
+        text = {
+            ("connect", True): "🔒 Channel gesperrt.",
+            ("connect", False): "🔓 Channel entsperrt.",
+            ("view_channel", True): "👻 Channel versteckt.",
+            ("view_channel", False): "👁️ Channel wieder sichtbar.",
+        }[permission, closed]
+        await self._apply(
+            interaction,
+            self._set_channel_access(channel, permission, closed, f"Yami Voice durch {interaction.user}"),
+            text,
+        )
 
     async def toggle_lock(self, interaction: discord.Interaction) -> None:
-        channel, _row = await self.require_owner(interaction)
-        if channel is None or interaction.guild is None:
-            return
-        current = channel.overwrites_for(interaction.guild.default_role)
-        locked = current.connect is False
-        current.connect = None if locked else False
-        await channel.set_permissions(
-            interaction.guild.default_role,
-            overwrite=current,
-            reason=f"Voice {'entsperrt' if locked else 'gesperrt'} durch {interaction.user}",
-        )
-        await interaction.response.send_message(
-            f"{'🔓 Channel entsperrt.' if locked else '🔒 Channel gesperrt.'}", ephemeral=True
-        )
+        await self.set_owned_access(interaction, "connect")
 
     async def toggle_hidden(self, interaction: discord.Interaction) -> None:
-        channel, _row = await self.require_owner(interaction)
-        if channel is None or interaction.guild is None:
-            return
-        current = channel.overwrites_for(interaction.guild.default_role)
-        hidden = current.view_channel is False
-        current.view_channel = None if hidden else False
-        await channel.set_permissions(
-            interaction.guild.default_role,
-            overwrite=current,
-            reason=f"Voice {'sichtbar' if hidden else 'versteckt'} durch {interaction.user}",
-        )
-        await interaction.response.send_message(
-            f"{'👁️ Channel wieder sichtbar.' if hidden else '👻 Channel versteckt.'}", ephemeral=True
-        )
+        await self.set_owned_access(interaction, "view_channel")
 
     async def claim_channel(self, interaction: discord.Interaction) -> None:
         channel = self._member_voice_channel(interaction)
@@ -451,8 +556,13 @@ class VoiceMasterCog(commands.Cog):
         if not isinstance(interaction.user, discord.Member):
             await interaction.response.send_message("⛔ Nur Servermitglieder können übernehmen.", ephemeral=True)
             return
-        await self._transfer_owner(channel, owner_id, interaction.user)
-        await interaction.response.send_message("👑 Du hast den Channel übernommen.", ephemeral=True)
+        # Sofort eintragen: Klicken zwei gleichzeitig, sieht der zweite den neuen Besitzer.
+        self.db.set_temp_voice_owner(channel.id, interaction.user.id)
+        await self._apply(
+            interaction,
+            self._transfer_owner(channel, owner_id, interaction.user),
+            "👑 Du hast den Channel übernommen.",
+        )
 
     async def _transfer_owner(
         self,
@@ -460,21 +570,20 @@ class VoiceMasterCog(commands.Cog):
         old_owner_id: int,
         new_owner: discord.Member,
     ) -> None:
+        """Tauscht die Channel-Rechte; der Besitzer steht dann schon in der Datenbank."""
         guild = channel.guild
         old_owner = guild.get_member(old_owner_id)
-        if old_owner is not None:
-            await channel.set_permissions(old_owner, overwrite=None, reason="Voice-Besitz übertragen")
-        await channel.set_permissions(
-            new_owner,
-            view_channel=True,
-            connect=True,
-            speak=True,
-            stream=True,
-            manage_channels=True,
-            move_members=True,
-            reason="Voice-Besitz übertragen",
-        )
-        self.db.set_temp_voice_owner(channel.id, new_owner.id)
+        overwrite = channel.overwrites_for(new_owner)
+        overwrite.update(**OWNER_ACCESS)
+        try:
+            if old_owner is not None and old_owner in channel.overwrites:
+                await channel.set_permissions(old_owner, overwrite=None, reason="Voice-Besitz übertragen")
+            await channel.set_permissions(
+                new_owner, overwrite=limit_overwrite(guild, overwrite), reason="Voice-Besitz übertragen"
+            )
+        except discord.HTTPException:
+            self.db.set_temp_voice_owner(channel.id, old_owner_id)
+            raise
 
     async def ensure_voice_setup(
         self,
@@ -484,15 +593,22 @@ class VoiceMasterCog(commands.Cog):
         category_id: int | None = None,
         lobby_id: int | None = None,
         lobby_name: str | None = None,
+        create_lobby: bool = False,
     ) -> tuple[discord.CategoryChannel, discord.VoiceChannel]:
-        """Nutzt eine vorhandene Lobby oder erstellt eine neue und aktiviert Join-to-Create."""
+        """Nutzt eine vorhandene Lobby oder erstellt eine neue und aktiviert Join-to-Create.
+
+        ``create_lobby`` erstellt immer eine neue; die bisherige Lobby bleibt als
+        normaler Channel stehen.
+        """
         config = self.db.get_voice_config(guild.id)
+        if create_lobby:
+            lobby_id = None
         selected_lobby = guild.get_channel(lobby_id) if lobby_id else None
         if lobby_id is not None and not isinstance(selected_lobby, discord.VoiceChannel):
             raise ValueError("lobby_id must reference a voice channel")
 
         lobby = selected_lobby
-        if not isinstance(lobby, discord.VoiceChannel) and config["lobby_id"]:
+        if not isinstance(lobby, discord.VoiceChannel) and config["lobby_id"] and not create_lobby:
             lobby = guild.get_channel(config["lobby_id"])
 
         category = guild.get_channel(category_id) if category_id else None
@@ -631,43 +747,19 @@ class VoiceMasterCog(commands.Cog):
 
     @voice.command(name="lock", description="Sperrt deinen Channel für neue Mitglieder.")
     async def voice_lock(self, interaction: discord.Interaction) -> None:
-        channel, _row = await self.require_owner(interaction)
-        if channel is None or interaction.guild is None:
-            return
-        overwrite = channel.overwrites_for(interaction.guild.default_role)
-        overwrite.connect = False
-        await channel.set_permissions(interaction.guild.default_role, overwrite=overwrite)
-        await interaction.response.send_message("🔒 Channel gesperrt.", ephemeral=True)
+        await self.set_owned_access(interaction, "connect", True)
 
     @voice.command(name="unlock", description="Entsperrt deinen Channel.")
     async def voice_unlock(self, interaction: discord.Interaction) -> None:
-        channel, _row = await self.require_owner(interaction)
-        if channel is None or interaction.guild is None:
-            return
-        overwrite = channel.overwrites_for(interaction.guild.default_role)
-        overwrite.connect = None
-        await channel.set_permissions(interaction.guild.default_role, overwrite=overwrite)
-        await interaction.response.send_message("🔓 Channel entsperrt.", ephemeral=True)
+        await self.set_owned_access(interaction, "connect", False)
 
     @voice.command(name="hide", description="Versteckt deinen Channel für andere.")
     async def voice_hide(self, interaction: discord.Interaction) -> None:
-        channel, _row = await self.require_owner(interaction)
-        if channel is None or interaction.guild is None:
-            return
-        overwrite = channel.overwrites_for(interaction.guild.default_role)
-        overwrite.view_channel = False
-        await channel.set_permissions(interaction.guild.default_role, overwrite=overwrite)
-        await interaction.response.send_message("👻 Channel versteckt.", ephemeral=True)
+        await self.set_owned_access(interaction, "view_channel", True)
 
     @voice.command(name="reveal", description="Macht deinen Channel wieder sichtbar.")
     async def voice_reveal(self, interaction: discord.Interaction) -> None:
-        channel, _row = await self.require_owner(interaction)
-        if channel is None or interaction.guild is None:
-            return
-        overwrite = channel.overwrites_for(interaction.guild.default_role)
-        overwrite.view_channel = None
-        await channel.set_permissions(interaction.guild.default_role, overwrite=overwrite)
-        await interaction.response.send_message("👁️ Channel wieder sichtbar.", ephemeral=True)
+        await self.set_owned_access(interaction, "view_channel", False)
 
     @voice.command(name="permit", description="Erlaubt einem Mitglied Zugriff auf deinen Channel.")
     async def voice_permit(
@@ -676,9 +768,10 @@ class VoiceMasterCog(commands.Cog):
         channel, _row = await self.require_owner(interaction)
         if channel is None:
             return
-        await channel.set_permissions(user, view_channel=True, connect=True)
-        await interaction.response.send_message(
-            f"✅ {user.mention} darf den Channel betreten.", ephemeral=True
+        await self._apply(
+            interaction,
+            channel.set_permissions(user, view_channel=True, connect=True),
+            f"✅ {user.mention} darf den Channel betreten.",
         )
 
     @voice.command(name="reject", description="Entfernt und sperrt ein Mitglied aus deinem Channel.")
@@ -691,11 +784,20 @@ class VoiceMasterCog(commands.Cog):
         if user.id == interaction.user.id:
             await interaction.response.send_message("⛔ Du kannst dich nicht selbst sperren.", ephemeral=True)
             return
-        await channel.set_permissions(user, view_channel=False, connect=False)
-        if user.voice and user.voice.channel and user.voice.channel.id == channel.id:
-            await user.move_to(None, reason=f"Aus Voice entfernt durch {interaction.user}")
-        await interaction.response.send_message(
-            f"🚫 {user.mention} wurde aus dem Channel ausgeschlossen.", ephemeral=True
+        if self.bot.user is not None and user.id == self.bot.user.id:
+            await interaction.response.send_message(
+                "⛔ Mich kannst du nicht aussperren. Sonst kann ich deinen Channel nicht mehr verwalten.",
+                ephemeral=True,
+            )
+            return
+
+        async def reject() -> None:
+            await channel.set_permissions(user, view_channel=False, connect=False)
+            if user.voice and user.voice.channel and user.voice.channel.id == channel.id:
+                await user.move_to(None, reason=f"Aus Voice entfernt durch {interaction.user}")
+
+        await self._apply(
+            interaction, reject(), f"🚫 {user.mention} wurde aus dem Channel ausgeschlossen."
         )
 
     @voice.command(name="transfer", description="Überträgt deinen Channel an ein Mitglied darin.")
@@ -710,9 +812,11 @@ class VoiceMasterCog(commands.Cog):
                 "⛔ Die Person muss als Mensch in deinem Voice-Channel sein.", ephemeral=True
             )
             return
-        await self._transfer_owner(channel, int(row["owner_id"]), user)
-        await interaction.response.send_message(
-            f"👑 {user.mention} ist jetzt Besitzer des Channels.", ephemeral=True
+        self.db.set_temp_voice_owner(channel.id, user.id)
+        await self._apply(
+            interaction,
+            self._transfer_owner(channel, int(row["owner_id"]), user),
+            f"👑 {user.mention} ist jetzt Besitzer des Channels.",
         )
 
     @voice.command(name="claim", description="Übernimmt einen Channel, dessen Besitzer gegangen ist.")
@@ -724,7 +828,10 @@ class VoiceMasterCog(commands.Cog):
         """Bereinigt verwaiste DB-Zeilen und leer gebliebene Channels nach Neustarts."""
         for row in self.db.list_temp_voice_channels():
             guild = self.bot.get_guild(int(row["guild_id"]))
-            channel = guild.get_channel(int(row["channel_id"])) if guild else None
+            # Bei einer Discord-Störung fehlen die Channels nur im Cache.
+            if guild is None or guild.unavailable or time.time() - row["created_at"] < NEW_CHANNEL_GRACE:
+                continue
+            channel = guild.get_channel(int(row["channel_id"]))
             if channel is None:
                 self.db.remove_temp_voice_channel(int(row["channel_id"]))
             elif isinstance(channel, discord.VoiceChannel):
