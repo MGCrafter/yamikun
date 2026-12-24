@@ -105,6 +105,8 @@ class FakeRole:
         self.color = FakeColor(color)
         self._default = default
         self.managed = managed
+        self.mentionable = True
+        self.permissions = discord.Permissions.none()
 
     def is_default(self):
         return self._default

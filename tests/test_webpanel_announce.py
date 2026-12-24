@@ -20,6 +20,7 @@ def channel(panel):
     message = SimpleNamespace(id=900, edit=AsyncMock(), delete=AsyncMock())
     channel = Mock(spec=discord.TextChannel, id=8)
     channel.send, channel.fetch_message = AsyncMock(return_value=message), AsyncMock(return_value=message)
+    channel.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages=True, mention_everyone=True)
     panel.guild.channels[8] = channel
     return channel
 

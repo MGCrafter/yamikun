@@ -22,13 +22,24 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from cogs.pages import send_pages, split_text
-from cogs.permissions import require_global_owner
+from cogs.permissions import global_owner_ids, require_global_owner
 
 logger = logging.getLogger("oaken-tower-bot")
 
 DEFAULT_INTERVAL_MIN = 30  # Minuten pro Karte (Standard für neue Spiele)
 DEFAULT_DAILY_CAP = 12     # max. Karten/Tag (Standard für neue Spiele)
 SETTLE_MINUTES = 10.0
+
+
+def reward_limits(guild: discord.Guild, interval_min: int, daily_cap: int) -> tuple[int, int]:
+    """Wirksames Intervall und Tageslimit eines Servers.
+
+    Booster gelten auf allen Servern. Großzügigere Werte als der Standard zählen deshalb
+    nur auf Servern, die einem globalen Owner gehören.
+    """
+    if guild.owner_id in global_owner_ids():
+        return interval_min, daily_cap
+    return max(interval_min, DEFAULT_INTERVAL_MIN), min(daily_cap, DEFAULT_DAILY_CAP)
 
 RARITIES: dict[str, dict] = {
     "common":    {"label": "Common",    "emoji": "⚪", "color": 0xB0B0B0, "weight": 50},
@@ -608,7 +619,7 @@ class GameCardsCog(commands.Cog):
         catalog = build_game_catalog(self.db, guild.id, game)
         if not catalog:
             return  # keine Karten für dieses Spiel angelegt → Pack wäre leer, nichts vergeben
-        interval_min, daily_cap = self.db.get_reward_game(guild.id, game)
+        interval_min, daily_cap = reward_limits(guild, *self.db.get_reward_game(guild.id, game))
         interval = max(1, interval_min) * 60  # Sekunden pro Booster-Pack
         acc, day, granted_today = self.db.get_playtime(guild.id, member.id, game)
         today = _today()
@@ -893,10 +904,17 @@ class GameCardsCog(commands.Cog):
         intervall: app_commands.Range[int, 1, 1440] = DEFAULT_INTERVAL_MIN,
         tageslimit: app_commands.Range[int, 1, 100] = DEFAULT_DAILY_CAP,
     ) -> None:
+        wanted = (intervall, tageslimit)
+        intervall, tageslimit = reward_limits(interaction.guild, intervall, tageslimit)
         self.db.add_reward_game(interaction.guild_id, spiel, intervall, tageslimit)
         note = "" if self.bot.intents.presences else (
             "\n⚠️ **Presence Intent ist aus** — der Bot kann noch nicht erkennen, wer spielt."
         )
+        if (intervall, tageslimit) != wanted:
+            note += (
+                f"\n⚠️ Booster gelten auf allen Servern. Deshalb sind hier mindestens "
+                f"{DEFAULT_INTERVAL_MIN} Minuten und höchstens {DEFAULT_DAILY_CAP} pro Tag möglich."
+            )
         await interaction.response.send_message(
             f"✅ **{spiel}** eingetragen: 1 Booster pro **{intervall} Min**, max. **{tageslimit}/Tag**.\n"
             f"Lege jetzt Karten an: `/gamereward addcard spiel:{spiel} …` "
@@ -916,7 +934,10 @@ class GameCardsCog(commands.Cog):
 
     @gamereward.command(name="listgames", description="Zeigt alle Belohnungs-Spiele.")
     async def listgames(self, interaction: discord.Interaction) -> None:
-        games = self.db.list_reward_games_full(interaction.guild_id)
+        games = [
+            (game, *reward_limits(interaction.guild, interval, cap), emoji)
+            for game, interval, cap, emoji in self.db.list_reward_games_full(interaction.guild_id)
+        ]
         aliases = self.db.list_reward_game_aliases(interaction.guild_id)
         aliases_by_game: dict[str, list[str]] = {}
         for alias, game in aliases:

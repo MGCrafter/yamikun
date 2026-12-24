@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 import discord
+from discord import app_commands
 
 # Rollen mit diesen Rechten darf der Bot nie zur Selbstbedienung anbieten.
 _PRIVILEGED = discord.Permissions.elevated() | discord.Permissions(
@@ -21,7 +22,27 @@ ROLE_ERRORS = {
         "⛔ Du kannst nur Rollen auswählen, die unter deiner höchsten Rolle stehen, "
         "und brauchst dafür **Rollen verwalten**."
     ),
+    "role_privileged": (
+        "⚠️ Rollen mit Verwaltungs- oder Moderationsrechten vergibt der Bot nicht automatisch. "
+        "Gib sie den Mitgliedern von Hand."
+    ),
 }
+
+
+def guild_permissions_required(**permissions: bool):
+    """Wie ``checks.has_permissions``, zählt aber nur die Rechte auf dem ganzen Server.
+
+    ``has_permissions`` prüft den aktuellen Channel. Dort kann jemand durch eine
+    Channel-Freigabe Rechte haben, die auf dem Server nicht gelten.
+    """
+    def predicate(interaction: discord.Interaction) -> bool:
+        own = interaction.user.guild_permissions
+        missing = [name for name, wanted in permissions.items() if getattr(own, name) != wanted]
+        if missing:
+            raise app_commands.MissingPermissions(missing)
+        return True
+
+    return app_commands.check(predicate)
 
 
 def global_owner_ids() -> set[int]:
@@ -51,9 +72,14 @@ def role_grant_error(guild: discord.Guild, actor: discord.Member, role: discord.
         not actor.guild_permissions.manage_roles or role >= actor.top_role
     ):
         return "role_forbidden"
-    return None
+    return "role_privileged" if is_elevated_role(role) else None
+
+
+def is_elevated_role(role: discord.Role) -> bool:
+    """True für Rollen, mit denen man den Server verwalten oder moderieren kann."""
+    return bool(role.permissions.value & discord.Permissions.elevated().value)
 
 
 def is_privileged_role(role: discord.Role) -> bool:
-    """True für Rollen mit Moderations- oder Verwaltungsrechten."""
+    """Strenger als is_elevated_role, für Rollen, die sich jedes Mitglied selbst geben kann."""
     return bool(role.permissions.value & _PRIVILEGED.value)

@@ -38,7 +38,7 @@ import discord
 from aiohttp import web
 from discord.ext import commands
 
-from cogs.gamecards import RARITIES, RARITY_ORDER, _slug
+from cogs.gamecards import RARITIES, RARITY_ORDER, _slug, reward_limits
 from cogs.booster import _slug as _yami_slug, resolve_booster_emoji
 from cogs.welcome import DEFAULT_WELCOME
 from cogs.boostnotify import DEFAULT_BOOST
@@ -47,6 +47,7 @@ from cogs.leveling import LEVELUP_PLACEHOLDERS
 from cogs.achievements import friend_achievement_payload, user_achievement_payload
 from cogs.audit import CATEGORIES as AUDIT_CATEGORIES
 from cogs.fusion import fuse_game, fuse_yami, fusable_counts, FUSABLE
+from cogs.moderation import arms_banning_honeypot
 from cogs.permissions import global_owner_ids, role_grant_error
 
 from webpanel.constants import (
@@ -410,12 +411,29 @@ class WebPanelCog(commands.Cog):
         self._member_cache[(guild.id, user_id)] = (now + 60, member)
         return member
 
-    async def _require_role_grant(self, sess: dict, guild: discord.Guild, role: discord.Role) -> None:
-        """Wirft, wenn der eingeloggte Admin diese Rolle nicht selbst vergeben dürfte."""
+    async def _acting_member(self, sess: dict, guild: discord.Guild) -> discord.Member:
         member = await self._live_member(guild, sess["user_id"])
         if member is None:
             raise self._err(web.HTTPForbidden, "forbidden")
-        problem = role_grant_error(guild, member, role)
+        return member
+
+    async def _require_permission(self, sess: dict, guild: discord.Guild, name: str) -> None:
+        """Wirft, wenn dem eingeloggten Admin dieses Recht auf dem Server fehlt."""
+        if not getattr((await self._acting_member(sess, guild)).guild_permissions, name):
+            raise self._err(web.HTTPForbidden, f"needs_{name}")
+
+    async def _writer_permissions(
+        self, sess: dict, guild: discord.Guild, channel: discord.abc.GuildChannel
+    ) -> discord.Permissions:
+        """Rechte des Admins im Zielchannel; wirft, wenn er dort selbst nicht schreiben darf."""
+        permissions = channel.permissions_for(await self._acting_member(sess, guild))
+        if not (permissions.view_channel and permissions.send_messages):
+            raise self._err(web.HTTPForbidden, "channel_forbidden")
+        return permissions
+
+    async def _require_role_grant(self, sess: dict, guild: discord.Guild, role: discord.Role) -> None:
+        """Wirft, wenn der eingeloggte Admin diese Rolle nicht selbst vergeben dürfte."""
+        problem = role_grant_error(guild, await self._acting_member(sess, guild), role)
         if problem:
             raise self._err(web.HTTPForbidden if problem == "role_forbidden" else web.HTTPBadRequest, problem)
 
@@ -814,6 +832,8 @@ class WebPanelCog(commands.Cog):
         sess, gid = self._require_guild_api(request)
         games = self.db.list_reward_games_full(gid)  # (g, iv, cap, emoji)
         guild = self.bot.get_guild(gid)
+        if guild is not None:
+            games = [(g, *reward_limits(guild, iv, cap), emoji) for g, iv, cap, emoji in games]
         chan_id = self.db.get_card_channel(gid)
 
         aliases_by_game: dict[str, list[str]] = {}
@@ -857,6 +877,9 @@ class WebPanelCog(commands.Cog):
 
         interval = _intval("interval", 30, 1, 1440)
         cap = _intval("cap", 12, 1, 100)
+        guild = self.bot.get_guild(gid)
+        if guild is not None:
+            interval, cap = reward_limits(guild, interval, cap)
         self.db.add_reward_game(gid, game, interval, cap)
         # Booster-Emote separat setzen (add_reward_game lässt es unangetastet).
         emoji = self._field(data, "emoji").strip(":").strip()
@@ -1272,7 +1295,7 @@ class WebPanelCog(commands.Cog):
         bindings = []
         for channel_id, message_id, emoji, role_id, required_role_id in self.db.list_reaction_roles(gid):
             role = guild.get_role(role_id) if guild else None
-            channel = guild.get_channel(channel_id) if guild else None
+            channel = guild.get_channel_or_thread(channel_id) if guild else None
             req_role = guild.get_role(required_role_id) if guild and required_role_id else None
             bindings.append({
                 "channel_id": str(channel_id),
@@ -1560,8 +1583,11 @@ class WebPanelCog(commands.Cog):
         if guild is not None:
             roles = {r.id: r for r in guild.roles}
             role_ids = [rid for rid in role_ids if rid in roles]
-            # Bereits gespeicherte Rollen bleiben erlaubt, neue muss der Admin selbst vergeben dürfen.
-            for rid in set(role_ids) - set(self.db.get_autoroles(gid)["role_ids"]):
+            # Bereits vergebene Rollen bleiben erlaubt, neue muss der Admin selbst vergeben
+            # dürfen. Beim Einschalten zählen alle als neu.
+            current = self.db.get_autoroles(gid)
+            trusted = set(current["role_ids"]) if current["enabled"] or not enabled else set()
+            for rid in set(role_ids) - trusted:
                 await self._require_role_grant(sess, guild, roles[rid])
         self.db.set_autoroles(gid, enabled, role_ids)
         return web.json_response({"ok": True})
@@ -1737,7 +1763,7 @@ class WebPanelCog(commands.Cog):
             raise self._err(web.HTTPBadRequest, "type")
         return field
 
-    def _announce_fields(self, data, guild: discord.Guild, has_image: bool):
+    def _announce_fields(self, data, guild: discord.Guild, has_image: bool, may_ping):
         """Liest und prüft Text und Pings einer Nachricht.
 
         Liefert (title, content, as_embed, body, role_ids, mentions). ``body`` ist der Text
@@ -1750,7 +1776,7 @@ class WebPanelCog(commands.Cog):
         # Embed nur, wenn es auch Inhalt hätte — sonst normale (Ping-)Nachricht.
         as_embed = self._flag(data, "as_embed") and bool(title or content or has_image)
         # In Embeds pingt Discord nie, dort zählen nur die ausgewählten Rollen.
-        role_ids, ping_prefix, mentions = self._parse_ping(data, guild, "" if as_embed else content)
+        role_ids, ping_prefix, mentions = self._parse_ping(data, guild, "" if as_embed else content, may_ping)
         body = "\n".join(part for part in (ping_prefix, "" if as_embed else content) if part)
         if not (body or as_embed or has_image):
             raise self._err(web.HTTPBadRequest, "empty")
@@ -1769,10 +1795,11 @@ class WebPanelCog(commands.Cog):
         """Ja/Nein-Feld aus einem Formular."""
         return self._field(data, key).lower() in ("1", "true", "on", "yes")
 
-    def _parse_ping(self, data, guild: discord.Guild, content: str):
+    def _parse_ping(self, data, guild: discord.Guild, content: str, may_ping):
         """Rollen, die gepingt werden: ausgewählte und im Text als <@&ID> genannte.
 
-        Nur Rollen dieses Servers zählen, @everyone nie.
+        Nur Rollen dieses Servers zählen, @everyone nie. ``may_ping(role)`` sagt, ob der
+        Absender die Rolle selbst erwähnen dürfte.
         """
         def existing(ids) -> list[int]:
             roles = (guild.get_role(rid) for rid in dict.fromkeys(map(self._parse_id, ids)) if rid)
@@ -1780,7 +1807,10 @@ class WebPanelCog(commands.Cog):
 
         role_ids = existing(part.strip() for part in self._field(data, "ping_roles").split(","))
         ping_prefix = " ".join(f"<@&{rid}>" for rid in role_ids)
-        allowed = dict.fromkeys(role_ids + existing(re.findall(r"<@&(\d+)>", content)))
+        if not all(may_ping(guild.get_role(rid)) for rid in role_ids):
+            raise self._err(web.HTTPForbidden, "ping_forbidden")
+        in_text = [rid for rid in existing(re.findall(r"<@&(\d+)>", content)) if may_ping(guild.get_role(rid))]
+        allowed = dict.fromkeys(role_ids + in_text)
         mentions = discord.AllowedMentions(
             everyone=False, users=True, roles=[discord.Object(id=rid) for rid in allowed] or False,
         )
@@ -1845,9 +1875,10 @@ class WebPanelCog(commands.Cog):
         channel = guild.get_channel(self._id_field(data, "channel_id") or 0)
         if not isinstance(channel, discord.abc.Messageable):
             raise self._err(web.HTTPBadRequest, "bad_channel")
+        permissions = await self._writer_permissions(sess, guild, channel)
         upload = self._announce_upload(data)
         title, content, as_embed, body, role_ids, mentions = self._announce_fields(
-            data, guild, upload is not None
+            data, guild, upload is not None, lambda role: role.mentionable or permissions.mention_everyone
         )
         color_hex = self._norm_hex(self._field(data, "color"))
         image_url = self._save_announce_image(gid, upload) if upload else None
@@ -1887,6 +1918,7 @@ class WebPanelCog(commands.Cog):
         channel = guild.get_channel(row["channel_id"])
         if not isinstance(channel, discord.abc.Messageable):
             raise self._err(web.HTTPBadRequest, "bad_channel")
+        permissions = await self._writer_permissions(sess, guild, channel)
         try:
             message = await channel.fetch_message(row["message_id"])
         except discord.NotFound:
@@ -1901,8 +1933,10 @@ class WebPanelCog(commands.Cog):
         upload = self._announce_upload(data)
         old_url = row["image_url"]
         kept_url = None if upload or self._flag(data, "remove_image") else old_url
+        kept_roles = str(row["ping_roles"] or "").split(",")  # Bearbeiten pingt nicht erneut
         title, content, as_embed, body, role_ids, mentions = self._announce_fields(
-            data, guild, bool(upload or kept_url)
+            data, guild, bool(upload or kept_url),
+            lambda role: role.mentionable or permissions.mention_everyone or str(role.id) in kept_roles,
         )
         color_hex = self._norm_hex(self._field(data, "color"))
         new_url = self._save_announce_image(gid, upload) if upload else None
@@ -1991,6 +2025,10 @@ class WebPanelCog(commands.Cog):
         except (TypeError, ValueError, OverflowError):
             raise self._err(web.HTTPBadRequest, "bad_request")
         delete_seconds = min(604800, max(0, delete_seconds))
+        after = {"enabled": bool(data.get("enabled")), "honeypot_ban": bool(data.get("honeypot_ban", True)),
+                 "honeypot_channel_ids": channel_ids}
+        if guild is not None and arms_banning_honeypot(self.db.get_automod_config(gid), after):
+            await self._require_permission(sess, guild, "ban_members")
         self.db.set_automod_config(
             gid,
             enabled=bool(data.get("enabled")),
@@ -2061,6 +2099,7 @@ class WebPanelCog(commands.Cog):
         guild = self.bot.get_guild(gid)
         if guild is None:
             raise self._err(web.HTTPNotFound, "guild_not_found")
+        await self._require_permission(sess, guild, "manage_channels")
         enabled = bool(data.get("enabled"))
         current = self.db.get_voice_config(gid)
         if enabled:

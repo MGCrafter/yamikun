@@ -18,7 +18,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from cogs.permissions import ROLE_ERRORS, role_grant_error
+from cogs.permissions import ROLE_ERRORS, is_elevated_role, role_grant_error
 from cogs.replies import send_lines
 
 logger = logging.getLogger("oaken-tower-bot")
@@ -133,6 +133,10 @@ class ReactionRolesCog(commands.Cog):
         role = guild.get_role(role_id)
         member = payload.member or guild.get_member(payload.user_id)
         if role is None or member is None or member.bot:
+            return
+        if is_elevated_role(role):
+            # Bindungen aus älteren Versionen wurden ohne Prüfung der Rechte angelegt.
+            logger.warning("Reaction Role: Rolle %s in %s hat Verwaltungsrechte und wird nicht vergeben.", role.id, guild.id)
             return
         # Optionale Voraussetzungs-Rolle: fehlt sie, vergeben wir nichts und
         # nehmen die Reaktion des Mitglieds wieder weg (klares Feedback).

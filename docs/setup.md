@@ -127,7 +127,15 @@ Zugriff im Admin-Panel bekommt, wer auf einem Server mit dem Bot die Berechtigun
 
 Karten, Coins und Inventare gelten auf allen Servern. Nur die Discord-User-IDs in `WEB_OWNER_IDS` dürfen sie ändern: Karten anlegen, bearbeiten, löschen und vergeben (Panel, `/gamereward addcard`, `removecard`, `givecard`, `/yamicard add`, `remove`), Guthaben ändern (auch `/level coins`) und fremde Inventarkarten löschen. Bei leerer Liste sind diese Aktionen gesperrt. Normale Admins können Karten weiterhin ansehen und serverbezogene Funktionen nutzen.
 
-Reaction Roles, Auto-Rollen und die LFG-Rolle kann nur einrichten, wer selbst „Rollen verwalten“ hat, und nur für Rollen unter der eigenen höchsten Rolle.
+Reaction Roles, Auto-Rollen und die LFG-Rolle kann nur einrichten, wer selbst „Rollen verwalten“ hat, und nur für Rollen unter der eigenen höchsten Rolle. Rollen mit Verwaltungs- oder Moderationsrechten vergibt der Bot nie automatisch, auch nicht über ältere Einträge.
+
+Der Bot tut nichts, was der Admin selbst nicht dürfte. Im Panel brauchst du deshalb zusätzlich:
+
+- „Kanäle verwalten“ für die Voice-Einstellungen
+- „Mitglieder bannen“, um einen Honeypot mit Ban einzuschalten
+- Schreibrechte im Ziel-Channel für Ankündigungen; Rollen pingt nur, wer sie dort selbst erwähnen darf
+
+Booster gelten auf allen Servern. Kürzere Intervalle als 30 Minuten oder mehr als 12 Booster pro Tag wirken deshalb nur auf Servern, deren Besitzer in `WEB_OWNER_IDS` steht.
 
 ## Lokal starten
 

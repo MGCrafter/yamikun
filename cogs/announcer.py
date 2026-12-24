@@ -19,6 +19,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from cogs.public_fetch import fetch_public, public_session
 from cogs.replies import MESSAGE_LIMIT, mentions_for, send_lines
 
 logger = logging.getLogger("oaken-tower-bot")
@@ -88,7 +89,7 @@ class AnnouncerCog(commands.Cog):
         self._blocked_channels: set[int] = set()  # fehlende Rechte nur einmal melden
 
     async def cog_load(self) -> None:
-        self.session = aiohttp.ClientSession(headers=HTTP_HEADERS)
+        self.session = public_session(headers=HTTP_HEADERS)
         self.poll_loop.start()
 
     async def cog_unload(self) -> None:
@@ -100,9 +101,7 @@ class AnnouncerCog(commands.Cog):
 
     async def _fetch(self, url: str) -> bytes:
         assert self.session is not None
-        async with self.session.get(url, timeout=aiohttp.ClientTimeout(total=20)) as resp:
-            resp.raise_for_status()
-            return await resp.read()
+        return await fetch_public(self.session, url)
 
     async def _resolve(self, raw: str) -> tuple[str, str, Optional[str]]:
         """Wandelt eine Eingabe in (feed_url, kind, label_hinweis) um.
@@ -275,9 +274,12 @@ class AnnouncerCog(commands.Cog):
         # Aktuellen Stand merken, damit beim ersten Poll keine alten Beiträge kommen.
         try:
             entries = newest_entries(await self._fetch(feed_url))
-        except Exception as exc:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
+            # Details nur ins Log: Sie könnten etwas über das interne Netz verraten.
+            logger.warning("Feed %s konnte nicht geladen werden.", feed_url, exc_info=True)
             await interaction.followup.send(
-                f"⚠️ Quelle konnte nicht geladen werden: {exc}", ephemeral=True
+                "⚠️ Die Quelle konnte nicht geladen werden. Prüfe, ob die Adresse stimmt und öffentlich erreichbar ist.",
+                ephemeral=True,
             )
             return
 

@@ -1,0 +1,283 @@
+"""Der Bot darf niemandem mehr ermöglichen, als die Person selbst in Discord dürfte."""
+from __future__ import annotations
+
+import ipaddress
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import aiohttp
+import discord
+import pytest
+import pytest_asyncio
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from discord import app_commands
+
+import cogs.public_fetch as public_fetch
+from cogs.autoroles import AutoRolesCog
+from cogs.gamecards import GameCardsCog, reward_limits
+from cogs.moderation import ModerationCog
+from cogs.public_fetch import fetch_public, public_session
+from cogs.reactionroles import ReactionRolesCog
+from cogs.voicemaster import OWNER_ACCESS, VoiceMasterCog
+from db import Database
+from discord_stubs import BOT_ID, GUILD_ID, Interaction, channel, make_guild, member, role
+from test_access_control import Bot, Guild, Member, Role, panel, post  # noqa: F401
+from test_webpanel_announce import announce
+
+HELPER, TEAM, ADMIN = 10, 20, 30
+
+
+@pytest.fixture
+def db(tmp_path):
+    (tmp_path / "data").mkdir()
+    database = Database(str(tmp_path / "data" / "bot.db"))
+    yield database
+    database.close()
+
+
+# --- Voice --------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["setup", "disable"])
+async def test_owning_a_temp_channel_does_not_unlock_the_server_wide_voice_commands(command):
+    guild = make_guild([role(HELPER, 5, discord.Permissions(manage_channels=True))], [member(1), member(2, HELPER), member(3)],
+                       [channel(50, 2, overwrites=[(3, 1, {"manage_channels": True}, {})])], owner_id=1)
+    checks = next(c for c in VoiceMasterCog.voice.commands if c.name == command).checks
+    interaction = lambda uid: Interaction(
+        guild.get_member(uid), guild, guild.get_channel(50),
+        permissions=guild.get_channel(50).permissions_for(guild.get_member(uid)))
+    assert interaction(3).permissions.manage_channels
+    with pytest.raises(app_commands.MissingPermissions):
+        [check(interaction(3)) for check in checks]
+    assert all(check(interaction(uid)) for uid in (1, 2) for check in checks)
+
+
+def test_temp_channel_owners_get_no_permission_that_opens_other_commands_or_lifts_a_mute():
+    assert not {"manage_channels", "manage_roles", "speak", "stream"} & set(OWNER_ACCESS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("data", [
+    {"enabled": True, "lobby_name": "Lobby"}, {"enabled": False, "delete_lobby": True}])
+async def test_panel_voice_settings_need_manage_channels(panel, data):
+    voice = panel.bot.cogs["VoiceMasterCog"] = SimpleNamespace(
+        ensure_voice_setup=AsyncMock(return_value=(None, SimpleNamespace(id=5))))
+    lobby = Mock(spec=discord.VoiceChannel, id=9)
+    lobby.delete = AsyncMock()
+    panel.guild.channels[9] = lobby
+    panel.cog.db.set_voice_config(111, enabled=True, lobby_id=9, category_id=None)
+    status, body = await post(panel, "voice", data)
+    assert (status, body["error"]) == (403, "needs_manage_channels")
+    lobby.delete.assert_not_awaited()
+    voice.ensure_voice_setup.assert_not_awaited()
+    panel.member.guild_permissions = discord.Permissions(manage_guild=True, manage_channels=True)
+    assert (await post(panel, "voice", data))[0] == 200
+
+
+# --- Honeypot -----------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_only_members_who_may_ban_can_arm_a_banning_honeypot(db):
+    guild = make_guild([role(HELPER, 5, discord.Permissions(manage_messages=True)),
+                        role(TEAM, 6, discord.Permissions(ban_members=True))], [member(2, HELPER), member(3, TEAM)], [channel(7)])
+    cog = object.__new__(ModerationCog)
+    cog.db = db
+    run = lambda uid, name, *args: getattr(ModerationCog, name).callback(cog, Interaction(guild.get_member(uid), guild), *args)
+    config = lambda: db.get_automod_config(GUILD_ID)
+
+    await run(2, "automod_honeypot_add", guild.get_channel(7))  # AutoMod ist aus, das bereitet nur vor
+    await run(2, "automod_enabled", True)
+    assert not config()["enabled"]
+    await run(2, "automod_honeypot_remove", guild.get_channel(7))
+    await run(2, "automod_enabled", True)
+    assert config()["enabled"]
+    await run(2, "automod_honeypot_add", guild.get_channel(7))
+    assert config()["honeypot_channel_ids"] == []
+    await run(2, "automod_honeypot_config", False)
+    await run(2, "automod_honeypot_add", guild.get_channel(7))
+    assert config()["honeypot_channel_ids"] == [7]
+    await run(2, "automod_honeypot_config", True)
+    assert not config()["honeypot_ban"]
+    await run(3, "automod_honeypot_config", True)
+    assert config()["honeypot_ban"]
+
+
+@pytest.mark.asyncio
+async def test_panel_honeypot_needs_the_ban_permission(panel):
+    armed = {"enabled": True, "honeypot_channel_ids": ["7"], "honeypot_ban": True}
+    status, body = await post(panel, "automod", armed)
+    assert (status, body["error"]) == (403, "needs_ban_members")
+    assert panel.cog.db.get_automod_config(111)["honeypot_channel_ids"] == []
+    assert (await post(panel, "automod", {**armed, "honeypot_ban": False}))[0] == 200
+    panel.member.guild_permissions = discord.Permissions(manage_guild=True, ban_members=True)
+    assert (await post(panel, "automod", armed))[0] == 200
+    panel.member.guild_permissions = discord.Permissions(manage_guild=True)
+    assert (await post(panel, "automod", {**armed, "delete_mass_mentions": False}))[0] == 200
+
+
+@pytest.mark.asyncio
+async def test_join_messages_in_a_honeypot_channel_ban_nobody(db):
+    guild = make_guild([], [member(5)], [channel(7)])
+    cog = object.__new__(ModerationCog)
+    cog.db, cog._handle_honeypot_message = db, AsyncMock()
+    db.set_automod_enabled(GUILD_ID, True)
+    db.add_automod_honeypot_channel(GUILD_ID, 7)
+    message = lambda kind: discord.Message(state=guild._state, channel=guild.get_channel(7), data={
+        "id": "1", "type": kind.value, "content": "", "author": {**member(5)["user"]}, "member": member(5), "embeds": [],
+        "attachments": [], "edited_timestamp": None, "pinned": False, "mention_everyone": False, "tts": False,
+        "mentions": [], "mention_roles": [], "timestamp": "2026-01-01T00:00:00+00:00", "channel_id": "7", "flags": 0})
+    await cog.on_message(message(discord.MessageType.new_member))
+    cog._handle_honeypot_message.assert_not_awaited()
+    await cog.on_message(message(discord.MessageType.default))
+    cog._handle_honeypot_message.assert_awaited_once()
+
+
+# --- Rollen mit Verwaltungsrechten ----------------------------------------------
+
+@pytest.mark.asyncio
+async def test_stored_bindings_never_hand_out_roles_with_management_rights(db):
+    for rid, elevated in ((TEAM, False), (ADMIN, True)):
+        permissions = {"administrator": True} if elevated else {}
+        joined, target = Member(42, Role(1, 1)), Role(rid, 5, **permissions)
+        joined.guild = Guild(111, [joined], [target])
+        db.set_autoroles(111, True, [rid])
+        db.add_reaction_role(111, 7, 8, "🎮", rid, None)
+        auto, reaction = object.__new__(AutoRolesCog), ReactionRolesCog(Bot(db, joined.guild))
+        auto.db = db
+        reaction.bot.user = SimpleNamespace(id=BOT_ID)
+        await auto.on_member_join(joined)
+        assert joined.add_roles.await_count == (not elevated)
+        joined.add_roles.reset_mock()
+        await reaction.on_raw_reaction_add(SimpleNamespace(
+            guild_id=111, message_id=8, channel_id=7, user_id=42, emoji=discord.PartialEmoji(name="🎮"), member=joined))
+        assert joined.add_roles.await_count == (not elevated)
+
+
+@pytest.mark.asyncio
+async def test_switching_auto_roles_on_checks_every_role(panel):
+    panel.guild.roles.append(Role(15, 15))
+    panel.cog.db.set_autoroles(111, False, [15])
+    status, body = await post(panel, "autoroles", {"enabled": True, "role_ids": ["15"]})
+    assert (status, body["error"]) == (403, "role_forbidden")
+    panel.cog.db.set_autoroles(111, True, [15])
+    assert (await post(panel, "autoroles", {"enabled": True, "role_ids": ["15", "5"]}))[0] == 200
+
+
+# --- Nachrichten aus dem Panel ----------------------------------------------------
+
+@pytest.fixture
+def target(panel):
+    sent = SimpleNamespace(id=900, edit=AsyncMock())
+    target = Mock(spec=discord.TextChannel, id=8)
+    target.send, target.fetch_message = AsyncMock(return_value=sent), AsyncMock(return_value=sent)
+    target.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages=True)
+    panel.guild.channels[8] = target
+    return target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("permissions", [{}, {"view_channel": True}, {"send_messages": True}])
+async def test_panel_only_writes_where_the_member_may_write(panel, target, permissions):
+    message_id = (await announce(panel, content="Hallo"))[1]["id"]
+    target.permissions_for.return_value = discord.Permissions(**permissions)
+    assert (await announce(panel, content="Hallo"))[1]["error"] == "channel_forbidden"
+    assert (await announce(panel, "edit", id=message_id, content="Neu"))[1]["error"] == "channel_forbidden"
+    assert target.send.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_panel_only_pings_roles_the_member_may_mention(panel, target):
+    plain, open_role = Role(61, 5), Role(62, 5)
+    plain.mentionable, open_role.mentionable = False, True
+    panel.guild.roles += [plain, open_role]
+    assert (await announce(panel, content="Hi", ping_roles="61"))[1]["error"] == "ping_forbidden"
+    assert (await announce(panel, content="Hi <@&61> <@&62>", ping_roles="62"))[0] == 200
+    assert [r.id for r in target.send.await_args.kwargs["allowed_mentions"].roles] == [62]
+    target.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages=True, mention_everyone=True)
+    status, body = await announce(panel, content="Hi", ping_roles="61")
+    assert status == 200
+    target.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages=True)
+    assert (await announce(panel, "edit", id=body["id"], content="Neu", ping_roles="61"))[0] == 200
+
+
+def test_the_bot_never_mentions_roles_or_everyone_by_default():
+    import bot
+    assert bot.bot.allowed_mentions.everyone is False and bot.bot.allowed_mentions.roles is False
+
+
+# --- Booster-Einstellungen ----------------------------------------------------------
+
+def test_only_servers_of_a_global_owner_may_give_boosters_faster(monkeypatch):
+    monkeypatch.setenv("WEB_OWNER_IDS", "42")
+    assert reward_limits(SimpleNamespace(owner_id=42), 1, 100) == (1, 100)
+    assert reward_limits(SimpleNamespace(owner_id=7), 1, 100) == (30, 12)
+    assert reward_limits(SimpleNamespace(owner_id=7), 60, 5) == (60, 5)
+
+
+@pytest.mark.asyncio
+async def test_stored_extreme_reward_settings_have_no_effect_on_other_servers(db, monkeypatch):
+    monkeypatch.setenv("WEB_OWNER_IDS", "42")
+    player = Member(5, Role(1, 1))
+    player.display_avatar, player.send = SimpleNamespace(url="https://a/1.png"), AsyncMock()
+    guild = Guild(222, [player], owner_id=7)
+    guild.emojis = []
+    cog = object.__new__(GameCardsCog)
+    cog.db, cog.bot = db, Bot(db, guild)
+    db.add_custom_card(0, "hero", "Hero", "common", None, "spiel")
+    db.add_reward_game(222, "spiel", 1, 100)
+    await cog._credit(guild, player, 60 * 60, "spiel")
+    assert db.get_pack_count(222, 5, "game:spiel") == 2
+
+
+# --- Feed-Abruf -----------------------------------------------------------------------
+
+@pytest_asyncio.fixture
+async def site(monkeypatch):
+    async def redirect(request):
+        raise web.HTTPFound(request.query["to"])
+
+    async def feed(_request):
+        return web.json_response({"ok": True})
+
+    async def big(_request):
+        return web.Response(body=b"x" * 5000)
+
+    async def loop(_request):
+        raise web.HTTPFound("/loop")
+
+    app = web.Application()
+    app.router.add_get("/feed", feed)
+    app.router.add_get("/big", big)
+    app.router.add_get("/redirect", redirect)
+    app.router.add_get("/loop", loop)
+    monkeypatch.setattr(public_fetch, "MAX_BYTES", 1000)
+    async with TestServer(app) as server, public_session() as session:
+        yield session, server
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", [
+    "http://127.0.0.1:{port}/feed", "http://localhost:{port}/feed", "http://2130706433:{port}/feed", "http://[::1]:{port}/feed",
+    "http://[::ffff:127.0.0.1]:{port}/feed", "http://169.254.169.254/", "http://10.0.0.1/", "file:///etc/passwd", "http:///feed",
+])
+async def test_feeds_never_reach_internal_addresses(site, url):
+    session, server = site
+    with pytest.raises((ValueError, aiohttp.ClientError)):
+        await fetch_public(session, url.format(port=server.port))
+
+
+@pytest.mark.asyncio
+async def test_feeds_follow_redirects_only_to_public_addresses_and_are_limited_in_size(site, monkeypatch):
+    session, server = site
+    base = f"http://127.0.0.1:{server.port}"
+    # Den Testserver als öffentlich gelten lassen, alles andere bleibt gesperrt.
+    monkeypatch.setattr(public_fetch, "is_public", lambda ip: ipaddress.ip_address(ip) == ipaddress.ip_address("127.0.0.1"))
+    assert await fetch_public(session, base + "/feed") == b'{"ok": true}'
+    assert await fetch_public(session, f"{base}/redirect?to=/feed") == b'{"ok": true}'
+    with pytest.raises(ValueError):
+        await fetch_public(session, base + "/big")
+    with pytest.raises(ValueError):
+        await fetch_public(session, f"{base}/redirect?to=http://10.0.0.1/")
+    with pytest.raises(ValueError):
+        await fetch_public(session, base + "/loop")

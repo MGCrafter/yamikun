@@ -26,6 +26,7 @@ def http_error(status: int = 503, cls: type = discord.HTTPException) -> discord.
 class Guild:
     def __init__(self, guild_id: int = 111) -> None:
         self.id = guild_id
+        self.owner_id = 1
         self.name = f"Server {guild_id}"
         self.emojis: list[Any] = []
         self.voice_channels: list[Any] = []

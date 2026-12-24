@@ -185,6 +185,7 @@ async def test_ticket_panel_reports_a_rejected_message(panel, error, expected):
 @pytest.mark.parametrize("extra,expected", [({}, {}), ({"create_lobby": False}, {}), ({"create_lobby": True}, {"create_lobby": True})])
 async def test_voice_only_creates_a_new_lobby_when_asked(panel, extra, expected):
     setup = AsyncMock(return_value=(SimpleNamespace(id=1), SimpleNamespace(id=2)))
+    panel.member.guild_permissions = discord.Permissions(manage_guild=True, manage_channels=True)
     panel.bot.cogs["VoiceMasterCog"] = SimpleNamespace(ensure_voice_setup=setup)
     assert (await post(panel, "voice", {"enabled": True, "lobby_name": "Neu", **extra}))[0] == 200
     options = setup.await_args.kwargs

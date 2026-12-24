@@ -79,6 +79,14 @@ def may_manage_warnings(
     return not isinstance(target, discord.Member) or target.top_role < moderator.top_role
 
 
+def arms_banning_honeypot(before: dict, after: dict) -> bool:
+    """True, wenn durch die Änderung ein Channel hinzukommt, in dem der Bot bannt."""
+    def armed(config: dict) -> set[int]:
+        return set(config["honeypot_channel_ids"]) if config["enabled"] and config["honeypot_ban"] else set()
+
+    return bool(armed(after) - armed(before))
+
+
 def clamp_honeypot_delete_seconds(value: int) -> int:
     """Discord erlaubt beim Ban maximal 7 Tage Nachrichtenspanne."""
     return min(604800, max(0, int(value)))
@@ -232,6 +240,8 @@ class ModerationCog(commands.Cog):
             return
         if not isinstance(message.author, discord.Member):
             return
+        if message.is_system():
+            return  # z.B. „X ist beigetreten“: Autor ist das neue Mitglied, geschrieben hat es nichts.
 
         config = self.db.get_automod_config(message.guild.id)
         if not config["enabled"]:
@@ -714,9 +724,23 @@ class ModerationCog(commands.Cog):
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
+    async def _may_arm_honeypot(self, interaction: discord.Interaction, **changes) -> bool:
+        """Wer nicht bannen darf, soll auch den Bot nicht für sich bannen lassen."""
+        before = self.db.get_automod_config(interaction.guild_id)
+        if interaction.user.guild_permissions.ban_members or not arms_banning_honeypot(before, {**before, **changes}):
+            return True
+        await interaction.response.send_message(
+            "⛔ Damit würde der Bot Mitglieder bannen. Dafür brauchst du selbst **Mitglieder bannen**. "
+            "Ohne Ban geht es: `/automod honeypot_config ban:False`.",
+            ephemeral=True,
+        )
+        return False
+
     @automod.command(name="enabled", description="Schaltet AutoMod an oder aus.")
     @app_commands.describe(aktiv="An = Spam/Massenpings löschen, Aus = nur normale Moderation")
     async def automod_enabled(self, interaction: discord.Interaction, aktiv: bool) -> None:
+        if not await self._may_arm_honeypot(interaction, enabled=aktiv):
+            return
         self.db.set_automod_enabled(interaction.guild_id, aktiv)
         await interaction.response.send_message(
             f"✅ AutoMod ist jetzt **{'an' if aktiv else 'aus'}**.", ephemeral=True
@@ -763,6 +787,9 @@ class ModerationCog(commands.Cog):
         interaction: discord.Interaction,
         channel: discord.TextChannel,
     ) -> None:
+        current = self.db.get_automod_config(interaction.guild_id)["honeypot_channel_ids"]
+        if not await self._may_arm_honeypot(interaction, honeypot_channel_ids=[*current, channel.id]):
+            return
         channels = self.db.add_automod_honeypot_channel(interaction.guild_id, channel.id)
         text = f"✅ {channel.mention} ist jetzt ein Honeypot-Channel. Insgesamt: **{len(channels)}** Channel."
         if not self.db.get_automod_config(interaction.guild_id)["enabled"]:
@@ -801,6 +828,8 @@ class ModerationCog(commands.Cog):
         ban: bool,
         delete_days: app_commands.Range[int, 0, 7] = 7,
     ) -> None:
+        if not await self._may_arm_honeypot(interaction, honeypot_ban=ban):
+            return
         config = self.db.get_automod_config(interaction.guild_id)
         delete_seconds = clamp_honeypot_delete_seconds(delete_days * 24 * 60 * 60)
         self.db.set_automod_honeypot(

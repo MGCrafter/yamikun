@@ -52,6 +52,7 @@ class Server:
                 raise error
             deleted.append(content)
         await self.cog.on_message(SimpleNamespace(
+            is_system=lambda: False,
             id=1, guild=self.guild, author=self.guild.get_member(USER), content=content,
             channel=self.guild.get_channel_or_thread(where), mention_everyone=mention_everyone, delete=delete,
         ))

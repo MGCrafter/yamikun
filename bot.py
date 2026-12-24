@@ -94,7 +94,11 @@ class OakenTowerBot(commands.Bot):
         # privilegierter Intent, daher hinter einem Schalter.
         if os.environ.get("PRESENCE_INTENT") == "1":
             intents.presences = True
-        super().__init__(command_prefix="!", intents=intents)
+        super().__init__(
+            command_prefix="!", intents=intents,
+            # Rollen und @everyone pingt nur, wer es beim Senden ausdrücklich erlaubt.
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False),
+        )
         self.db = Database(DB_FILE)
 
     async def setup_hook(self) -> None:

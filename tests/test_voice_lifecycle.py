@@ -231,7 +231,7 @@ async def test_only_one_of_two_simultaneous_claims_succeeds(db):
     await asyncio.gather(server.cog.claim_channel(first), server.cog.claim_channel(second))
     assert "übernommen" in first.text and "noch im Channel" in second.text
     assert db.get_temp_voice_channel(TEMP)["owner_id"] == GUEST
-    owners = [target.id for target, o in server.guild.get_channel(TEMP).overwrites.items() if o.manage_channels]
+    owners = [target.id for target, o in server.guild.get_channel(TEMP).overwrites.items() if o.move_members]
     assert sorted(owners) == [GUEST, BOT_ID]
 
 

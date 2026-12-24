@@ -19,6 +19,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from cogs.permissions import guild_permissions_required
+
 logger = logging.getLogger("oaken-tower-bot")
 
 DEFAULT_CATEGORY_NAME = "Yami Voice"
@@ -31,9 +33,10 @@ BOT_ACCESS = {
     "view_channel": True, "connect": True, "send_messages": True, "embed_links": True,
     "manage_channels": True, "move_members": True,
 }
+# Ohne „Kanäle verwalten“: Das Recht gälte im Channel auch für Commands wie /announce.
+# Umbenennen, Sperren usw. laufen über den Bot.
 OWNER_ACCESS = {
-    "view_channel": True, "connect": True, "speak": True, "stream": True,
-    "manage_channels": True, "move_members": True,
+    "view_channel": True, "connect": True, "move_members": True,
 }
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _SPACE_RE = re.compile(r"\s+")
@@ -655,7 +658,7 @@ class VoiceMasterCog(commands.Cog):
 
     @voice.command(name="setup", description="Erstellt und aktiviert den Join-to-Create-Channel.")
     @app_commands.default_permissions(manage_channels=True)
-    @app_commands.checks.has_permissions(manage_channels=True)
+    @guild_permissions_required(manage_channels=True)
     @app_commands.describe(
         lobby="Optional: vorhandenen Voice-Channel als Join-to-Create-Lobby verwenden",
         kategorie="Optional: Kategorie für Lobby und persönliche Channels",
@@ -687,7 +690,7 @@ class VoiceMasterCog(commands.Cog):
 
     @voice.command(name="disable", description="Deaktiviert Join-to-Create.")
     @app_commands.default_permissions(manage_channels=True)
-    @app_commands.checks.has_permissions(manage_channels=True)
+    @guild_permissions_required(manage_channels=True)
     @app_commands.describe(lobby_loeschen="Den bisherigen Lobby-Channel ebenfalls löschen")
     async def voice_disable(
         self, interaction: discord.Interaction, lobby_loeschen: bool = False
