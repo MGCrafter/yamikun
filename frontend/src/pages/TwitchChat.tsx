@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { Icon } from "../components/Icon";
 import { ThemeToggle } from "../components/ui/ThemeToggle";
 import { Field } from "../components/ui/Field";
+import { useServerForm } from "../lib/useServerForm";
 import { TwitchAutoMessages, type AutoMessage } from "../components/TwitchAutoMessages";
 import { TwitchCustomCommands, commandErrors, type CustomCommand } from "../components/TwitchCustomCommands";
 import { TwitchDiagnostics, type Diagnostics } from "../components/TwitchDiagnostics";
@@ -71,16 +72,18 @@ function Toggle({ title, hint, value, onChange }: { title: string; hint: string;
   </label>;
 }
 
+// Die Liste bleibt beim Tippen Rohtext und wird erst zum Absenden zerlegt.
+const readSettings = (settings: Settings | null) => ({ settings, words: settings?.blocked_words.join("\n") ?? "" });
+
 export default function TwitchChat() {
   const [params] = useSearchParams();
   const [data, setData] = useState<Data | null>(null);
-  const [settings, setSettings] = useState<Settings | null>(null);
-  const [words, setWords] = useState("");
+  const draft = useServerForm(data?.channel?.settings ?? null, readSettings);
+  const { settings, words } = draft.values;
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [dirty, setDirty] = useState(false);
   const [retry, setRetry] = useState(0);
   const form = useRef<HTMLFormElement>(null);
   const revision = useRef(0);
@@ -94,9 +97,6 @@ export default function TwitchChat() {
         if (!active || before !== revision.current) return;
         setData(next);
         setLoadError("");
-        if (next.channel) {
-          setSettings(current => current ?? next.channel!.settings);
-        }
       } catch (e) {
         if (active && before === revision.current) setLoadError(e instanceof Error ? e.message : "Verbindung fehlgeschlagen.");
       }
@@ -106,11 +106,8 @@ export default function TwitchChat() {
     return () => { active = false; window.clearInterval(timer); };
   }, [retry]);
 
-  useEffect(() => { if (settings) setWords(settings.blocked_words.join("\n")); }, [settings?.blocked_words]);
-
   function update<K extends keyof Settings>(key: K, value: Settings[K]) {
-    setSettings(current => current ? { ...current, [key]: value } : null);
-    setDirty(true);
+    draft.set(current => current.settings ? { settings: { ...current.settings, [key]: value } } : {});
     setNotice("");
   }
 
@@ -131,10 +128,8 @@ export default function TwitchChat() {
       const next = await request(path, data?.csrf, body);
       revision.current += 1;
       if (path === "logout") { window.location.assign("/twitch"); return; }
+      if (path === "settings" && !preserveDraft) draft.saved(draft.values);
       setData(next);
-      if (path === "settings" && next.channel && !preserveDraft) {
-        setSettings(next.channel.settings); setDirty(false);
-      }
       setNotice(success);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Aktion fehlgeschlagen.");
@@ -249,9 +244,9 @@ export default function TwitchChat() {
                 <Section title="AutoMod">
                   <Toggle title="AutoMod aktivieren" hint="Eigene Chat-Filter zusätzlich zu Twitchs integriertem AutoMod. Broadcaster und Moderatoren sind ausgenommen." value={settings.automod_enabled} onChange={v => update("automod_enabled", v)} />
                   <div className="mt-4 space-y-3"><Toggle title="Links filtern" hint="Webadressen aus Zuschauernachrichten entfernen." value={settings.block_links} onChange={v => update("block_links", v)} /><Toggle title="Spam filtern" hint="6 Nachrichten oder 3 gleiche Nachrichten in 8 Sekunden." value={settings.block_spam} onChange={v => update("block_spam", v)} /><Toggle title="Großbuchstaben filtern" hint="Ab 12 Buchstaben und mindestens 80 % Großbuchstaben." value={settings.block_caps} onChange={v => update("block_caps", v)} /></div>
-                  <div className="mt-5 space-y-4"><Field label="Gesperrte Begriffe" htmlFor="twitch-words" hint="Ein Begriff pro Zeile, maximal 100 mit je 80 Zeichen. Treffer auch innerhalb längerer Wörter."><textarea id="twitch-words" rows={4} className="field" value={words} onChange={e => { setWords(e.target.value); setDirty(true); }} /></Field><Field label="Timeout (Sekunden)" htmlFor="twitch-timeout" hint="0 = nur die Nachricht löschen. Maximal 1.209.600 Sekunden (14 Tage)."><input id="twitch-timeout" type="number" required min={0} max={1209600} className="field" value={settings.timeout_seconds} onChange={e => update("timeout_seconds", Number(e.target.value))} /></Field></div>
+                  <div className="mt-5 space-y-4"><Field label="Gesperrte Begriffe" htmlFor="twitch-words" hint="Ein Begriff pro Zeile, maximal 100 mit je 80 Zeichen. Treffer auch innerhalb längerer Wörter."><textarea id="twitch-words" rows={4} className="field" value={words} onChange={e => draft.set({ words: e.target.value })} /></Field><Field label="Timeout (Sekunden)" htmlFor="twitch-timeout" hint="0 = nur die Nachricht löschen. Maximal 1.209.600 Sekunden (14 Tage)."><input id="twitch-timeout" type="number" required min={0} max={1209600} className="field" value={settings.timeout_seconds} onChange={e => update("timeout_seconds", Number(e.target.value))} /></Field></div>
                 </Section>
-                <div className="flex flex-wrap items-center gap-4"><button type="submit" className="btn-primary">{busy ? "Wird gespeichert…" : "Einstellungen speichern"}</button><span className="text-sm text-muted" role="status">{dirty ? "Ungespeicherte Änderungen" : "Einstellungen sind gespeichert"}</span></div>
+                <div className="flex flex-wrap items-center gap-4"><button type="submit" className="btn-primary">{busy ? "Wird gespeichert…" : "Einstellungen speichern"}</button><span className="text-sm text-muted" role="status">{draft.dirty ? "Ungespeicherte Änderungen" : "Einstellungen sind gespeichert"}</span></div>
               </fieldset>
             </form>
             <aside className="min-w-0 space-y-6">
