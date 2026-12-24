@@ -54,6 +54,7 @@ const ERRORS: Record<string, string> = {
   spotify_not_configured: "Die Spotify-Anbindung wird noch eingerichtet.",
   spotify_state: "Die Spotify-Freigabe ist abgelaufen. Starte die Verbindung erneut im selben Browser.",
   spotify_denied: "Die Spotify-Freigabe wurde abgebrochen.",
+  spotify_not_allowed: "Dieses Spotify-Konto ist für Yami noch nicht freigeschaltet. Bitte den Betreiber, es in der Spotify-App einzutragen, und verbinde es danach erneut.",
   spotify_unavailable: "Spotify konnte nicht verbunden werden. Bitte versuche es erneut.",
 };
 const STATUS: Record<string, string> = {
@@ -224,7 +225,7 @@ export default function TwitchChat() {
           </div>}
           {notice && <div className="twitch-feedback" role="status">{notice}</div>}
           {params.get("connected") === "bot" && <div className="twitch-feedback">Botkonto verbunden. Streamer können Yami jetzt hinzufügen.</div>}
-          {params.get("connected") === "spotify" && <div className="twitch-feedback" role="status">Spotify ist verbunden.</div>}
+          {params.get("connected") === "spotify" && spotify?.connected && <div className="twitch-feedback" role="status">Spotify ist verbunden.</div>}
         </div>
 
         {!auth ? <section className="twitch-hero grid items-center gap-12 py-12 lg:grid-cols-[1.15fr_1fr] lg:py-20">

@@ -26,8 +26,10 @@ from twitch_chat.spotify import (
     ACCOUNTS as SPOTIFY_ACCOUNTS,
     API as SPOTIFY_API,
     NO_PLAYBACK,
+    NOT_ALLOWED as SPOTIFY_NOT_ALLOWED,
     SCOPE as SPOTIFY_SCOPE,
     SpotifyError,
+    UNAVAILABLE as SPOTIFY_UNAVAILABLE,
 )
 from twitch_chat.store import DEFAULTS, Store
 from webpanel.twitch_chat import SESSION, STATE, TwitchChatPanel, settings
@@ -1688,6 +1690,108 @@ async def test_spotify_refresh_persists_replacement_credentials_and_cancels_on_d
     run(service.engine, "!spotify", now=time.time())
     await deliver_stream_event(service)
     service.api.assert_not_awaited()
+
+
+def connected_spotify(store, *, expires_in=3600):
+    service = Service(store.conn, "https://yamikun.eu")
+    service.http = object()
+    service.spotify.client_id, service.spotify.client_secret = "client", "secret"
+    credentials = service.encrypt({"access_token": "access", "refresh_token": "refresh", "expires_at": time.time() + expires_in})
+    with store.conn:
+        store.conn.execute("INSERT INTO twitch_chat_spotify VALUES(?,?,?)", ("100", "link", credentials))
+    return service
+
+
+@pytest.mark.asyncio
+async def test_spotify_account_without_access_is_refused_when_connecting(panel):
+    """Spotify prüft die Freigabeliste nicht bei der Anmeldung, sondern erst bei der ersten Abfrage."""
+    panel, client = panel
+    spotify = panel.service.spotify
+    spotify.client_id, spotify.client_secret = "client", "secret"
+    panel.service.http = object()
+    spotify.request = AsyncMock(side_effect=[
+        {"access_token": "access", "refresh_token": "refresh", "expires_in": 3600, "scope": SPOTIFY_SCOPE},
+        SpotifyError(403),
+    ])
+    login_session(panel, client)
+    response = await client.post("/api/twitch/spotify/connect", headers={"X-CSRF-Token": "csrf"})
+    state = parse_qs(urlsplit((await response.json())["spotify_authorize_url"]).query)["state"][0]
+    response = await client.get(f"/twitch/callback/spotify?state={state}&code=c", allow_redirects=False)
+    assert response.headers["Location"] == "/twitch?error=spotify_not_allowed"
+    assert panel.store.spotify_link_id("100") is None
+
+
+@pytest.mark.asyncio
+async def test_spotify_outage_while_checking_a_new_account_does_not_undo_the_connection(panel):
+    panel, client = panel
+    spotify = panel.service.spotify
+    spotify.client_id, spotify.client_secret = "client", "secret"
+    panel.service.http = object()
+    spotify.request = AsyncMock(side_effect=[
+        {"access_token": "access", "refresh_token": "refresh", "expires_in": 3600, "scope": SPOTIFY_SCOPE},
+        SpotifyError(503),
+    ])
+    login_session(panel, client)
+    response = await client.post("/api/twitch/spotify/connect", headers={"X-CSRF-Token": "csrf"})
+    state = parse_qs(urlsplit((await response.json())["spotify_authorize_url"]).query)["state"][0]
+    response = await client.get(f"/twitch/callback/spotify?state={state}&code=c", allow_redirects=False)
+    assert response.headers["Location"] == "/twitch?connected=spotify"
+
+
+@pytest.mark.asyncio
+async def test_spotify_names_a_missing_account_approval_in_chat(store, configured):
+    service = connected_spotify(store)
+    service.spotify.request = AsyncMock(side_effect=SpotifyError(403))
+    assert await service.spotify.playback_reply(service.http, "100", "link") == SPOTIFY_NOT_ALLOWED
+    # Nach dem Eintragen in der Spotify-App geht es ohne neue Anmeldung weiter.
+    service.spotify.request = AsyncMock(return_value={})
+    assert await service.spotify.playback_reply(service.http, "100", "link") == NO_PLAYBACK
+
+
+@pytest.mark.asyncio
+async def test_slow_spotify_holds_up_the_chat_replies_only_once(store, configured):
+    """Alle Channels teilen sich den Versand: Sonst kostet jedes !spotify bei einer Störung alle 4 Sekunden."""
+    service = connected_spotify(store)
+    service.spotify.request = AsyncMock(side_effect=TimeoutError())
+    for _ in range(3):
+        assert await service.spotify.playback_reply(service.http, "100", "link") == SPOTIFY_UNAVAILABLE
+    assert service.spotify.request.await_count == 1
+    service.spotify.slow_until = 0
+    service.spotify.request = AsyncMock(return_value={})
+    assert await service.spotify.playback_reply(service.http, "100", "link") == NO_PLAYBACK
+
+
+@pytest.mark.asyncio
+async def test_spotify_limit_on_playlists_keeps_the_song_link(store, configured):
+    service = connected_spotify(store)
+    calls = []
+
+    class Response:
+        def __init__(self, status, payload, headers=()):
+            self.status, self.payload, self.headers = status, payload, dict(headers)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def json(self):
+            return self.payload
+
+    class Http:
+        def request(self, method, url, **_):
+            calls.append(url)
+            if "/playlists/" in url:
+                return Response(429, {}, {"Retry-After": "3600"})
+            return Response(200, {"is_playing": True, "device": {"is_private_session": False},
+                                  "item": {"type": "track", "id": "T" * 22},
+                                  "context": {"type": "playlist", "uri": "spotify:playlist:" + "P" * 22}})
+
+    for _ in range(2):
+        reply = await service.spotify.playback_reply(Http(), "100", "link")
+        assert reply == "🎵 Spotify · Song: https://open.spotify.com/track/" + "T" * 22
+    assert [("/playlists/" in url) for url in calls] == [False, True, False]
 
 
 def test_fair_queue_prioritizes_commands_and_keeps_channel_order_after_restart(store):

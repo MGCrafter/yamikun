@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import re
 import secrets
 import sqlite3
@@ -22,6 +23,8 @@ from twitch_chat.service import OAUTH, SCOPES, Service, TwitchError
 from twitch_chat.spotify import COMMAND as SPOTIFY_COMMAND, DESCRIPTION as SPOTIFY_DESCRIPTION, SpotifyError, custom_command_uses_spotify
 from twitch_chat.store import DEFAULTS
 from webpanel.overlays import OverlayPanel, outdated, read_json, settings_version
+
+logger = logging.getLogger("oaken-tower-bot")
 
 SESSION = "yami_twitch_session"
 STATE = "yami_twitch_state"
@@ -247,8 +250,11 @@ class TwitchChatPanel:
             if spotify.configured and self.service.http is not None:
                 try:
                     credentials = await spotify.exchange(self.service.http, code)
-                except (SpotifyError, aiohttp.ClientError, TimeoutError, ValueError):
-                    failure = "spotify_unavailable"
+                except (SpotifyError, aiohttp.ClientError, TimeoutError, ValueError) as exc:
+                    status = getattr(exc, "status", None)
+                    failure = "spotify_not_allowed" if status == 403 else "spotify_unavailable"
+                    logger.warning("Spotify: Verbindung fehlgeschlagen (channel=%s, %s, HTTP %s).",
+                                   uid, type(exc).__name__, status)
         with self.store.conn:
             # A newer connect, logout or disconnect during exchange invalidates this result.
             if not self.store.conn.execute("""DELETE FROM twitch_chat_spotify_oauth
