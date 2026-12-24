@@ -4,6 +4,7 @@ import { Icon } from "../components/Icon";
 import { Field } from "../components/ui/Field";
 import { ThemeToggle } from "../components/ui/ThemeToggle";
 import { ActivityOverlay, AlertOverlay, ChatOverlay } from "../components/TwitchOverlay";
+import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import {
   alertAudio, events, example, kinds, playAlertSound, positions, rewardTitle, selectedSound, sourceNames, sources, standardKinds,
   type AlertDesign, type Appearance, type Chat, type Kind, type Reward, type Settings, type SoundMode, type Source,
@@ -11,12 +12,15 @@ import {
 import "./twitch-overlays.css";
 
 type Connection = "connected" | "connecting" | "permission" | "bot" | "error";
-type Widget = { settings: Settings; url: string | null; issued: boolean; events: Record<string, Connection> };
+type Widget = { settings: Settings; version: string; url: string | null; issued: boolean; events: Record<string, Connection> };
 type Dashboard = {
   csrf: string; login: string; configured: boolean; needs_permission: boolean;
   reward_permission: boolean; sounds: Record<string, string>; bot_ready: boolean; widgets: Record<Source, Widget>;
 };
 type Feedback = { message: string; error?: boolean };
+// Eingaben merken sich, auf welchem gespeicherten Stand sie beruhen.
+type Draft = { settings: Settings; base: Settings; version: string };
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const sourceIcons: Record<Source, string> = { alerts: "sparkle", chat: "twitch", activity: "scroll" };
 const eventLabels: Record<string, string> = {
   ...Object.fromEntries(kinds.map(kind => [events[kind].subscription, events[kind].label])),
@@ -57,7 +61,8 @@ const errors: Record<string, string> = {
   test_cooldown: "Warte einen Moment, bevor du den nächsten Test sendest.",
   sound_size: "Wähle eine Audiodatei bis 2 MB.",
   sound_format: "Die Datei konnte nicht gelesen werden. Unterstützt werden MP3, WAV und OGG.",
-  sound_storage: "Dein Speicher für Alert-Sounds ist belegt. Entferne einen gespeicherten Sound oder verwende eine kleinere Datei.",
+  sound_storage: "Dein Speicher für Alert-Sounds (16 MB) ist belegt. Entferne einen Sound, speichere und lade den neuen dann hoch, oder verwende eine kleinere Datei.",
+  settings_changed: "Nicht gespeichert: Diese Quelle wurde inzwischen an anderer Stelle geändert, zum Beispiel in einem zweiten Tab.",
   sound_missing: "Der ausgewählte Sound ist nicht mehr verfügbar. Lade ihn erneut hoch.",
   reward_permission: "Erneuere die Twitch-Freigabe, damit Yami deine Kanalpunkte-Belohnungen lesen kann.",
   rewards_unavailable: "Twitch stellt für diesen Kanal keine Kanalpunkte-Belohnungen bereit.",
@@ -67,11 +72,19 @@ const errors: Record<string, string> = {
   twitch_unavailable: "Twitch ist gerade nicht erreichbar. Versuche es erneut.",
 };
 
+class RequestError extends Error {
+  constructor(public code: string) {
+    super(errors[code] ?? "Die Overlay-Einstellungen konnten nicht geladen oder gespeichert werden.");
+  }
+}
+
+const clipIds = (designs: AlertDesign[]) => designs.map(design => design.clip).filter(Boolean);
+
 async function api<T>(path = "", options: RequestInit = {}): Promise<T> {
   const response = await fetch(`/api/twitch/overlays${path}`, { ...options, cache: "no-store" });
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new Error(errors[body.error] ?? "Die Overlay-Einstellungen konnten nicht geladen oder gespeichert werden.");
+    throw new RequestError(body.error);
   }
   return response.json();
 }
@@ -82,11 +95,11 @@ function Toggle({ label, checked, onChange, disabled = false }: {
   return <label className="studio-toggle"><input type="checkbox" checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)} />{label}</label>;
 }
 
-function Range({ id, label, value, min, max, unit, onChange }: {
-  id: string; label: string; value: number; min: number; max: number; unit: string; onChange: (value: number) => void;
+function Range({ id, label, value, min, max, unit, hint, onChange }: {
+  id: string; label: string; value: number; min: number; max: number; unit: string; hint?: string; onChange: (value: number) => void;
 }) {
   return (
-    <Field label={label} htmlFor={id}>
+    <Field label={label} htmlFor={id} hint={hint}>
       <div className="studio-range">
         <input id={id} type="range" min={min} max={max} value={value} onChange={event => onChange(event.target.valueAsNumber)} />
         <output htmlFor={id}>{value}{unit}</output>
@@ -140,11 +153,15 @@ export default function TwitchOverlays() {
   const [loading, setLoading] = useState(true);
   const [source, setSource] = useState<Source>("alerts");
   const [kind, setKind] = useState<Kind>("follow");
-  const [rewardId, setRewardId] = useState("");
+  const [chosenReward, setRewardId] = useState("");
   const [rewards, setRewards] = useState<Reward[] | null>(null);
   const [rewardError, setRewardError] = useState("");
   const [rewardAttempt, setRewardAttempt] = useState(0);
-  const [drafts, setDrafts] = useState<Partial<Record<Source, Settings>>>({});
+  const [drafts, setDrafts] = useState<Partial<Record<Source, Draft>>>({});
+  // Zählt hoch, wenn der aktuelle Stand geladen wird, damit auch halb getippte Maße verschwinden.
+  const [formKey, setFormKey] = useState(0);
+  // Hochgeladene, noch nicht gespeicherte Sounds. Der Server darf sie jederzeit für andere Uploads löschen.
+  const uploads = useRef<Record<string, File>>({});
   const [notice, setNotice] = useState<Feedback | null>(() => {
     const error = params.get("error");
     return error ? { message: errors[error] ?? "Die Twitch-Anmeldung ist fehlgeschlagen. Versuche es erneut.", error: true } : null;
@@ -180,27 +197,24 @@ export default function TwitchOverlays() {
 
   const loggedIn = dashboard !== null;
   useEffect(() => {
-    if (!loggedIn) return;
+    // Während einer Aktion nicht laden: Die Antwort darauf ist neuer als eine Abfrage von davor.
+    if (!loggedIn || busy) return;
     const controller = new AbortController();
     async function refresh() {
       try {
         const next = await api<Dashboard>("", { signal: controller.signal });
         if (controller.signal.aborted) return;
-        setDashboard(current => current && current.login === next.login ? {
-          ...current, bot_ready: next.bot_ready, needs_permission: next.needs_permission, reward_permission: next.reward_permission,
-          widgets: {
-            alerts: { ...current.widgets.alerts, events: next.widgets.alerts.events },
-            chat: { ...current.widgets.chat, events: next.widgets.chat.events },
-            activity: { ...current.widgets.activity, events: next.widgets.activity.events },
-          },
-        } : current);
+        setDashboard(current => current && current.login === next.login ? next : current);
       } catch {
         // Explicit mutations report expired sessions if the login changes.
       }
     }
-    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 6000);
-    return () => { controller.abort(); window.clearInterval(timer); };
-  }, [loggedIn]);
+    const visible = () => { if (!document.hidden) void refresh(); };
+    const timer = window.setInterval(visible, 6000);
+    // Beim Zurückkommen sofort laden, sonst beginnt die nächste Änderung auf einem alten Stand.
+    document.addEventListener("visibilitychange", visible);
+    return () => { controller.abort(); window.clearInterval(timer); document.removeEventListener("visibilitychange", visible); };
+  }, [loggedIn, busy]);
 
   const loadRewards = source === "alerts" && kind === "reward" && dashboard?.reward_permission === true;
   useEffect(() => {
@@ -221,26 +235,37 @@ export default function TwitchOverlays() {
   }, [previewId, previewPlaying]);
 
   const current = dashboard?.widgets[source];
-  const settings = drafts[source] ?? current?.settings;
+  // Nur echte Änderungen zählen. Ohne sie gilt immer der gespeicherte Stand, auch wenn ihn ein anderer Tab geändert hat.
+  const changes = (item: Source) => {
+    const draft = drafts[item];
+    return draft && !same(draft.settings, draft.base) && !same(draft.settings, dashboard?.widgets[item].settings) ? draft : undefined;
+  };
+  const draft = changes(source);
+  const settings = draft?.settings ?? current?.settings;
   const alertSettings = settings && "events" in settings ? settings : null;
+  const rewardId = alertSettings?.rewards[chosenReward] ? chosenReward : "";
   const rewardSettings = alertSettings?.rewards[rewardId];
   const design = kind === "reward" ? rewardSettings : alertSettings?.events[kind];
   const activeSound = alertSettings && design ? selectedSound(alertSettings, design) : "off";
   const selectedReward = rewards?.find(reward => reward.id === rewardId) ?? rewardSettings;
   const previewAlert = example(kind, previewId, rewardId, selectedReward);
   const currentAlert = current && "events" in current.settings ? current.settings : null;
-  const dirty = Boolean(drafts[source]) && JSON.stringify(settings) !== JSON.stringify(current?.settings);
-  const anyDirty = sources.some(item => drafts[item] && JSON.stringify(drafts[item]) !== JSON.stringify(dashboard?.widgets[item].settings));
+  const dirty = Boolean(draft);
+  const outdated = !busy && draft !== undefined && draft.version !== current?.version;
   const status = current && connection(current);
-  useEffect(() => {
-    if (!anyDirty) return;
-    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [anyDirty]);
+  useUnsavedWarning(sources.some(changes));
 
   function update(patch: Partial<Settings>) {
-    if (settings) setDrafts(previous => ({ ...previous, [source]: { ...settings, ...patch } }));
+    if (!settings || !current) return;
+    const { base, version } = draft ?? { base: current.settings, version: current.version };
+    setDrafts(previous => ({ ...previous, [source]: { settings: { ...settings, ...patch } as Settings, base, version } }));
+  }
+
+  function loadCurrent() {
+    previewControl.current?.abort();
+    setDrafts(previous => ({ ...previous, [source]: undefined }));
+    setFormKey(key => key + 1);
+    setNotice(null);
   }
 
   function switchSource(next: Source) {
@@ -274,21 +299,31 @@ export default function TwitchOverlays() {
     }
   }
 
-  async function uploadSound(file: File) {
-    if (!dashboard || busy) return;
-    if (file.size > 2 * 1024 * 1024) {
+  // `keep` sind die Sounds, die dieser Entwurf noch braucht. Ungenutzte löscht der Server, wenn der Platz fehlt.
+  async function sendSound(file: File, keep: string[]) {
+    const { id, name } = await api<{ id: string; name: string }>("/alerts/sounds", {
+      method: "POST",
+      headers: { "X-CSRF-Token": dashboard?.csrf ?? "", "X-Sound-Name": encodeURIComponent(file.name), "X-Sound-Keep": keep.join(",") },
+      body: file,
+    });
+    uploads.current = { ...Object.fromEntries(Object.entries(uploads.current).filter(([clip]) => keep.includes(clip))), [id]: file };
+    setDashboard(current => current && { ...current, sounds: { ...current.sounds, [id]: name } });
+    return id;
+  }
+
+  async function uploadSound(selected: File) {
+    if (!alertSettings || busy) return;
+    if (selected.size > 2 * 1024 * 1024) {
       setNotice({ message: errors.sound_size, error: true });
       return;
     }
     setBusy(true);
     setNotice(null);
     try {
-      const { id, name } = await api<{ id: string; name: string }>("/alerts/sounds", {
-        method: "POST",
-        headers: { "X-CSRF-Token": dashboard.csrf, "X-Sound-Name": encodeURIComponent(file.name) },
-        body: file,
-      });
-      setDashboard(current => current && { ...current, sounds: { ...current.sounds, [id]: name } });
+      // Als Kopie, damit der Entwurf auch noch funktioniert, wenn die Datei verschoben wird.
+      const content = await selected.arrayBuffer().catch(() => { throw new RequestError("sound_format"); });
+      const others = [...Object.values(alertSettings.events), ...Object.values(alertSettings.rewards)].filter(item => item !== design);
+      const id = await sendSound(new File([content], selected.name), clipIds(others));
       updateDesign({ clip: id, sound_mode: "clip" });
       setNotice({ message: "Sound hochgeladen. Spiele die Vorschau ab oder speichere den Alert für OBS." });
     } catch (error) {
@@ -296,6 +331,22 @@ export default function TwitchOverlays() {
     } finally {
       setBusy(false);
     }
+  }
+
+  // Ein anderer Tab kann ungespeicherte Sounds verdrängt haben. Dann lädt sie der Entwurf mit neuer ID wieder hoch.
+  async function restoreSounds(body: string) {
+    if (!alertSettings || !draft) return body;
+    const { sounds } = await api<Dashboard>();
+    let keep = clipIds([...Object.values(alertSettings.events), ...Object.values(alertSettings.rewards)]);
+    let restored = JSON.stringify(draft.settings);
+    for (const clip of keep.filter(id => !(id in sounds) && uploads.current[id])) {
+      const id = await sendSound(uploads.current[clip], keep);
+      keep = keep.map(item => item === clip ? id : item);
+      restored = restored.split(clip).join(id);
+      body = body.split(clip).join(id);
+      setDrafts(previous => ({ ...previous, alerts: { ...draft, settings: JSON.parse(restored) } }));
+    }
+    return body;
   }
 
   function replay() {
@@ -306,7 +357,8 @@ export default function TwitchOverlays() {
     previewControl.current?.abort();
     const controller = new AbortController();
     previewControl.current = controller;
-    void playAlertSound(alertAudio(alertSettings, design ?? sampleReward), alertSettings.duration, controller.signal).catch(() => {
+    const audio = alertAudio(alertSettings, design ?? sampleReward);
+    void playAlertSound(audio, alertSettings.duration, controller.signal, undefined, uploads.current[audio.clip]).catch(() => {
       if (!controller.signal.aborted) setPreviewError("Der Sound konnte im Browser nicht abgespielt werden.");
     });
   }
@@ -317,19 +369,29 @@ export default function TwitchOverlays() {
     setExpanded(true);
   }
 
-  async function mutate<T>(path: string, value: unknown, apply: (data: T) => void, message: string) {
+  async function mutate<T>(path: string, value: unknown, apply: (data: T) => void, message: string, version?: string) {
     if (!dashboard || busy) return;
     setBusy(true);
     setNotice(null);
+    const send = (body: string) => api<T>(path, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json", "X-CSRF-Token": dashboard.csrf,
+        ...(version === undefined ? {} : { "X-Settings-Version": version }),
+      },
+      body,
+    });
     try {
-      const result = await api<T>(path, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": dashboard.csrf },
-        body: JSON.stringify(value),
+      const body = JSON.stringify(value);
+      const result = await send(body).catch(async error => {
+        const restored = error instanceof RequestError && error.code === "sound_missing" ? await restoreSounds(body) : body;
+        if (restored === body) throw error;
+        return send(restored);
       });
       apply(result);
       setNotice({ message });
     } catch (error) {
+      if (error instanceof RequestError && error.code === "settings_changed") await api<Dashboard>().then(setDashboard, () => undefined);
       setNotice({ message: error instanceof Error ? error.message : "Die Änderung konnte nicht gespeichert werden.", error: true });
     } finally {
       setBusy(false);
@@ -341,7 +403,7 @@ export default function TwitchOverlays() {
     void mutate<Dashboard>(`/${source}`, settings, result => {
       setDashboard(result);
       setDrafts(previous => ({ ...previous, [source]: undefined }));
-    }, "Gespeichert. Geöffnete OBS-Quellen übernehmen deine Änderungen automatisch.");
+    }, "Gespeichert. Geöffnete OBS-Quellen übernehmen deine Änderungen automatisch.", (draft ?? current)?.version);
   }
 
   async function copyUrl() {
@@ -355,10 +417,12 @@ export default function TwitchOverlays() {
     }
   }
 
+  const soundName = (clip: string) => dashboard?.sounds[clip] ?? uploads.current[clip]?.name ?? "Eigener Sound";
+
   function testInObs() {
     if (!alertSettings || !design) return;
     const audio = alertAudio(alertSettings, design);
-    const label = audio.mode === "clip" ? dashboard?.sounds[audio.clip] ?? soundModes.clip : soundModes[audio.mode];
+    const label = audio.mode === "clip" ? soundName(audio.clip) : soundModes[audio.mode];
     void mutate("/alerts/test", { kind, reward_id: rewardId, audio }, () => {}, `Test-Alert mit „${label}“ an OBS gesendet.`);
   }
 
@@ -423,7 +487,7 @@ export default function TwitchOverlays() {
                   </div>
                 </section>
 
-                <form className="studio-panel studio-editor" onSubmit={save} key={source}>
+                <form className="studio-panel studio-editor" onSubmit={save} key={`${source}-${formKey}`}>
                   <fieldset disabled={busy || !dashboard.configured}>
                     <div className="studio-editor-head">
                       <div><h2>{sourceNames[source]}</h2><Toggle label="Quelle aktivieren" checked={settings.enabled} onChange={enabled => update({ enabled })} /></div>
@@ -431,6 +495,10 @@ export default function TwitchOverlays() {
                         <button className="btn btn-ghost" type="button" onClick={openPreview}>Vorschau öffnen</button>
                         <button className="btn-primary" type="submit" disabled={!dirty && current.issued}>Speichern</button>
                       </div>
+                      {outdated && <div className="studio-outdated" role="alert">
+                        <p>Diese Quelle wurde inzwischen an anderer Stelle geändert, deine Eingaben lassen sich so nicht speichern. Merke dir, was du behalten möchtest, und lade dann den aktuellen Stand.</p>
+                        <button className="btn btn-ghost" type="button" onClick={loadCurrent}>Meine Eingaben verwerfen und aktuellen Stand laden</button>
+                      </div>}
                     </div>
                     {!dashboard.configured && <p className="studio-hint">{errors.not_configured}</p>}
                     {source !== "chat" && dashboard.needs_permission && <p className="studio-permission">Für Follows, Abos und Bits <a href="/twitch/login?overlays=1">Twitch-Freigabe erneuern</a>.</p>}
@@ -482,7 +550,7 @@ export default function TwitchOverlays() {
                           <input id="ov-clip" className="field studio-file" type="file" accept=".mp3,.wav,.ogg,audio/mpeg,audio/wav,audio/ogg"
                             onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void uploadSound(file); }} />
                           {design.clip && <div className="studio-clip">
-                            <span>{dashboard.sounds[design.clip] ?? "Eigener Sound"}</span>
+                            <span>{soundName(design.clip)}</span>
                             <button type="button" className="btn btn-ghost" onClick={() => updateDesign({
                               clip: "", sound_mode: design.sound_mode === "clip" ? "inherit" : design.sound_mode,
                             })}>Sound entfernen</button>
@@ -532,7 +600,8 @@ export default function TwitchOverlays() {
                           disabled={settings.types.length === 1 && settings.types[0] === item}
                           onChange={enabled => update({ types: enabled ? [...settings.types, item] : settings.types.filter(type => type !== item) })} />)}
                       </div>
-                      <Range id="ov-activity-limit" label="Max. Einträge" value={settings.limit} min={1} max={6} unit="" onChange={limit => update({ limit })} />
+                      <Range id="ov-activity-limit" label="Max. Einträge" value={settings.limit} min={1} max={6} unit=""
+                        hint="Einträge, die nicht mehr ganz in die Quelle passen, werden ausgeblendet. Mach die Quelle höher, um mehr zu sehen." onChange={limit => update({ limit })} />
                     </section>}
 
                     <section className="studio-controls">
