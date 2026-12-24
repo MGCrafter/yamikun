@@ -128,7 +128,7 @@ export default function Welcome() {
     try {
       await api.post(`/api/g/${gid}/welcome/image`, { url: u });
       patch({ image: u });
-      setUrlInput("");
+      setUrlInput((now) => (now.trim() === u ? "" : now)); // eine schon getippte nächste URL bleibt
       uv.reset();
       push("ok", "Bild über URL gesetzt.");
     } catch (err) {

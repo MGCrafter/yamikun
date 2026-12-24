@@ -8,17 +8,20 @@ import { NumberStepper } from "../components/ui/NumberStepper";
 import { PageHeader, Panel, EmptyState } from "../components/common";
 import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
-import { useServerForm } from "../lib/useServerForm";
+import { same, useServerForm } from "../lib/useServerForm";
 import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { useValidation } from "../lib/useValidation";
 import { required, maxLen } from "../lib/validators";
+
+const EMPTY_GAME = { game: "", interval: "30", cap: "12", emoji: "" };
 
 export default function Games() {
   const { gid } = useParams();
   const { push } = useToast();
   const { data, error, reload, fresh, patch } = useApiData<GamesData>(`/api/g/${gid}/games`);
 
-  const [newGame, setNewGame] = useState({ game: "", interval: "30", cap: "12", emoji: "" });
+  const [newGame, setNewGame] = useState(EMPTY_GAME);
+  const [adding, setAdding] = useState(false);
   const known = data?.games.some((g) => g.name.toLowerCase() === newGame.game.trim().toLowerCase());
   const v = useValidation(
     { game: newGame.game },
@@ -43,17 +46,20 @@ export default function Games() {
   async function addGame(e: React.FormEvent) {
     e.preventDefault();
     if (!v.validateAll()) return;
+    setAdding(true);
     try {
       const name = newGame.game.trim().toLowerCase();
       // Inzwischen anderswo angelegt? Dann nicht überschreiben, der Hinweis steht jetzt am Feld.
       if ((await fresh()).games.some((g) => g.name.toLowerCase() === name)) return;
       await api.post(`/api/g/${gid}/games/add`, newGame);
       push("ok", "Spiel hinzugefügt.");
-      setNewGame({ game: "", interval: "30", cap: "12", emoji: "" });
+      setNewGame((now) => (same(now, newGame) ? EMPTY_GAME : now)); // ein schon getipptes nächstes Spiel bleibt
       v.reset();
       void reload();
     } catch (err) {
       push("err", errText(err));
+    } finally {
+      setAdding(false);
     }
   }
 
@@ -161,7 +167,7 @@ export default function Games() {
             />
             /Tag
           </span>
-          <button className="btn-primary" disabled={!v.isValid || !newGame.interval || !newGame.cap}>
+          <button className="btn-primary" disabled={adding || !v.isValid || !newGame.interval || !newGame.cap}>
             Hinzufügen
           </button>
         </form>

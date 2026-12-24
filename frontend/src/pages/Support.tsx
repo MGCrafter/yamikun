@@ -93,86 +93,88 @@ export default function Support() {
           </div>
         </div>
 
-        <form onSubmit={submit} className="mt-5 grid gap-5">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <button
-              type="button"
-              onClick={() => setKind("bug")}
-              aria-pressed={kind === "bug"}
-              className={`support-choice ${kind === "bug" ? "active" : ""}`}
-            >
-              <Icon name="alert" size={20} />
-              <span>
-                <b>Bug reporten</b>
-                <small>Etwas funktioniert nicht richtig.</small>
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setKind("feature")}
-              aria-pressed={kind === "feature"}
-              className={`support-choice ${kind === "feature" ? "active" : ""}`}
-            >
-              <Icon name="sparkle" size={20} />
-              <span>
-                <b>Feature anfragen</b>
-                <small>Eine neue Idee fürs Webpanel oder den Bot.</small>
-              </span>
-            </button>
-          </div>
-
-          <label className="grid gap-2">
-            <span className="text-sm font-semibold text-muted">Kurz-Titel</span>
-            <input
-              className="field"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              maxLength={100}
-              placeholder={kind === "bug" ? "z.B. Lieblingskarte wird doppelt angezeigt" : "z.B. Mehr Profil-Themes"}
-              required
-            />
-            <span className="text-right text-xs text-faint">{title.length}/100</span>
-          </label>
-
-          <label className="grid gap-2">
-            <span className="text-sm font-semibold text-muted">Beschreibung</span>
-            <textarea
-              className="field min-h-[170px] resize-y leading-relaxed"
-              value={details}
-              onChange={(e) => setDetails(e.target.value)}
-              maxLength={1000}
-              placeholder={
-                kind === "bug"
-                  ? "Was ist passiert? Was hast du davor gemacht? Was hättest du erwartet?"
-                  : "Was soll die Funktion können? Wo würdest du sie im Bot oder Webpanel nutzen?"
-              }
-              required
-            />
-            <span className="text-right text-xs text-faint">{details.length}/1000</span>
-          </label>
-
-          <div className="support-hint-grid">
-            <div>
-              <b>{kind === "bug" ? "Für Bugs hilfreich" : "Für Wünsche hilfreich"}</b>
-              <span>
-                {kind === "bug"
-                  ? "Schritte zum Nachmachen, betroffener Bereich und was falsch angezeigt wird."
-                  : "Kurzer Zweck, gewünschtes Verhalten und warum es für den Server nützlich wäre."}
-              </span>
+        <form onSubmit={submit} className="mt-5">
+          <fieldset disabled={busy} className="grid min-w-0 gap-5">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => setKind("bug")}
+                aria-pressed={kind === "bug"}
+                className={`support-choice ${kind === "bug" ? "active" : ""}`}
+              >
+                <Icon name="alert" size={20} />
+                <span>
+                  <b>Bug reporten</b>
+                  <small>Etwas funktioniert nicht richtig.</small>
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setKind("feature")}
+                aria-pressed={kind === "feature"}
+                className={`support-choice ${kind === "feature" ? "active" : ""}`}
+              >
+                <Icon name="sparkle" size={20} />
+                <span>
+                  <b>Feature anfragen</b>
+                  <small>Eine neue Idee fürs Webpanel oder den Bot.</small>
+                </span>
+              </button>
             </div>
-            <div>
-              <b>Versand</b>
-              <span>Die Nachricht wird als übersichtliche Discord-DM ans Team gesendet.</span>
-            </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <button disabled={busy} className="btn-primary" type="submit">
-              <Icon name={busy ? "loader" : "arrow"} size={17} className={busy ? "animate-spin" : ""} />
-              {busy ? "Wird gesendet…" : kind === "bug" ? "Bugreport senden" : "Feature-Wunsch senden"}
-            </button>
-            <span className="text-sm text-faint">Zum Schutz vor Spam gibt es einen kurzen Cooldown.</span>
-          </div>
+            <label className="grid gap-2">
+              <span className="text-sm font-semibold text-muted">Kurz-Titel</span>
+              <input
+                className="field"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                maxLength={100}
+                placeholder={kind === "bug" ? "z.B. Lieblingskarte wird doppelt angezeigt" : "z.B. Mehr Profil-Themes"}
+                required
+              />
+              <span className="text-right text-xs text-faint">{title.length}/100</span>
+            </label>
+
+            <label className="grid gap-2">
+              <span className="text-sm font-semibold text-muted">Beschreibung</span>
+              <textarea
+                className="field min-h-[170px] resize-y leading-relaxed"
+                value={details}
+                onChange={(e) => setDetails(e.target.value)}
+                maxLength={1000}
+                placeholder={
+                  kind === "bug"
+                    ? "Was ist passiert? Was hast du davor gemacht? Was hättest du erwartet?"
+                    : "Was soll die Funktion können? Wo würdest du sie im Bot oder Webpanel nutzen?"
+                }
+                required
+              />
+              <span className="text-right text-xs text-faint">{details.length}/1000</span>
+            </label>
+
+            <div className="support-hint-grid">
+              <div>
+                <b>{kind === "bug" ? "Für Bugs hilfreich" : "Für Wünsche hilfreich"}</b>
+                <span>
+                  {kind === "bug"
+                    ? "Schritte zum Nachmachen, betroffener Bereich und was falsch angezeigt wird."
+                    : "Kurzer Zweck, gewünschtes Verhalten und warum es für den Server nützlich wäre."}
+                </span>
+              </div>
+              <div>
+                <b>Versand</b>
+                <span>Die Nachricht wird als übersichtliche Discord-DM ans Team gesendet.</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button className="btn-primary" type="submit">
+                <Icon name={busy ? "loader" : "arrow"} size={17} className={busy ? "animate-spin" : ""} />
+                {busy ? "Wird gesendet…" : kind === "bug" ? "Bugreport senden" : "Feature-Wunsch senden"}
+              </button>
+              <span className="text-sm text-faint">Zum Schutz vor Spam gibt es einen kurzen Cooldown.</span>
+            </div>
+          </fieldset>
         </form>
       </Panel>
     </Frame>

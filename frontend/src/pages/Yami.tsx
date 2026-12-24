@@ -105,40 +105,42 @@ export default function Yami() {
             Yami-Karten kommen über Booster-Packs (mit Coins gekauft) ins Spiel — getrennt von den
             erspielten Sammelkarten.
           </p>
-          <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
-            <Field label="Kartenname" required error={v.showError("name")}>
-              <input
-                className="field"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                onBlur={v.blur("name")}
-                maxLength={100}
-                placeholder="z. B. Yami Königin"
-              />
-            </Field>
-            <Field label="Seltenheit" required error={v.showError("rarity")}>
-              <select
-                className="field"
-                value={rarity}
-                onChange={(e) => setRarity(e.target.value)}
-                onBlur={v.blur("rarity")}
-              >
-                <option value="">— wählen —</option>
-                {rarities.map((r) => (
-                  <option key={r.key} value={r.key}>
-                    {r.label}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field error={v.showError("image")} className="sm:col-span-2">
-              <FileUpload key={uploadKey} onChange={(files) => setFile(files[files.length - 1] ?? null)} />
-            </Field>
-            <div className="flex justify-end sm:col-span-2">
-              <button className="btn-primary" disabled={busy || !v.isValid}>
-                {busy ? "Lädt…" : "Karte anlegen"}
-              </button>
-            </div>
+          <form onSubmit={submit}>
+            <fieldset disabled={busy} className="grid min-w-0 gap-4 sm:grid-cols-2">
+              <Field label="Kartenname" required error={v.showError("name")}>
+                <input
+                  className="field"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  onBlur={v.blur("name")}
+                  maxLength={100}
+                  placeholder="z. B. Yami Königin"
+                />
+              </Field>
+              <Field label="Seltenheit" required error={v.showError("rarity")}>
+                <select
+                  className="field"
+                  value={rarity}
+                  onChange={(e) => setRarity(e.target.value)}
+                  onBlur={v.blur("rarity")}
+                >
+                  <option value="">— wählen —</option>
+                  {rarities.map((r) => (
+                    <option key={r.key} value={r.key}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field error={v.showError("image")} className="sm:col-span-2">
+                <FileUpload key={uploadKey} disabled={busy} onChange={(files) => setFile(files[files.length - 1] ?? null)} />
+              </Field>
+              <div className="flex justify-end sm:col-span-2">
+                <button className="btn-primary" disabled={!v.isValid}>
+                  {busy ? "Lädt…" : "Karte anlegen"}
+                </button>
+              </div>
+            </fieldset>
           </form>
         </Panel>
       )}

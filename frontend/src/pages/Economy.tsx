@@ -58,7 +58,7 @@ export default function Economy() {
     try {
       await api.post(`/api/g/${gid}/economy/coins`, { user_id: userId, amount });
       push("ok", "Coins angepasst.");
-      setAmount("");
+      setAmount((now) => (now === amount ? "" : now)); // ein schon getippter nächster Betrag bleibt
       v.reset();
       reload();
     } catch (err) {

@@ -132,7 +132,7 @@ export default function Boost() {
     try {
       await api.post(`/api/g/${gid}/boost/image`, { url: u });
       patch({ image: u });
-      setUrlInput("");
+      setUrlInput((now) => (now.trim() === u ? "" : now)); // eine schon getippte nächste URL bleibt
       uv.reset();
       push("ok", "Bild über URL gesetzt.");
     } catch (err) {

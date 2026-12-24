@@ -7,13 +7,14 @@ import { useToast } from "./Toast";
 
 // Schlichte Artwork-Dropzone im Panel-Design. Liefert die zuletzt gewählte Datei
 // über onChange (gleiche API wie zuvor). Per `key`-Remount lässt sie sich leeren.
-export const FileUpload = ({ onChange }: { onChange?: (files: File[]) => void }) => {
+export const FileUpload = ({ disabled, onChange }: { disabled?: boolean; onChange?: (files: File[]) => void }) => {
   const { push } = useToast();
   const [file, setFile] = useState<File | null>(null);
 
   const take = (files: File[]) => {
     const f = files[files.length - 1];
-    if (!f) return;
+    // Hier statt über useDropzone: Sonst öffnet der Browser ein abgelegtes Bild anstelle der Seite.
+    if (disabled || !f) return;
     if (!isAllowedImage(f)) return void push("err", UPLOAD_ERRORS.type);
     setFile(f);
     onChange?.([f]);
@@ -31,11 +32,12 @@ export const FileUpload = ({ onChange }: { onChange?: (files: File[]) => void })
     <label
       {...getRootProps()}
       role={undefined}
-      className={`dropzone relative cursor-pointer ${isDragActive ? "drag" : ""} ${file ? "has-file" : ""}`}
+      className={`dropzone relative ${disabled ? "cursor-progress" : "cursor-pointer"} ${isDragActive && !disabled ? "drag" : ""} ${file ? "has-file" : ""}`}
     >
       <input
         type="file"
         accept={IMAGE_ACCEPT}
+        disabled={disabled}
         className="sr-only"
         onChange={(e) => {
           const files = Array.from(e.target.files || []);

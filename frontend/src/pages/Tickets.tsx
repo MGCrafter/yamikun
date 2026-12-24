@@ -410,42 +410,44 @@ export default function Tickets() {
         )}
 
         <div className="eyebrow mb-2">Thema hinzufügen</div>
-        <div className="grid gap-3 sm:grid-cols-[80px_1fr]">
-          <Field label="Emoji" error={catv.showError("emoji")}>
+        <fieldset disabled={catBusy} className="min-w-0">
+          <div className="grid gap-3 sm:grid-cols-[80px_1fr]">
+            <Field label="Emoji" error={catv.showError("emoji")}>
+              <input
+                className="field"
+                value={catEmoji}
+                onChange={(e) => setCatEmoji(e.target.value)}
+                onBlur={catv.blur("emoji")}
+                placeholder="🎫"
+                maxLength={64}
+              />
+            </Field>
+            <Field label="Thema-Name" required error={catv.showError("label")}>
+              <input
+                className="field"
+                value={catLabel}
+                onChange={(e) => setCatLabel(e.target.value)}
+                onBlur={catv.blur("label")}
+                placeholder="Name (z.B. Support, Bewerbung, Report)"
+                maxLength={100}
+              />
+            </Field>
+          </div>
+          <Field label="Beschreibung (optional)" className="mt-3">
             <input
               className="field"
-              value={catEmoji}
-              onChange={(e) => setCatEmoji(e.target.value)}
-              onBlur={catv.blur("emoji")}
-              placeholder="🎫"
-              maxLength={64}
-            />
-          </Field>
-          <Field label="Thema-Name" required error={catv.showError("label")}>
-            <input
-              className="field"
-              value={catLabel}
-              onChange={(e) => setCatLabel(e.target.value)}
-              onBlur={catv.blur("label")}
-              placeholder="Name (z.B. Support, Bewerbung, Report)"
+              value={catDesc}
+              onChange={(e) => setCatDesc(e.target.value)}
+              placeholder="Optionaler Hinweistext unter dem Thema"
               maxLength={100}
             />
           </Field>
-        </div>
-        <Field label="Beschreibung (optional)" className="mt-3">
-          <input
-            className="field"
-            value={catDesc}
-            onChange={(e) => setCatDesc(e.target.value)}
-            placeholder="Optionaler Hinweistext unter dem Thema"
-            maxLength={100}
-          />
-        </Field>
-        <div className="mt-4 flex justify-end">
-          <button className="btn-ghost" onClick={addCategory} disabled={catBusy || !catv.isValid}>
-            <Icon name="plus" size={16} /> Thema hinzufügen
-          </button>
-        </div>
+          <div className="mt-4 flex justify-end">
+            <button className="btn-ghost" onClick={addCategory} disabled={!catv.isValid}>
+              <Icon name="plus" size={16} /> Thema hinzufügen
+            </button>
+          </div>
+        </fieldset>
       </Panel>
     </>
   );
