@@ -13,6 +13,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from cogs.permissions import guild_permissions_required
 from cogs.replies import EMBED_TEXT_LIMIT, MESSAGE_LIMIT, mentions_for, split_lines
 
 logger = logging.getLogger("oaken-tower-bot")
@@ -525,7 +526,7 @@ class ModerationCog(commands.Cog):
         await interaction.followup.send(f"✅ Gesendet in {target.mention}.", ephemeral=True)
 
     @warn.command(name="add", description="Verwarnt ein Mitglied und speichert den Grund.")
-    @app_commands.checks.has_permissions(moderate_members=True)
+    @guild_permissions_required(moderate_members=True)
     @app_commands.describe(user="Mitglied, das verwarnt werden soll", grund="Grund der Verwarnung")
     async def warn_add(
         self,
@@ -597,7 +598,7 @@ class ModerationCog(commands.Cog):
         )
 
     @warn.command(name="list", description="Zeigt die Verwarnungen eines Mitglieds.")
-    @app_commands.checks.has_permissions(moderate_members=True)
+    @guild_permissions_required(moderate_members=True)
     @app_commands.describe(user="Mitglied, dessen Verwarnungen du sehen möchtest")
     async def warn_list(self, interaction: discord.Interaction, user: discord.User) -> None:
         rows = self.db.list_warnings(interaction.guild_id, user.id)
@@ -631,7 +632,7 @@ class ModerationCog(commands.Cog):
             send = interaction.followup.send
 
     @warn.command(name="remove", description="Entfernt eine Verwarnung anhand ihrer ID.")
-    @app_commands.checks.has_permissions(moderate_members=True)
+    @guild_permissions_required(moderate_members=True)
     @app_commands.describe(warn_id="ID aus /warn list")
     async def warn_remove(self, interaction: discord.Interaction, warn_id: int) -> None:
         await interaction.response.defer(ephemeral=True)
@@ -667,7 +668,7 @@ class ModerationCog(commands.Cog):
         )
 
     @warn.command(name="clear", description="Entfernt alle Verwarnungen eines Mitglieds.")
-    @app_commands.checks.has_permissions(moderate_members=True)
+    @guild_permissions_required(moderate_members=True)
     @app_commands.describe(user="Mitglied, dessen Verwarnungen gelöscht werden sollen")
     async def warn_clear(self, interaction: discord.Interaction, user: discord.User) -> None:
         await interaction.response.defer(ephemeral=True)
@@ -697,6 +698,7 @@ class ModerationCog(commands.Cog):
         )
 
     @automod.command(name="status", description="Zeigt die aktuelle AutoMod-Konfiguration.")
+    @guild_permissions_required(manage_messages=True)
     async def automod_status(self, interaction: discord.Interaction) -> None:
         config = self.db.get_automod_config(interaction.guild_id)
         roles = config["exempt_role_ids"]
@@ -735,6 +737,7 @@ class ModerationCog(commands.Cog):
 
     @automod.command(name="enabled", description="Schaltet AutoMod an oder aus.")
     @app_commands.describe(aktiv="An = Spam/Massenpings löschen, Aus = nur normale Moderation")
+    @guild_permissions_required(manage_messages=True)
     async def automod_enabled(self, interaction: discord.Interaction, aktiv: bool) -> None:
         if not await self._may_arm_honeypot(interaction, enabled=aktiv):
             return
@@ -748,6 +751,7 @@ class ModerationCog(commands.Cog):
         description="Schaltet das Löschen von @everyone/@here für normale User.",
     )
     @app_commands.describe(aktiv="An = @everyone/@here löschen, Aus = nicht anfassen")
+    @guild_permissions_required(manage_messages=True)
     async def automod_massmentions(self, interaction: discord.Interaction, aktiv: bool) -> None:
         self.db.set_automod_mass_mentions(interaction.guild_id, aktiv)
         await interaction.response.send_message(
@@ -757,6 +761,7 @@ class ModerationCog(commands.Cog):
 
     @automod.command(name="exempt_add", description="Nimmt eine Rolle vom AutoMod aus.")
     @app_commands.describe(role="Rolle, die AutoMod ignorieren soll")
+    @guild_permissions_required(manage_messages=True)
     async def automod_exempt_add(self, interaction: discord.Interaction, role: discord.Role) -> None:
         roles = self.db.add_automod_exempt_role(interaction.guild_id, role.id)
         await interaction.response.send_message(
@@ -767,6 +772,7 @@ class ModerationCog(commands.Cog):
 
     @automod.command(name="exempt_remove", description="Entfernt eine Ausnahme-Rolle vom AutoMod.")
     @app_commands.describe(role="Rolle, die nicht mehr ausgenommen sein soll")
+    @guild_permissions_required(manage_messages=True)
     async def automod_exempt_remove(self, interaction: discord.Interaction, role: discord.Role) -> None:
         roles = self.db.remove_automod_exempt_role(interaction.guild_id, role.id)
         await interaction.response.send_message(
@@ -779,6 +785,7 @@ class ModerationCog(commands.Cog):
         description="Fügt einen Honeypot-Channel hinzu: Wer dort schreibt, wird automatisch gebannt.",
     )
     @app_commands.describe(channel="Channel, in dem normale User nicht schreiben sollen")
+    @guild_permissions_required(manage_messages=True)
     async def automod_honeypot_add(
         self,
         interaction: discord.Interaction,
@@ -802,6 +809,7 @@ class ModerationCog(commands.Cog):
 
     @automod.command(name="honeypot_remove", description="Entfernt einen Honeypot-Channel.")
     @app_commands.describe(channel="Channel, der nicht mehr als Honeypot dienen soll")
+    @guild_permissions_required(manage_messages=True)
     async def automod_honeypot_remove(
         self,
         interaction: discord.Interaction,
@@ -819,6 +827,7 @@ class ModerationCog(commands.Cog):
         ban="An = User automatisch bannen; Aus = nur Nachricht löschen und loggen",
         delete_days="Nachrichten der letzten X Tage beim Ban löschen (0–7)",
     )
+    @guild_permissions_required(manage_messages=True)
     async def automod_honeypot_config(
         self,
         interaction: discord.Interaction,

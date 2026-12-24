@@ -14,11 +14,20 @@ MAX_REDIRECTS = 5
 TIMEOUT = aiohttp.ClientTimeout(total=20)
 
 
+# Öffentliche IPv6-Adressen liegen alle in 2000::/3. Außerhalb davon und in 2002::/16 (6to4)
+# gibt es Schreibweisen, die nur eine IPv4-Adresse verpacken, z.B. NAT64 (64:ff9b::/96).
+# Darüber käme man sonst ins interne Netz.
+_PUBLIC_V6 = ipaddress.ip_network("2000::/3")
+_6TO4 = ipaddress.ip_network("2002::/16")
+
+
 def is_public(ip: str) -> bool:
     """False für lokale, private und reservierte Adressen."""
     address = ipaddress.ip_address(ip)
-    mapped = getattr(address, "ipv4_mapped", None)
-    return (mapped or address).is_global
+    address = getattr(address, "ipv4_mapped", None) or address
+    if address.version == 6 and (address not in _PUBLIC_V6 or address in _6TO4):
+        return False
+    return address.is_global and not address.is_multicast
 
 
 class _PublicResolver(AbstractResolver):

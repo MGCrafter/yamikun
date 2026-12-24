@@ -29,6 +29,7 @@ class Role:
         self.color = SimpleNamespace(value=0)
         self.permissions = discord.Permissions(**permissions)
         self._default, self.mentionable = default, False
+        self.guild = SimpleNamespace(default_role=SimpleNamespace(permissions=discord.Permissions.none()))
 
     def is_default(self):
         return self._default

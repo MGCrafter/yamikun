@@ -13,7 +13,7 @@ import logging
 import discord
 from discord.ext import commands
 
-from cogs.permissions import is_elevated_role
+from cogs.permissions import is_privileged_role
 
 logger = logging.getLogger("oaken-tower-bot")
 
@@ -74,9 +74,9 @@ class AutoRolesCog(commands.Cog):
                     role.name, role.id, member.guild.id,
                 )
                 continue
-            if is_elevated_role(role):
+            if is_privileged_role(role):
                 logger.warning(
-                    "AutoRoles: Rolle %s (%s) hat Verwaltungsrechte und wird nicht vergeben (Guild %s).",
+                    "AutoRoles: Rolle %s (%s) hat Verwaltungs- oder Moderationsrechte und wird nicht vergeben (Guild %s).",
                     role.name, role.id, member.guild.id,
                 )
                 continue

@@ -18,7 +18,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from cogs.permissions import ROLE_ERRORS, is_elevated_role, role_grant_error
+from cogs.permissions import ROLE_ERRORS, guild_permissions_required, is_privileged_role, role_grant_error
 from cogs.replies import send_lines
 
 logger = logging.getLogger("oaken-tower-bot")
@@ -134,9 +134,12 @@ class ReactionRolesCog(commands.Cog):
         member = payload.member or guild.get_member(payload.user_id)
         if role is None or member is None or member.bot:
             return
-        if is_elevated_role(role):
+        if is_privileged_role(role):
             # Bindungen aus älteren Versionen wurden ohne Prüfung der Rechte angelegt.
-            logger.warning("Reaction Role: Rolle %s in %s hat Verwaltungsrechte und wird nicht vergeben.", role.id, guild.id)
+            logger.warning(
+                "Reaction Role: Rolle %s in %s hat Verwaltungs- oder Moderationsrechte und wird nicht vergeben.",
+                role.id, guild.id,
+            )
             return
         # Optionale Voraussetzungs-Rolle: fehlt sie, vergeben wir nichts und
         # nehmen die Reaktion des Mitglieds wieder weg (klares Feedback).
@@ -226,6 +229,7 @@ class ReactionRolesCog(commands.Cog):
         channel="Channel der Nachricht (Standard: aktueller)",
         required_role="Optional: nur Mitglieder mit dieser Rolle bekommen die Reaction Role",
     )
+    @guild_permissions_required(manage_roles=True)
     async def rr_add(
         self,
         interaction: discord.Interaction,
@@ -279,6 +283,7 @@ class ReactionRolesCog(commands.Cog):
 
     @group.command(name="remove", description="Entfernt eine Reaction-Role-Bindung.")
     @app_commands.describe(message_id="ID der Nachricht", emoji="Das gebundene Emoji")
+    @guild_permissions_required(manage_roles=True)
     async def rr_remove(self, interaction: discord.Interaction, message_id: str, emoji: str) -> None:
         if not message_id.isdigit():
             await interaction.response.send_message("⚠️ Ungültige Nachrichten-ID.", ephemeral=True)
@@ -288,6 +293,7 @@ class ReactionRolesCog(commands.Cog):
         await interaction.response.send_message(msg, ephemeral=True)
 
     @group.command(name="list", description="Zeigt alle Reaction-Role-Bindungen dieses Servers.")
+    @guild_permissions_required(manage_roles=True)
     async def rr_list(self, interaction: discord.Interaction) -> None:
         rows = self.db.list_reaction_roles(interaction.guild_id)
         if not rows:
