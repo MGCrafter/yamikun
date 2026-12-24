@@ -93,6 +93,15 @@ class Database:
                 PRIMARY KEY (guild_id, user_id, game)
             );
 
+            -- Einsätze laufender Blackjack-Partien. Die Partien selbst liegen nur im
+            -- Speicher; Reste nach einem Neustart zahlt refund_stakes() zurück.
+            CREATE TABLE IF NOT EXISTS open_stakes (
+                game_id TEXT    NOT NULL,
+                user_id INTEGER NOT NULL,
+                amount  INTEGER NOT NULL,
+                PRIMARY KEY (game_id, user_id)
+            );
+
             -- Eine Lieblingskarte je Spiel (zum Durchblättern im /profile).
             CREATE TABLE IF NOT EXISTS fav_game_cards (
                 guild_id INTEGER NOT NULL,
@@ -1603,6 +1612,69 @@ class Database:
         if row is None:
             return 0, 0, 0
         return int(row["games"]), int(row["wins"]), int(row["losses"])
+
+    # --- Offene Einsätze (Blackjack) ------------------------------------------
+
+    def place_stakes(self, game_id: str, stakes: dict[int, int]) -> int | None:
+        """Bucht {user_id: Einsatz} ab und merkt sie für die Partie vor, alles oder nichts.
+
+        Weitere Einsätze derselben Partie (Double, Split) werden aufaddiert.
+        Rückgabe: None bei Erfolg, sonst der erste User ohne genug Coins.
+        """
+        try:
+            for user_id, amount in stakes.items():
+                cur = self.conn.execute(
+                    "UPDATE levels SET coins = coins - ? "
+                    "WHERE guild_id = ? AND user_id = ? AND coins >= ?",
+                    (amount, GLOBAL_GID, user_id, amount),
+                )
+                if cur.rowcount != 1:
+                    self.conn.rollback()
+                    return user_id
+                self.conn.execute(
+                    "INSERT INTO open_stakes (game_id, user_id, amount) VALUES (?, ?, ?) "
+                    "ON CONFLICT(game_id, user_id) DO UPDATE SET amount = amount + excluded.amount",
+                    (game_id, user_id, amount),
+                )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return None
+
+    def settle_stakes(self, game_id: str, payouts: dict[int, int]) -> bool:
+        """Schließt die Partie und zahlt {user_id: Betrag} aus.
+
+        False, wenn es keine offenen Einsätze mehr gibt. Dann ist die Partie schon
+        abgerechnet oder erstattet, und es wird nichts ausgezahlt.
+        """
+        try:
+            cur = self.conn.execute("DELETE FROM open_stakes WHERE game_id = ?", (game_id,))
+            if cur.rowcount == 0:
+                self.conn.rollback()
+                return False
+            for user_id, amount in payouts.items():
+                self.conn.execute(
+                    "UPDATE levels SET coins = coins + ? WHERE guild_id = ? AND user_id = ?",
+                    (amount, GLOBAL_GID, user_id),
+                )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return True
+
+    def refund_stakes(self, game_id: str | None = None) -> int:
+        """Zahlt offene Einsätze zurück (einer Partie oder aller). Gibt ihre Anzahl zurück."""
+        rows = self.conn.execute(
+            "SELECT game_id, user_id, amount FROM open_stakes WHERE ? IS NULL OR game_id = ?",
+            (game_id, game_id),
+        ).fetchall()
+        for open_game in {row["game_id"] for row in rows}:
+            self.settle_stakes(
+                open_game, {r["user_id"]: r["amount"] for r in rows if r["game_id"] == open_game}
+            )
+        return len(rows)
 
     # --- Daily ----------------------------------------------------------------
 

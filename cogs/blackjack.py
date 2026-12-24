@@ -4,12 +4,14 @@
 - Dealer zieht bis 17 (steht auf jeder 17, auch soft).
 - Bedienung über Buttons; Karten werden als Unicode dargestellt (kein Custom-Emoji nötig).
 - Coins sind dieselben wie im Leveling-/Coinflip-System.
+- Offene Einsätze stehen in der DB und werden nach einem Neustart zurückgezahlt.
 """
 
 from __future__ import annotations
 
 import logging
 import random
+import uuid
 
 import discord
 from discord import app_commands
@@ -77,9 +79,12 @@ class Hand:
 class BlackjackView(discord.ui.View):
     """Interaktive Blackjack-Runde eines einzelnen Spielers."""
 
-    def __init__(self, cog: "BlackjackCog", interaction: discord.Interaction, bet: int) -> None:
+    def __init__(
+        self, cog: "BlackjackCog", interaction: discord.Interaction, bet: int, game_id: str
+    ) -> None:
         super().__init__(timeout=GAME_TIMEOUT)
         self.cog = cog
+        self.game_id = game_id  # gehört zu den offenen Einsätzen in der DB
         self.db = cog.db
         self.guild = interaction.guild
         self.player = interaction.user
@@ -98,6 +103,9 @@ class BlackjackView(discord.ui.View):
 
     def _balance(self) -> int:
         return int(self.db.get_user(self.guild.id, self.player.id)["coins"])
+
+    def _raise_stake(self, amount: int) -> bool:
+        return self.db.place_stakes(self.game_id, {self.player.id: amount}) is None
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.player.id:
@@ -173,12 +181,12 @@ class BlackjackView(discord.ui.View):
             total_return += ret
             results.append((hand, outcome, ret))
 
-        self.new_balance = self.db.add_coins(self.guild.id, self.player.id, total_return)
         self.results = results
-
         net = total_return - sum(h.bet for h in self.hands)
         outcome = "win" if net > 0 else "loss" if net < 0 else "push"
-        self.db.record_game(self.guild.id, self.player.id, "blackjack", outcome)
+        if self.db.settle_stakes(self.game_id, {self.player.id: total_return}):
+            self.db.record_game(self.guild.id, self.player.id, "blackjack", outcome)
+        self.new_balance = self._balance()
 
         self.finished = True
 
@@ -215,9 +223,7 @@ class BlackjackView(discord.ui.View):
     async def double(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         hand = self.hands[self.current]
         # Zusatzeinsatz atomar abbuchen (nur wenn 2 Karten und Guthaben reicht).
-        if len(hand.cards) != 2 or not self.db.spend_coins(
-            self.guild.id, self.player.id, hand.bet
-        ):
+        if len(hand.cards) != 2 or not self._raise_stake(hand.bet):
             await interaction.response.send_message(
                 "⚠️ Double Down ist hier nicht möglich.", ephemeral=True
             )
@@ -237,7 +243,7 @@ class BlackjackView(discord.ui.View):
             len(hand.cards) != 2
             or card_value(hand.cards[0][0]) != card_value(hand.cards[1][0])
             or len(self.hands) >= MAX_HANDS
-            or not self.db.spend_coins(self.guild.id, self.player.id, hand.bet)
+            or not self._raise_stake(hand.bet)
         ):
             await interaction.response.send_message(
                 "⚠️ Splitten ist hier nicht möglich.", ephemeral=True
@@ -328,9 +334,6 @@ class DuelChallengeView(discord.ui.View):
         self.message: discord.Message | None = None
         self.resolved = False
 
-    def _balance(self, member: discord.Member) -> int:
-        return int(self.db.get_user(member.guild.id, member.id)["coins"])
-
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id not in (self.challenger.id, self.opponent.id):
             await interaction.response.send_message("Diese Herausforderung gehört nicht dir.", ephemeral=True)
@@ -358,29 +361,60 @@ class DuelChallengeView(discord.ui.View):
 
     @discord.ui.button(label="Annehmen", emoji="✅", style=discord.ButtonStyle.success)
     async def accept(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        if self.resolved:
+            await interaction.response.defer()
+            return
         if interaction.user.id != self.opponent.id:
             await interaction.response.send_message(
                 "Nur die herausgeforderte Person kann annehmen.", ephemeral=True
             )
             return
-        # Beide Einsätze atomar abbuchen, damit zwischen Prüfung und Buchung kein
-        # Race (Doppelklick) zu negativen Salden führt. Schlägt die zweite Buchung
-        # fehl, wird die erste zurückerstattet.
+        # Vor dem ersten await festlegen: Ein zweiter Klick darf nichts mehr auslösen.
         self.resolved = True
-        if not self.db.spend_coins(self.challenger.guild.id, self.challenger.id, self.bet):
-            await self._cancel_duel(interaction, self.challenger)
+        self.stop()
+        game_id = uuid.uuid4().hex
+        broke = self.db.place_stakes(
+            game_id, {self.challenger.id: self.bet, self.opponent.id: self.bet}
+        )
+        if broke is not None:
+            await self._cancel_duel(
+                interaction, self.challenger if broke == self.challenger.id else self.opponent
+            )
             return
-        if not self.db.spend_coins(self.opponent.guild.id, self.opponent.id, self.bet):
-            self.db.add_coins(self.challenger.guild.id, self.challenger.id, self.bet)
-            await self._cancel_duel(interaction, self.opponent)
-            return
-        game = DuelGameView(self.cog, self.challenger, self.opponent, self.bet)
+        game = DuelGameView(self.cog, self.challenger, self.opponent, self.bet, game_id)
         game.message = self.message
-        await interaction.response.edit_message(content=None, embed=game._render(), view=game)
+        # Haben beide direkt 21, gibt es nichts mehr zu spielen.
+        over = all(game.done.values())
+        if over:
+            game._settle()
+        try:
+            await interaction.response.edit_message(
+                content=None, embed=game._render(final=over), view=None if over else game
+            )
+        except Exception:
+            if not over:
+                self.db.refund_stakes(game_id)
+                await self._show_failed_start()
+            raise
+
+    async def _show_failed_start(self) -> None:
+        if self.message is None:
+            return
+        try:
+            await self.message.edit(
+                content="⚠️ Das Duell konnte nicht starten. Beide Einsätze sind zurück.",
+                embed=None, view=None,
+            )
+        except discord.HTTPException:
+            pass
 
     @discord.ui.button(label="Ablehnen", emoji="❌", style=discord.ButtonStyle.danger)
     async def decline(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        if self.resolved:
+            await interaction.response.defer()
+            return
         self.resolved = True
+        self.stop()
         for child in self.children:
             child.disabled = True  # type: ignore[attr-defined]
         who = "abgelehnt" if interaction.user.id == self.opponent.id else "zurückgezogen"
@@ -392,9 +426,13 @@ class DuelChallengeView(discord.ui.View):
 class DuelGameView(discord.ui.View):
     """Rundenbasiertes 1v1-Blackjack ohne Dealer: höhere Hand ≤21 gewinnt den Pot."""
 
-    def __init__(self, cog: "BlackjackCog", challenger: discord.Member, opponent: discord.Member, bet: int) -> None:
+    def __init__(
+        self, cog: "BlackjackCog", challenger: discord.Member, opponent: discord.Member,
+        bet: int, game_id: str,
+    ) -> None:
         super().__init__(timeout=GAME_TIMEOUT)
         self.cog = cog
+        self.game_id = game_id
         self.db = cog.db
         self.guild = challenger.guild
         self.players: list[discord.Member] = [challenger, opponent]
@@ -430,7 +468,10 @@ class DuelGameView(discord.ui.View):
         if interaction.user.id not in (self.players[0].id, self.players[1].id):
             await interaction.response.send_message("Das ist nicht dein Duell.", ephemeral=True)
             return False
-        if interaction.user.id != self._current_player().id and not self.finished:
+        if self.finished:
+            await interaction.response.defer()
+            return False
+        if interaction.user.id != self._current_player().id:
             await interaction.response.send_message(
                 f"⏳ Du bist nicht am Zug — {self._current_player().mention} spielt gerade.",
                 ephemeral=True,
@@ -477,23 +518,28 @@ class DuelGameView(discord.ui.View):
             winner = None
 
         if winner is None:  # Push → beide Einsätze zurück
-            for p in self.players:
-                self.balances[p.id] = self.db.add_coins(self.guild.id, p.id, self.bet)
-                self.db.record_game(self.guild.id, p.id, "blackjack", "push")
+            payouts = {p.id: self.bet for p in self.players}
         else:
-            loser = p1 if winner.id == p0.id else p0
-            self.balances[winner.id] = self.db.add_coins(self.guild.id, winner.id, self.bet * 2)
-            self.balances[loser.id] = int(self.db.get_user(self.guild.id, loser.id)["coins"])
-            self.db.record_game(self.guild.id, winner.id, "blackjack", "win")
-            self.db.record_game(self.guild.id, loser.id, "blackjack", "loss")
+            payouts = {winner.id: self.bet * 2}
+        if self.db.settle_stakes(self.game_id, payouts):
+            for p in self.players:
+                outcome = "push" if winner is None else "win" if p.id == winner.id else "loss"
+                self.db.record_game(self.guild.id, p.id, "blackjack", outcome)
+        self.balances = {
+            p.id: int(self.db.get_user(self.guild.id, p.id)["coins"]) for p in self.players
+        }
         self.winner = winner
         self.finished = True
 
     async def on_timeout(self) -> None:
         if self.finished:
             return
-        for p in self.players:
-            self.done[p.id] = True
+        # Nur wer am Zug war, bleibt stehen. Sonst könnte man durch Abwarten gewinnen,
+        # ohne dass der andere je ziehen durfte.
+        self.done[self._current_player().id] = True
+        if not all(self.done.values()):
+            await self._continue_after_timeout()
+            return
         self._settle()
         for child in self.children:
             child.disabled = True  # type: ignore[attr-defined]
@@ -502,6 +548,22 @@ class DuelGameView(discord.ui.View):
                 await self.message.edit(embed=self._render(final=True, timed_out=True), view=self)
             except discord.HTTPException:
                 pass
+
+    async def _continue_after_timeout(self) -> None:
+        """Gibt dem anderen Spieler eine frische View, denn die abgelaufene nimmt keine Klicks an."""
+        self.finished = True
+        game = DuelGameView(self.cog, *self.players, self.bet, self.game_id)
+        game.deck, game.hands, game.done = self.deck, self.hands, self.done
+        game.current, game.message = self.current, self.message
+        game._advance_to_active()
+        try:
+            if self.message is None:
+                raise RuntimeError("Duell ohne Nachricht")
+            await self.message.edit(embed=game._render(timed_out=True), view=game)
+        except Exception:
+            # Ohne sichtbare Buttons kann niemand weiterspielen.
+            self.db.refund_stakes(self.game_id)
+            logger.warning("Duell abgebrochen, Einsätze erstattet.", exc_info=True)
 
     @discord.ui.button(label="Hit", style=discord.ButtonStyle.primary, emoji="🃏")
     async def hit(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
@@ -525,6 +587,9 @@ class DuelGameView(discord.ui.View):
             title = "🃏 Blackjack-Duell — Ergebnis"
         else:
             color, head = 0x7C3AED, f"▶️ {self._current_player().mention} ist am Zug"
+            if timed_out:
+                slow = self.players[1 - self.current]
+                head = f"⏱️ {slow.mention} hat zu lange gewartet und bleibt stehen.\n{head}"
             title = "🃏 Blackjack-Duell"
 
         embed = discord.Embed(title=title, description=head, color=color)
@@ -561,6 +626,11 @@ class BlackjackCog(commands.Cog):
         self.bot = bot
         self.db = bot.db  # type: ignore[attr-defined]
 
+    async def cog_load(self) -> None:
+        refunded = self.db.refund_stakes()
+        if refunded:
+            logger.info("%d offene Blackjack-Einsätze nach Neustart erstattet.", refunded)
+
     def _coin(self, guild: discord.Guild | None) -> str:
         if guild is not None:
             emoji = discord.utils.get(guild.emojis, name=COIN_EMOJI_NAME)
@@ -578,14 +648,15 @@ class BlackjackCog(commands.Cog):
         coin = self._coin(guild)
         balance = int(self.db.get_user(guild.id, interaction.user.id)["coins"])
         # Einsatz atomar abbuchen (nur wenn das Guthaben reicht) – verhindert Races.
-        if not self.db.spend_coins(guild.id, interaction.user.id, einsatz):
+        game_id = uuid.uuid4().hex
+        if self.db.place_stakes(game_id, {interaction.user.id: einsatz}) is not None:
             await interaction.response.send_message(
                 f"⚠️ Du hast nur **{_fmt(balance)}** {coin}, das reicht nicht für **{_fmt(einsatz)}**.",
                 ephemeral=True,
             )
             return
 
-        view = BlackjackView(self, interaction, einsatz)
+        view = BlackjackView(self, interaction, einsatz, game_id)
 
         # Sofortiger natürlicher Blackjack → direkt abrechnen, keine Buttons.
         if is_blackjack(view.hands[0].cards):
@@ -595,7 +666,12 @@ class BlackjackCog(commands.Cog):
             return
 
         view._update_buttons()
-        await interaction.response.send_message(embed=view._render(), view=view)
+        try:
+            await interaction.response.send_message(embed=view._render(), view=view)
+        except Exception:
+            # Ohne Nachricht gibt es keine Buttons und keinen Timeout, der abrechnet.
+            self.db.refund_stakes(game_id)
+            raise
         view.message = await interaction.original_response()
 
     @app_commands.command(name="blackjackduel", description="1v1-Blackjack: Beide setzen denselben Betrag, wer die höhere Hand hat, gewinnt.")
