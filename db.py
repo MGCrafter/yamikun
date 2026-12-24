@@ -301,6 +301,12 @@ class Database:
             CREATE INDEX IF NOT EXISTS idx_warnings_guild_user
                 ON warnings (guild_id, user_id, id DESC);
 
+            -- Offene LFG-Posts, damit sie auch nach einem Neustart ablaufen.
+            CREATE TABLE IF NOT EXISTS lfg_posts (
+                message_id INTEGER PRIMARY KEY,
+                channel_id INTEGER NOT NULL
+            );
+
             -- Dynamische Join-to-Create-Voice-Channels und ihre Besitzer.
             CREATE TABLE IF NOT EXISTS temp_voice_channels (
                 channel_id INTEGER PRIMARY KEY,
@@ -1780,7 +1786,20 @@ class Database:
         ).fetchone()
         return float(row["expires"]) if row else 0.0
 
-    # --- LFG-Rolle ------------------------------------------------------------
+    # --- LFG ------------------------------------------------------------------
+
+    def add_lfg_post(self, message_id: int, channel_id: int) -> None:
+        self.conn.execute(
+            "INSERT INTO lfg_posts (message_id, channel_id) VALUES (?, ?)", (message_id, channel_id)
+        )
+        self.conn.commit()
+
+    def list_lfg_posts(self) -> list[sqlite3.Row]:
+        return self.conn.execute("SELECT * FROM lfg_posts ORDER BY message_id").fetchall()
+
+    def remove_lfg_post(self, message_id: int) -> None:
+        self.conn.execute("DELETE FROM lfg_posts WHERE message_id = ?", (message_id,))
+        self.conn.commit()
 
     def set_lfg_role(self, guild_id: int, role_id: int | None) -> None:
         self._ensure_settings(guild_id)
@@ -2759,6 +2778,11 @@ class Database:
             "ORDER BY id DESC",
             (guild_id, user_id),
         ).fetchall()
+
+    def get_warning(self, guild_id: int, warning_id: int) -> sqlite3.Row | None:
+        return self.conn.execute(
+            "SELECT * FROM warnings WHERE guild_id = ? AND id = ?", (guild_id, warning_id)
+        ).fetchone()
 
     def remove_warning(self, guild_id: int, warning_id: int) -> sqlite3.Row | None:
         """Entfernt eine einzelne Verwarnung servergebunden und gibt sie zurück."""

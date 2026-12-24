@@ -3,15 +3,18 @@
 /lfg start braucht Größe, Beschreibung und Voice-Channel. Optional kann eine Rolle
 zum Pingen gewählt werden (sonst wird die per /lfg setrole konfigurierte LFG-Rolle
 gepingt). Löst der Host die Gruppe auf, wird der Post automatisch gelöscht.
+Offene Posts stehen in der Datenbank: Nach 1 h oder nach einem Bot-Neustart werden
+sie als abgelaufen markiert.
 """
 
 from __future__ import annotations
 
 import logging
+import time
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from cogs.permissions import ROLE_ERRORS, is_privileged_role, role_grant_error
 
@@ -31,14 +34,15 @@ class LFGView(discord.ui.View):
         note: str,
         channel: discord.VoiceChannel,
     ) -> None:
-        super().__init__(timeout=LFG_TIMEOUT)
+        # Der View-Timeout würde bei jedem Klick neu starten, deshalb läuft der Post
+        # über LFGCog.expire_posts zu einem festen Zeitpunkt ab.
+        super().__init__(timeout=None)
+        self.expires_at = time.monotonic() + LFG_TIMEOUT
         self.host = host
         self.size = size
         self.note = note
         self.channel = channel
         self.members: list[discord.Member] = [host]
-        self.message: discord.Message | None = None
-        self.closed = False
 
     def _set_join_disabled(self, disabled: bool) -> None:
         for child in self.children:
@@ -50,11 +54,9 @@ class LFGView(discord.ui.View):
             return ""
         return "🟩" * len(self.members) + "⬜" * (self.size - len(self.members))
 
-    def render(self, timed_out: bool = False) -> discord.Embed:
+    def render(self) -> discord.Embed:
         full = len(self.members) >= self.size
-        if timed_out:
-            color, status = 0x95A5A6, "⏱️ Abgelaufen."
-        elif full:
+        if full:
             color, status = 0x2ECC71, "✅ Gruppe ist voll — viel Spaß!"
         else:
             color, status = 0x3498DB, f"🔎 Suche {self.size - len(self.members)} weitere…"
@@ -93,7 +95,6 @@ class LFGView(discord.ui.View):
     async def leave(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         # Host verlässt → Gruppe auflösen und Post löschen.
         if interaction.user.id == self.host.id:
-            self.closed = True
             self.stop()
             await interaction.response.send_message(
                 "🗑️ Gruppe aufgelöst — der Post wurde gelöscht.", ephemeral=True
@@ -111,15 +112,13 @@ class LFGView(discord.ui.View):
         self._set_join_disabled(False)
         await interaction.response.edit_message(embed=self.render(), view=self)
 
-    async def on_timeout(self) -> None:
-        if self.closed or self.message is None:
-            return
-        for child in self.children:
-            child.disabled = True
-        try:
-            await self.message.edit(embed=self.render(timed_out=True), view=self)
-        except discord.HTTPException:
-            pass
+
+def _mark_expired(embed: discord.Embed) -> discord.Embed:
+    """Ersetzt das letzte Feld (Status) eines LFG-Embeds."""
+    embed.color = 0x95A5A6
+    embed.remove_field(-1)
+    embed.add_field(name="Status", value="⏱️ Abgelaufen.", inline=False)
+    return embed.remove_footer()
 
 
 class LFGCog(commands.Cog):
@@ -128,6 +127,51 @@ class LFGCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.db = bot.db  # type: ignore[attr-defined]
+        self.views: dict[int, LFGView] = {}
+
+    async def cog_load(self) -> None:
+        self.expire_loop.start()
+
+    async def cog_unload(self) -> None:
+        self.expire_loop.cancel()
+
+    @tasks.loop(minutes=1)
+    async def expire_loop(self) -> None:
+        await self.expire_posts()
+
+    @expire_loop.before_loop
+    async def before_expire_loop(self) -> None:
+        await self.bot.wait_until_ready()
+
+    async def expire_posts(self) -> None:
+        """Beendet abgelaufene Posts und solche, deren Buttons niemand mehr bedient."""
+        for row in self.db.list_lfg_posts():
+            message_id = int(row["message_id"])
+            view = self.views.get(message_id)
+            if view and not view.is_finished() and time.monotonic() < view.expires_at:
+                continue
+            try:
+                await self._expire_post(int(row["channel_id"]), message_id, view)
+            except discord.DiscordServerError:
+                continue  # Discord-Störung: im nächsten Durchlauf erneut versuchen.
+            except discord.HTTPException as exc:
+                logger.info("LFG-Post %s ist nicht mehr erreichbar: %s", message_id, exc)
+            self.views.pop(message_id, None)
+            self.db.remove_lfg_post(message_id)
+
+    async def _expire_post(self, channel_id: int, message_id: int, view: LFGView | None) -> None:
+        # Über den Channel bearbeiten: Das Token der Interaction gilt nur 15 Minuten.
+        message = self.bot.get_partial_messageable(channel_id).get_partial_message(message_id)
+        if view is not None:
+            view.stop()
+            embed = view.render()
+        else:
+            try:
+                embeds = (await message.fetch()).embeds
+            except discord.Forbidden:  # Ohne „Nachrichtenverlauf anzeigen“ fehlt nur der alte Inhalt.
+                embeds = []
+            embed = embeds[0] if embeds else discord.Embed(title="🎮 Looking for Group")
+        await message.edit(embed=_mark_expired(embed), view=None)
 
     lfg = app_commands.Group(name="lfg", description="Gruppensuche (Looking for Group).", guild_only=True)
 
@@ -142,25 +186,39 @@ class LFGCog(commands.Cog):
         self,
         interaction: discord.Interaction,
         size: app_commands.Range[int, 2, 25],
-        beschreibung: str,
+        beschreibung: app_commands.Range[str, 1, 1024],
         channel: discord.VoiceChannel,
         rolle: discord.Role | None = None,
     ) -> None:
         # Ping-Ziel: gewählte Rolle, sonst die konfigurierte LFG-Rolle.
-        if rolle is not None:
-            ping_role = rolle
-        else:
-            role_id = self.db.get_lfg_role(interaction.guild_id)
-            ping_role = interaction.guild.get_role(role_id) if role_id else None
+        role_id = self.db.get_lfg_role(interaction.guild_id)
+        lfg_role = interaction.guild.get_role(role_id) if role_id else None
+        if lfg_role is not None and lfg_role.is_default():
+            lfg_role = None
+        # Der Bot darf alle Rollen pingen, deshalb zählt hier das Recht des Mitglieds.
+        if rolle is not None and (rolle.is_default() or not (
+            rolle == lfg_role or rolle.mentionable or interaction.permissions.mention_everyone
+        )):
+            await interaction.response.send_message(
+                "⛔ Diese Rolle darfst du hier nicht pingen. Wähle die LFG-Rolle oder eine Rolle, "
+                "die alle erwähnen dürfen.",
+                ephemeral=True,
+            )
+            return
 
+        ping_role = rolle or lfg_role
         view = LFGView(interaction.user, size, beschreibung, channel)
         await interaction.response.send_message(
             content=ping_role.mention if ping_role else None,
             embed=view.render(),
             view=view,
-            allowed_mentions=discord.AllowedMentions(roles=True),
+            allowed_mentions=discord.AllowedMentions(
+                everyone=False, users=False, replied_user=False, roles=[ping_role] if ping_role else False
+            ),
         )
-        view.message = await interaction.original_response()
+        message = await interaction.original_response()
+        self.views[message.id] = view
+        self.db.add_lfg_post(message.id, message.channel.id)
 
     @lfg.command(name="role", description="Melde dich für LFG-Pings an oder ab.")
     async def role(self, interaction: discord.Interaction) -> None:
