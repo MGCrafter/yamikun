@@ -152,3 +152,54 @@ async def test_unknown_or_everyone_roles_are_never_added_as_ping(panel, channel)
     call = channel.send.await_args
     assert call.kwargs["content"] == "<@&5>\nText" and pinged(call) == [5]
     assert (await announce(panel, ping_roles="999"))[1]["error"] == "empty"
+
+
+# --- Löschen --------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["fetch_message", "delete"])
+@pytest.mark.parametrize("failure,code", [
+    (discord.DiscordServerError(SimpleNamespace(status=503, reason=""), "down"), "delete_failed"),
+    (ClientConnectionError("weg"), "delete_failed"), (FORBIDDEN, "delete_forbidden"),
+])
+async def test_a_message_that_is_still_in_discord_stays_in_the_list(panel, channel, step, failure, code):
+    db, message = panel.cog.db, channel.fetch_message.return_value
+    data = {"id": (await announce(panel, image=OLD, content="Alt"))[1]["id"], "delete_message": True}
+    broken = channel.fetch_message if step == "fetch_message" else message.delete
+    broken.side_effect = failure
+    assert (await post(panel, "announce/delete", data))[1]["error"] == code
+    assert len(db.list_announcements(111)) == 1 and len(images(panel)) == 1
+    broken.side_effect = discord.NotFound(SimpleNamespace(status=404, reason=""), "Unknown Message")
+    assert (await post(panel, "announce/delete", data))[0] == 200
+    assert db.list_announcements(111) == [] and images(panel) == []
+
+
+@pytest.mark.asyncio
+async def test_the_ticket_system_stays_on_if_its_panel_could_not_be_removed(panel, channel):
+    db = panel.cog.db
+    db.set_ticket_panel(111, 8, 900)
+    db.set_ticket_config(111, enabled=True)
+    channel.fetch_message.side_effect = discord.DiscordServerError(SimpleNamespace(status=503, reason=""), "down")
+    assert (await post(panel, "tickets/disable", {}))[1]["error"] == "delete_failed"
+    assert db.get_ticket_config(111)["enabled"] and db.get_ticket_config(111)["panel_message_id"] == 900
+    channel.fetch_message.side_effect = FORBIDDEN  # ohne Zugriff muss Abschalten trotzdem gehen
+    assert (await post(panel, "tickets/disable", {}))[0] == 200
+    assert not db.get_ticket_config(111)["enabled"]
+
+
+@pytest.mark.asyncio
+async def test_two_edits_at_the_same_time_leave_only_the_current_image(panel, channel):
+    message_id = (await announce(panel, image=OLD, content="Alt", as_embed=1))[1]["id"]
+    both, release = asyncio.Semaphore(0), asyncio.Event()
+
+    async def slow_edit(**_kwargs):
+        both.release()
+        await release.wait()
+
+    channel.fetch_message.return_value.edit = slow_edit
+    edits = [asyncio.create_task(announce(panel, "edit", id=message_id, content="Neu", as_embed=1, image=NEW)) for _ in range(2)]
+    for _ in edits:
+        await both.acquire()
+    release.set()
+    assert [status for status, _body in await asyncio.gather(*edits)] == [200, 200]
+    assert images(panel) == [panel.cog.db.get_announcement(111, message_id)["image_url"].rpartition("/")[2]]

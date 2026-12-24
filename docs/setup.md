@@ -133,7 +133,8 @@ Der Bot tut nichts, was der Admin selbst nicht dürfte. Im Panel brauchst du des
 
 - „Kanäle verwalten“ für die Voice-Einstellungen
 - „Mitglieder bannen“, um einen Honeypot mit Ban einzuschalten
-- Schreibrechte im Ziel-Channel für Ankündigungen; Rollen pingt nur, wer sie dort selbst erwähnen darf
+- Schreibrechte im Ziel-Channel für alles, was der Bot dort von sich aus schreibt: Ankündigungen (auch zum Löschen), Ticket-Panel, Willkommen, Boost, Level-Up, Twitch Live, Booster-Meldungen, Audit- und Ticket-Log. Geprüft wird nur, was du änderst; Abschalten geht immer
+- das Recht, eine Rolle selbst zu erwähnen, wenn der Bot sie für dich pingen soll (Ankündigungen, Twitch Live, Support-Rolle)
 
 Booster gelten auf allen Servern. Kürzere Intervalle als 30 Minuten oder mehr als 12 Booster pro Tag wirken deshalb nur auf Servern, deren Besitzer in `WEB_OWNER_IDS` steht.
 

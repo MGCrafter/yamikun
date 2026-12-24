@@ -51,6 +51,7 @@ from cogs.audit import CATEGORIES as AUDIT_CATEGORIES
 from cogs.fusion import fuse_game, fuse_yami, fusable_counts, FUSABLE
 from cogs.moderation import arms_banning_honeypot
 from cogs.permissions import global_owner_ids, role_grant_error
+from cogs.reactionroles import message_channel
 
 from webpanel.bodies import FORM, BodyRejected, accepts_file, close_files, read_body
 from webpanel.constants import (
@@ -500,9 +501,38 @@ class WebPanelCog(commands.Cog):
     ) -> discord.Permissions:
         """Rechte des Admins im Zielchannel; wirft, wenn er dort selbst nicht schreiben darf."""
         permissions = channel.permissions_for(await self._acting_member(sess, guild))
-        if not (permissions.view_channel and permissions.send_messages):
+        may_send = (
+            permissions.send_messages_in_threads if isinstance(channel, discord.Thread)
+            else permissions.send_messages
+        )
+        if not (permissions.view_channel and may_send):
             raise self._err(web.HTTPForbidden, "channel_forbidden")
         return permissions
+
+    async def _check_posting(self, sess: dict, gid: int, before: dict, after: dict) -> discord.Permissions | None:
+        """Prüft Einstellungen, mit denen der Bot später von selbst in einen Channel schreibt.
+
+        ``before`` und ``after`` enthalten mindestens ``enabled`` und ``channel_id``. Geprüft wird
+        nur, wenn sich dadurch ändert, wohin oder was der Bot schreibt. Abschalten geht immer,
+        und was andere eingerichtet haben, bleibt beim Speichern erlaubt.
+        Liefert die Rechte im Channel oder None, wenn nichts zu prüfen war.
+        """
+        channel_id = after["channel_id"]
+        moved = channel_id != before["channel_id"]
+        if not channel_id or after == before or not (after["enabled"] or moved):
+            return None
+        guild = self.bot.get_guild(gid)
+        channel = guild.get_channel(channel_id) if guild else None
+        if channel is None:
+            if moved:
+                raise self._err(web.HTTPBadRequest, "channel_unknown")
+            return None  # Channel gelöscht, der Bot schreibt dort ohnehin nichts mehr.
+        return await self._writer_permissions(sess, guild, channel)
+
+    def _require_mentionable(self, role: discord.Role, permissions: discord.Permissions) -> None:
+        """Wirft, wenn jemand mit diesen Rechten die Rolle nicht selbst erwähnen dürfte."""
+        if not (role.mentionable or permissions.mention_everyone):
+            raise self._err(web.HTTPForbidden, "ping_forbidden")
 
     async def _require_role_grant(self, sess: dict, guild: discord.Guild, role: discord.Role) -> None:
         """Wirft, wenn der eingeloggte Admin diese Rolle nicht selbst vergeben dürfte."""
@@ -1126,7 +1156,12 @@ class WebPanelCog(commands.Cog):
         sess, gid = self._require_guild_api(request)
         data = await self._json(request)
         self._check_csrf(sess, request, data)
-        self.db.set_card_channel(gid, self._id_field(data, "channel_id"))
+        channel_id = self._id_field(data, "channel_id")
+        await self._check_posting(
+            sess, gid, {"enabled": True, "channel_id": self.db.get_card_channel(gid)},
+            {"enabled": True, "channel_id": channel_id},
+        )
+        self.db.set_card_channel(gid, channel_id)
         return web.json_response({"ok": True})
 
     # --- API: Yami-Karten -----------------------------------------------------
@@ -1422,6 +1457,10 @@ class WebPanelCog(commands.Cog):
         if cog is None:
             raise self._err(web.HTTPBadRequest, "cog_missing")
         try:
+            channel = await message_channel(guild, channel_id)
+            member = await self._acting_member(sess, guild)
+            if not channel.permissions_for(member).view_channel:
+                raise self._err(web.HTTPForbidden, "channel_hidden")
             await cog.bind(guild, channel_id, message_id, emoji, role_id, req_id)
         except (discord.NotFound, ValueError):
             raise self._err(web.HTTPBadRequest, "message_not_found")
@@ -1469,6 +1508,11 @@ class WebPanelCog(commands.Cog):
             raise self._err(web.HTTPBadRequest, "welcome_channel")
         message = self._field(data, "message")
         self._require_len(message, MSG_MAX)
+        before = self.db.get_welcome(gid)
+        before["message"] = before["message"] or DEFAULT_WELCOME  # so zeigt es auch das Panel
+        await self._check_posting(sess, gid, before, {
+            **before, "enabled": enabled, "channel_id": channel_id, "message": message or DEFAULT_WELCOME,
+        })
         self.db.set_welcome(gid, enabled, channel_id, message or None)
         return web.json_response({"ok": True})
 
@@ -1509,6 +1553,10 @@ class WebPanelCog(commands.Cog):
                 with contextlib.suppress(OSError):
                     old.unlink()
 
+    async def _check_message_image(self, sess: dict, gid: int, config: dict, image: object) -> None:
+        """Ein neues Bild ist Teil der Nachricht, also muss der Admin dort schreiben dürfen."""
+        await self._check_posting(sess, gid, config, {**config, "image": image})
+
     @accepts_file(MAX_UPLOAD)
     async def api_welcome_upload(self, request: web.Request) -> web.Response:
         """Welcome-Banner als Datei hochladen → unter static/welcome/<gid>-<zufall>.<ext>."""
@@ -1516,6 +1564,7 @@ class WebPanelCog(commands.Cog):
         data = self._form(request)
         self._check_csrf(sess, request, data)
         field = self._image_field(data)
+        await self._check_message_image(sess, gid, self.db.get_welcome(gid), field)
 
         async def publish(url: str, _path: Path) -> None:
             self.db.set_welcome_image(gid, url)
@@ -1532,6 +1581,8 @@ class WebPanelCog(commands.Cog):
         # Nur echte http(s)-URLs zulassen (blockt javascript:/data:/file:).
         if url is not None and not self._is_http_url(url):
             raise self._err(web.HTTPBadRequest, "bad_url")
+        if url is not None:
+            await self._check_message_image(sess, gid, self.db.get_welcome(gid), url)
         async with self._image_locks[gid, "welcome"]:
             self.db.set_welcome_image(gid, url)
             self._drop_server_images(gid, "welcome", url)
@@ -1567,6 +1618,12 @@ class WebPanelCog(commands.Cog):
         message = str(data.get("message") or "").strip()
         self._require_len(message, MSG_MAX)
         mention = bool(data.get("mention", True))
+        before = self.db.get_boost(gid)
+        before["message"] = before["message"] or DEFAULT_BOOST  # so zeigt es auch das Panel
+        await self._check_posting(sess, gid, before, {
+            **before, "enabled": enabled, "channel_id": channel_id,
+            "message": message or DEFAULT_BOOST, "mention": mention,
+        })
         self.db.set_boost(gid, enabled, channel_id, message or None, mention)
         return web.json_response({"ok": True})
 
@@ -1577,6 +1634,7 @@ class WebPanelCog(commands.Cog):
         data = self._form(request)
         self._check_csrf(sess, request, data)
         field = self._image_field(data)
+        await self._check_message_image(sess, gid, self.db.get_boost(gid), field)
 
         async def publish(url: str, _path: Path) -> None:
             self.db.set_boost_image(gid, url)
@@ -1593,6 +1651,8 @@ class WebPanelCog(commands.Cog):
         # Nur echte http(s)-URLs zulassen (blockt javascript:/data:/file:).
         if url is not None and not self._is_http_url(url):
             raise self._err(web.HTTPBadRequest, "bad_url")
+        if url is not None:
+            await self._check_message_image(sess, gid, self.db.get_boost(gid), url)
         async with self._image_locks[gid, "boost"]:
             self.db.set_boost_image(gid, url)
             self._drop_server_images(gid, "boost", url)
@@ -1637,6 +1697,14 @@ class WebPanelCog(commands.Cog):
                 mention_role_id = None
         if enabled and (not login or channel_id is None):
             raise self._err(web.HTTPBadRequest, "twitch_config")
+        before = self.db.get_twitch_config(gid)
+        before.update(login=before["login"] or "", message=before["message"] or DEFAULT_TWITCH_MESSAGE)
+        permissions = await self._check_posting(sess, gid, before, {
+            **before, "enabled": enabled, "login": login or "", "channel_id": channel_id,
+            "message": message or DEFAULT_TWITCH_MESSAGE, "mention_role_id": mention_role_id,
+        })
+        if permissions is not None and mention_role_id is not None:
+            self._require_mentionable(guild.get_role(mention_role_id), permissions)
         self.db.set_twitch_config(gid, enabled, login, channel_id, message or None, mention_role_id)
         return web.json_response({"ok": True})
 
@@ -1698,12 +1766,14 @@ class WebPanelCog(commands.Cog):
         self._check_csrf(sess, request, data)
         message = self._field(data, "message")
         self._require_len(message, MSG_MAX)
-        self.db.set_levelup_config(
-            gid,
-            self._id_field(data, "channel_id"),
-            (message or None),
-            bool(data.get("ping", True)),
+        channel_id = self._id_field(data, "channel_id")
+        ping = bool(data.get("ping", True))
+        before = self.db.get_levelup_config(gid)
+        before.update(enabled=True, message=(before["message"] or "").strip())
+        await self._check_posting(
+            sess, gid, before, {**before, "channel_id": channel_id, "message": message, "ping": ping},
         )
+        self.db.set_levelup_config(gid, channel_id, message or None, ping)
         return web.json_response({"ok": True})
 
     # --- Bot-Serverprofil (Nickname + Avatar) ---------------------------------
@@ -2061,18 +2131,29 @@ class WebPanelCog(commands.Cog):
         row = self.db.get_announcement(gid, ann_id) if ann_id else None
         if row is None:
             return web.json_response({"ok": True})
-        if bool(data.get("delete_message")):
-            guild = self.bot.get_guild(gid)
-            channel = guild.get_channel(row["channel_id"]) if guild else None
-            if isinstance(channel, discord.abc.Messageable):
-                try:
-                    msg = await channel.fetch_message(row["message_id"])
-                    await msg.delete()
-                except discord.HTTPException:
-                    pass
-        self._delete_announce_image(row["image_url"])
+        guild = self.bot.get_guild(gid)
+        channel = guild.get_channel(row["channel_id"]) if guild else None
+        if isinstance(channel, discord.abc.Messageable):
+            # Auch ohne die Nachricht verschwände ihr Bild, es liegt auf diesem Server.
+            await self._writer_permissions(sess, guild, channel)
+            if bool(data.get("delete_message")):
+                await self._delete_bot_message(channel, row["message_id"])
+        # Neu lesen: Während des Wartens kann jemand das Bild ausgetauscht haben.
+        row = self.db.get_announcement(gid, ann_id) or row
         self.db.delete_announcement(gid, ann_id)
+        self._delete_announce_image(row["image_url"])
         return web.json_response({"ok": True})
+
+    async def _delete_bot_message(self, channel: discord.abc.Messageable, message_id: int) -> None:
+        """Löscht eine Nachricht des Bots. Wirft, wenn sie danach noch in Discord steht."""
+        try:
+            await (await channel.fetch_message(message_id)).delete()
+        except discord.NotFound:
+            pass
+        except discord.Forbidden:
+            raise self._err(web.HTTPForbidden, "delete_forbidden")
+        except _DISCORD_ERRORS:
+            raise self._err(web.HTTPBadGateway, "delete_failed")
 
     # --- AutoMod / Honeypot ---------------------------------------------------
 
@@ -2301,8 +2382,11 @@ class WebPanelCog(commands.Cog):
         self._check_csrf(sess, request, data)
         channel_id = self._id_field(data, "channel_id")
         guild = self.bot.get_guild(gid)
-        if channel_id and (guild is None or guild.get_channel_or_thread(channel_id) is None):
+        channel = guild.get_channel_or_thread(channel_id) if guild and channel_id else None
+        if channel_id and channel is None:
             raise self._err(web.HTTPBadRequest, "channel_unknown")
+        if channel is not None and channel_id != self.db.get_audit_channel(gid):
+            await self._writer_permissions(sess, guild, channel)
         self.db.set_audit_channel(gid, channel_id)
         return web.json_response({"ok": True})
 
@@ -2377,18 +2461,32 @@ class WebPanelCog(commands.Cog):
         # Panel ist ein Embed → Titel/Beschreibung an Discord-Limits halten.
         self._require_len(title, EMBED_TITLE_MAX)
         self._require_len(text, EMBED_DESC_MAX)
+        guild = self.bot.get_guild(gid)
+        before = self.db.get_ticket_config(gid)
+        await self._check_posting(
+            sess, gid, {"enabled": True, "channel_id": before["log_channel_id"]},
+            {"enabled": True, "channel_id": log},
+        )
+        support = guild.get_role(role) if guild and role and role != before["support_role_id"] else None
+        if support is not None:  # wird bei jedem neuen Ticket gepingt
+            self._require_mentionable(support, (await self._acting_member(sess, guild)).guild_permissions)
+        after = {"title": title or self.db.DEFAULT_TICKET_TITLE, "text": text or self.db.DEFAULT_TICKET_TEXT}
+        await self._check_panel_edit(sess, gid, before, after)
         self.db.set_ticket_config(
             gid,
             support_role_id=role,
             log_channel_id=log,
-            title=(title or self.db.DEFAULT_TICKET_TITLE),
-            text=(text or self.db.DEFAULT_TICKET_TEXT),
+            **after,
         )
-        guild = self.bot.get_guild(gid)
         cog = self.bot.get_cog("TicketCog")
         if guild and cog:
             await cog.refresh_panel(guild)
         return web.json_response({"ok": True})
+
+    async def _check_panel_edit(self, sess: dict, gid: int, config: dict, change: dict) -> None:
+        """Änderungen am Ticket-Panel erscheinen sofort in dem Channel, in dem es steht."""
+        config = {**config, "enabled": bool(config["panel_message_id"]), "channel_id": config["panel_channel_id"]}
+        await self._check_posting(sess, gid, config, {**config, **change})
 
     async def api_tickets_panel(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
@@ -2401,6 +2499,7 @@ class WebPanelCog(commands.Cog):
         channel = guild.get_channel(self._id_field(data, "channel_id") or 0)
         if not isinstance(channel, discord.TextChannel):
             raise self._err(web.HTTPBadRequest, "bad_channel")
+        await self._writer_permissions(sess, guild, channel)
         try:
             await cog.post_panel(guild, channel)
         except discord.Forbidden:
@@ -2419,10 +2518,9 @@ class WebPanelCog(commands.Cog):
             ch = guild.get_channel(cfg["panel_channel_id"])
             if isinstance(ch, discord.TextChannel):
                 try:
-                    msg = await ch.fetch_message(cfg["panel_message_id"])
-                    await msg.delete()
-                except discord.HTTPException:
-                    pass
+                    await self._delete_bot_message(ch, cfg["panel_message_id"])
+                except web.HTTPForbidden:
+                    pass  # Abschalten muss auch gehen, wenn der Bot den Channel nicht mehr sieht.
         self.db.set_ticket_panel(gid, None, None)
         self.db.set_ticket_config(gid, enabled=False)
         return web.json_response({"ok": True})
@@ -2434,6 +2532,7 @@ class WebPanelCog(commands.Cog):
         label = self._field(data, "label")[:100]
         if not label:
             raise self._err(web.HTTPBadRequest, "fields")
+        await self._check_panel_edit(sess, gid, self.db.get_ticket_config(gid), {"category": label})
         if len(self.db.list_ticket_categories(gid)) >= 25:
             raise self._err(web.HTTPBadRequest, "too_many")
         from cogs.tickets import normalize_category_emoji

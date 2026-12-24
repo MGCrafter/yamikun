@@ -207,6 +207,9 @@ export const UPLOAD_ERRORS: Record<string, string> = {
   avatar_size: "Das Bild ist zu groß. Für Avatare erlaubt Discord höchstens 10 MB.",
   storage_full: "Der Platz für Nachrichtenbilder ist voll (500 MB pro Server). Lösche zuerst ältere Nachrichten mit Bild.",
   upload_busy: "Es werden schon mehrere Bilder von dir hochgeladen. Warte kurz, bis sie fertig sind.",
+  delete_failed: "Discord hat die Nachricht gerade nicht gelöscht. Versuche es gleich noch einmal.",
+  delete_forbidden: "Yami kommt nicht mehr an die Nachricht. Gib dem Bot im Channel „Kanal anzeigen“ und „Nachrichtenverlauf anzeigen“ und versuche es noch einmal.",
+  channel_hidden: "Diesen Channel kannst du selbst nicht sehen, deshalb nutzt Yami ihn auch nicht für dich.",
 };
 
 export function errText(e: unknown): string {
