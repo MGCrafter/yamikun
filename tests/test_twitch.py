@@ -1,3 +1,5 @@
+import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -198,6 +200,64 @@ async def test_live_poll_rejects_malformed_api_data(live_bot, payload):
         live_bot._session = session
         with pytest.raises(RuntimeError, match="response is invalid"):
             await live_bot._helix_get(str(server.make_url("/streams")), "token", params=[])
+
+
+@pytest.mark.asyncio
+async def test_invalid_token_answer_does_not_end_the_poll_loop(live_bot):
+    live_bot.db.set_twitch_config(42, True, "streamer", 100, None, None)
+    live_bot._helix_get = AsyncMock(return_value=[{"id": "live", "user_login": "streamer"}])
+    live_bot._get_token.side_effect = [json.JSONDecodeError("kein JSON", "<html>", 0), "token"]
+    await live_bot.poll_streams()
+    live_bot._announce.assert_not_awaited()
+    await live_bot.poll_streams()
+    live_bot._announce.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_broken_batch_does_not_stop_the_other_batches(live_bot, caplog):
+    for gid in range(101):
+        live_bot.db.set_twitch_config(gid, True, f"streamer{gid}", 100, None, None)
+
+    async def html(request):
+        return web.Response(text="<html>", content_type="application/json")
+
+    app = web.Application()
+    app.router.add_get("/streams", html)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        live_bot._session = session
+        real, calls = live_bot._helix_get, []
+
+        async def streams(url, token, *, params):
+            calls.append(params)
+            if len(calls) == 1:
+                return await real(str(server.make_url("/streams")), token, params=params)
+            return [{"id": "live", "user_login": params[-1][1]}]
+
+        live_bot._helix_get = streams
+        await live_bot.poll_streams()
+    assert len(calls) == 2 and live_bot._announce.await_count == 1
+    assert "Live-Abfrage fehlgeschlagen" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_unexpected_error_in_one_guild_does_not_stop_the_others(live_bot):
+    for gid in (1, 2):
+        live_bot.db.set_twitch_config(gid, True, "streamer", 100, None, None)
+    live_bot._helix_get = AsyncMock(return_value=[{"id": "live", "user_login": "streamer"}])
+    live_bot._announce.side_effect = [KeyError("kaputt"), True]
+    await live_bot.poll_streams()
+    assert live_bot.db.get_twitch_config(1)["last_stream_id"] is None
+    assert live_bot.db.get_twitch_config(2)["last_stream_id"] == "live"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["_get_token", "_helix_get", "_announce"])
+async def test_poll_can_still_be_cancelled(live_bot, step):
+    live_bot.db.set_twitch_config(42, True, "streamer", 100, None, None)
+    live_bot._helix_get = AsyncMock(return_value=[{"id": "live", "user_login": "streamer"}])
+    getattr(live_bot, step).side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await live_bot.poll_streams()
 
 
 @pytest.mark.asyncio
