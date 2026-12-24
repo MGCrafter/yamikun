@@ -73,10 +73,11 @@ def fuse_game(db, guild_id: int, user_id: int, game: str, from_rarity: str) -> d
     if err:
         return {"ok": False, "error": err}
     plan, target_pool, _to = res
-    for cid, amt in plan.items():
-        db.remove_card(guild_id, user_id, cid, amt)
     result_cid = random.choice(target_pool)
-    db.add_card(guild_id, user_id, result_cid)
+    with db.transaction():
+        for cid, amt in plan.items():
+            db.remove_card(guild_id, user_id, cid, amt)
+        db.add_card(guild_id, user_id, result_cid)
     name, rarity, url = catalog[result_cid]
     return {"ok": True, "result": {"id": result_cid, "name": name, "rarity": rarity, "url": url}}
 
@@ -90,10 +91,11 @@ def fuse_yami(db, guild_id: int, user_id: int, from_rarity: str) -> dict:
     if err:
         return {"ok": False, "error": err}
     plan, target_pool, _to = res
-    for cid, amt in plan.items():
-        db.remove_server_card_owned(guild_id, user_id, cid, amt)
     result_cid = random.choice(target_pool)
-    db.add_server_card_owned(guild_id, user_id, result_cid)
+    with db.transaction():
+        for cid, amt in plan.items():
+            db.remove_server_card_owned(guild_id, user_id, cid, amt)
+        db.add_server_card_owned(guild_id, user_id, result_cid)
     name, rarity, url = catalog[result_cid]
     return {"ok": True, "result": {"id": result_cid, "name": name, "rarity": rarity, "url": url}}
 
