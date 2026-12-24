@@ -100,6 +100,7 @@ export default function Games() {
       <Panel title="Belohnungs-Spiele">
         <p className="mb-4 text-sm text-muted">
           1 Booster-Pack je X Minuten Spielzeit, begrenzt auf Y Packs pro Tag — je Spiel einstellbar.
+          Auf Servern, die keinem globalen Owner gehören, gelten mindestens 30 Minuten und höchstens 12 Packs.
           Das Booster-Emote ist der <b>Name</b> eines Server-Emojis (z. B. <code className="rounded bg-bg2 px-1.5 py-0.5 text-accent">MeinBoosterEmote</code>); <b>leer lassen</b> = Standard 🎴.
         </p>
 
