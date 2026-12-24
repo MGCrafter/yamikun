@@ -226,7 +226,8 @@ async def test_stored_extreme_reward_settings_have_no_effect_on_other_servers(db
     cog.db, cog.bot = db, Bot(db, guild)
     db.add_custom_card(0, "hero", "Hero", "common", None, "spiel")
     db.add_reward_game(222, "spiel", 1, 100)
-    await cog._credit(guild, player, 60 * 60, "spiel")
+    for _ in range(6):  # eine Stunde in normalen Abrechnungsrunden
+        await cog._credit(guild, player, 10 * 60, "spiel")
     assert db.get_pack_count(222, 5, "game:spiel") == 2
 
 

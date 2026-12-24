@@ -3,7 +3,7 @@ from __future__ import annotations
 import discord
 import pytest
 
-from cogs.profile import ProfileCog, ProfileView
+from cogs.profile import FavGameSelect, ProfileCog, ProfileView
 from game_stubs import Bot, Guild, Interaction, Member, db  # noqa: F401
 
 
@@ -42,3 +42,12 @@ async def test_bio_can_be_cleared_by_leaving_the_text_out(db):
     await ProfileCog.setbio.callback(ProfileCog(bot), Interaction(Member(1, guild), bot))
 
     assert db.get_bio(guild.id, 1) is None
+
+
+@pytest.mark.asyncio
+async def test_a_game_name_that_is_too_long_does_not_break_the_favourite_selection():
+    games = {name: [("c", "Karte", "common")] for name in ("x" * 101, "lol")}
+
+    select = FavGameSelect(None, 1, games)
+
+    assert [option.value for option in select.options] == ["lol"]

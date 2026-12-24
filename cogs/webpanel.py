@@ -39,7 +39,7 @@ from aiohttp import web
 from discord.ext import commands
 
 from cogs.gamecards import RARITIES, RARITY_ORDER, _slug, reward_limits
-from cogs.booster import _slug as _yami_slug, resolve_booster_emoji
+from cogs.booster import _slug as _yami_slug, game_booster_shard_cost, resolve_booster_emoji
 from cogs.welcome import DEFAULT_WELCOME
 from cogs.boostnotify import DEFAULT_BOOST
 from cogs.twitch import DEFAULT_TWITCH_MESSAGE, TWITCH_PLACEHOLDERS, normalize_login
@@ -2488,6 +2488,9 @@ class WebPanelCog(commands.Cog):
                 "cards": cards,
                 "fusable": fusable_counts(cat, owned),
                 "booster_count": owned_packs.get(_game_pack_type(g), 0) if g else 0,
+                "booster_cost": game_booster_shard_cost(
+                    {meta[1] for meta in cat.values()}, CARD_SHARD_REWARDS, GAME_BOOSTER_SHARD_COST
+                ),
             })
 
         # Yami-Karten
@@ -2516,7 +2519,6 @@ class WebPanelCog(commands.Cog):
             "games": games,
             "card_album": {
                 "shards": self.db.get_card_shards(gid, uid),
-                "booster_cost": GAME_BOOSTER_SHARD_COST,
                 "dismantle_rewards": CARD_SHARD_REWARDS,
             },
             "yami": {"cards": yami_cards, "fusable": fusable_counts(yami_cat, yami_owned)},
@@ -2556,17 +2558,19 @@ class WebPanelCog(commands.Cog):
         self._check_csrf(sess, request, data)
         uid = int(sess["user_id"])
         game = self._field(data, "game").lower()
-        if not game or not self.db.list_custom_cards_for_game(gid, game):
+        cards = self.db.list_custom_cards_for_game(gid, game)
+        if not game or not cards:
             raise self._err(web.HTTPNotFound, "game_not_found")
+        cost = game_booster_shard_cost({c[2] for c in cards}, CARD_SHARD_REWARDS, GAME_BOOSTER_SHARD_COST)
         ok, shards, booster_count = self.db.exchange_card_shards_for_pack(
-            gid, uid, _game_pack_type(game), GAME_BOOSTER_SHARD_COST,
+            gid, uid, _game_pack_type(game), cost,
         )
         if not ok:
             raise self._err(web.HTTPBadRequest, "not_enough_shards")
         return web.json_response({
             "ok": True,
             "game": game,
-            "cost": GAME_BOOSTER_SHARD_COST,
+            "cost": cost,
             "shards": shards,
             "booster_count": booster_count,
         })

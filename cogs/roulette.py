@@ -8,12 +8,13 @@ Einzelzahl ×36). Die grüne 0 sorgt für den üblichen Hausvorteil (~2,7 %).
 
 from __future__ import annotations
 
-import asyncio
 import random
 
 import discord
 from discord import app_commands
 from discord.ext import commands
+
+from cogs.results import play_animation
 
 MAX_BET: int = 100000
 COIN_EMOJI_NAME = "YamiToken"
@@ -206,13 +207,9 @@ class RouletteCog(commands.Cog):
             return embed
 
         # Animation: Kugel rollt (mehrere Edits), dann bleibt sie auf dem Ergebnis stehen.
-        await interaction.response.send_message(embed=build(self._spin_strip()))
-        message = await interaction.original_response()
-        for _ in range(3):
-            await asyncio.sleep(REEL_DELAY)
-            await message.edit(embed=build(self._spin_strip()))
-        await asyncio.sleep(REEL_DELAY)
-        await message.edit(embed=build("", final=True))
+        await play_animation(
+            interaction, [build(self._spin_strip()) for _ in range(4)], build("", final=True), REEL_DELAY
+        )
 
 
 async def setup(bot: commands.Bot) -> None:
