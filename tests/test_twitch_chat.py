@@ -897,6 +897,12 @@ async def test_settings_based_on_an_outdated_page_are_refused(panel):
     status, refused = await save(stale["version"], settings={**DEFAULTS, "command_cooldown": 9})
     assert (status, refused) == (409, {"error": "settings_changed"})
     assert tuple(panel.store.conn.execute("SELECT * FROM twitch_chat_channels WHERE user_id='100'").fetchone()) == before
+    # The answer to the first save got lost: sending the same input again overwrites nothing.
+    untrimmed = {**DEFAULTS, "custom_commands": [custom_command(response=f" {custom_command()['response']} ")]}
+    for repeated in (with_command, untrimmed):
+        status, again = await save(stale["version"], enabled=True, settings=repeated)
+        assert status == 200 and again["channel"]["version"] == first["channel"]["version"]
+    assert again["channel"]["enabled"] is True
     status, _ = await save(first["channel"]["version"], settings={**with_command, "command_cooldown": 9})
     assert status == 200
     # Two tabs saving at the same moment: only one of them can be based on the stored state.

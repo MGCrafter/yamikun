@@ -47,6 +47,7 @@ const ERRORS: Record<string, string> = {
   discord_login_required: "Bitte melde dich zuerst auch mit Discord an.",
   account_already_linked: "Eines dieser Konten ist bereits verknüpft. Trenne zuerst die bestehende Verbindung.",
   game_in_progress: "Beende zuerst deine offenen Blackjack-Runden und Duellanfragen.",
+  network: "Keine Verbindung zum Server. Prüfe dein Internet und versuche es noch einmal.",
   settings_changed: "Nicht gespeichert: Die Einstellungen wurden inzwischen an anderer Stelle geändert, zum Beispiel in einem zweiten Tab.",
 };
 const STATUS: Record<string, string> = {
@@ -62,7 +63,7 @@ async function request(path: string, csrf?: string, body?: unknown, version?: st
       ...(version === undefined ? {} : { "X-Settings-Version": version }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  }).catch(() => { throw new Error(ERRORS.network); });
   if (!res.ok) {
     const payload = await res.json().catch(() => ({}));
     throw new Error(ERRORS[payload.error] ?? "Die Anfrage konnte nicht abgeschlossen werden. Bitte erneut versuchen.");
@@ -86,6 +87,12 @@ function Toggle({ title, hint, value, onChange }: { title: string; hint: string;
 const readSettings = (channel: Channel | null) => ({
   settings: channel?.settings ?? null, words: channel?.settings.blocked_words.join("\n") ?? "", version: channel?.version,
 });
+
+// Der Server speichert Texte ohne Leerraum am Rand.
+const same = (a: unknown, b: unknown) => {
+  const [left, right] = [a, b].map(value => JSON.stringify(value, (_, item) => typeof item === "string" ? item.trim() : item));
+  return left === right;
+};
 
 export default function TwitchChat() {
   const [params] = useSearchParams();
@@ -156,7 +163,7 @@ export default function TwitchChat() {
     } finally { setBusy(false); }
   }
 
-  const formSettings = () => ({ ...settings, blocked_words: words.split("\n").map(w => w.trim()).filter(Boolean) });
+  const formSettings = () => ({ ...settings, blocked_words: [...new Set(words.split("\n").map(w => w.trim()).filter(Boolean))] });
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -166,6 +173,14 @@ export default function TwitchChat() {
   const auth = Boolean(data?.authenticated);
   const channel = data?.channel;
   const outdated = !busy && draft.dirty && channel !== undefined && channel.version !== version;
+  // Genau diese Eingaben sind schon gespeichert, zum Beispiel weil beim Speichern nur die Antwort verloren ging.
+  if (outdated && same(formSettings(), channel.settings)) {
+    const stored = { ...draft.values, version: channel.version };
+    draft.set(stored);
+    draft.saved(stored);
+    setError("");
+    setNotice("Einstellungen gespeichert.");
+  }
 
   function loadCurrent() {
     if (!channel) return;

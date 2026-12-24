@@ -204,7 +204,7 @@ class TwitchChatPanel:
                 cfg = settings(raw_settings)
         except (ValueError, TypeError):
             return error(400, "invalid_settings")
-        if "settings" in data and outdated(request, uid, channel["settings"]):
+        if "settings" in data and outdated(request, uid, channel["settings"], cfg):
             return error(409, "settings_changed")
         if enabled and (self.service.missing or not self.store.account(self.service.bot_id, "bot")):
             return error(409, "bot_not_ready")

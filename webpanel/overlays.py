@@ -69,10 +69,12 @@ def settings_version(cid, settings):
     return hashlib.sha256(json.dumps([cid, settings], sort_keys=True).encode()).hexdigest()[:16]
 
 
-def outdated(request, cid, settings):
-    # Tabs opened before the version existed do not send one and may still save.
+def outdated(request, cid, stored, wanted):
+    """Whether saving `wanted` would overwrite settings that the page has never seen."""
+    # Tabs opened before the version existed do not send one and may still save. If exactly this
+    # is stored already, only the answer to the previous attempt got lost.
     version = request.headers.get("X-Settings-Version")
-    return version is not None and version != settings_version(cid, settings)
+    return version is not None and wanted != stored and version != settings_version(cid, stored)
 
 
 class OverlayPanel:
@@ -176,7 +178,7 @@ class OverlayPanel:
             config = validate(widget, settings, previous)
         except (ValueError, TypeError):
             return response({"error": "invalid_overlay"}, 400)
-        if outdated(request, cid, previous):
+        if outdated(request, cid, previous, config):
             return response({"error": "settings_changed"}, 409)
         if self.service.missing:
             return response({"error": "not_configured"}, 503)

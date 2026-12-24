@@ -20,7 +20,9 @@ type Dashboard = {
 type Feedback = { message: string; error?: boolean };
 // Eingaben merken sich, auf welchem gespeicherten Stand sie beruhen.
 type Draft = { settings: Settings; base: Settings; version: string };
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+// Der Server ordnet die Felder anders an als ein neuer Entwurf.
+const sorted = (_: string, value: unknown) => value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort()) : value;
+const same = (a: unknown, b: unknown) => JSON.stringify(a, sorted) === JSON.stringify(b, sorted);
 const sourceIcons: Record<Source, string> = { alerts: "sparkle", chat: "twitch", activity: "scroll" };
 const eventLabels: Record<string, string> = {
   ...Object.fromEntries(kinds.map(kind => [events[kind].subscription, events[kind].label])),
@@ -62,6 +64,7 @@ const errors: Record<string, string> = {
   sound_size: "Wähle eine Audiodatei bis 2 MB.",
   sound_format: "Die Datei konnte nicht gelesen werden. Unterstützt werden MP3, WAV und OGG.",
   sound_storage: "Dein Speicher für Alert-Sounds (16 MB) ist belegt. Entferne einen Sound, speichere und lade den neuen dann hoch, oder verwende eine kleinere Datei.",
+  network: "Keine Verbindung zum Server. Prüfe dein Internet und versuche es noch einmal.",
   settings_changed: "Nicht gespeichert: Diese Quelle wurde inzwischen an anderer Stelle geändert, zum Beispiel in einem zweiten Tab.",
   sound_missing: "Der ausgewählte Sound ist nicht mehr verfügbar. Lade ihn erneut hoch.",
   reward_permission: "Erneuere die Twitch-Freigabe, damit Yami deine Kanalpunkte-Belohnungen lesen kann.",
@@ -78,10 +81,12 @@ class RequestError extends Error {
   }
 }
 
+const savedMessage = "Gespeichert. Geöffnete OBS-Quellen übernehmen deine Änderungen automatisch.";
 const clipIds = (designs: AlertDesign[]) => designs.map(design => design.clip).filter(Boolean);
 
 async function api<T>(path = "", options: RequestInit = {}): Promise<T> {
-  const response = await fetch(`/api/twitch/overlays${path}`, { ...options, cache: "no-store" });
+  const response = await fetch(`/api/twitch/overlays${path}`, { ...options, cache: "no-store" })
+    .catch(() => { throw new RequestError("network"); });
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     throw new RequestError(body.error);
@@ -238,8 +243,17 @@ export default function TwitchOverlays() {
   // Nur echte Änderungen zählen. Ohne sie gilt immer der gespeicherte Stand, auch wenn ihn ein anderer Tab geändert hat.
   const changes = (item: Source) => {
     const draft = drafts[item];
-    return draft && !same(draft.settings, draft.base) && !same(draft.settings, dashboard?.widgets[item].settings) ? draft : undefined;
+    return draft && !same(draft.settings, draft.base) ? draft : undefined;
   };
+  // Genau diese Eingaben sind schon gespeichert, zum Beispiel weil beim Speichern nur die Antwort verloren ging.
+  const stored = busy || !dashboard ? [] : sources.filter(item => {
+    const { settings, version } = dashboard.widgets[item], draft = changes(item);
+    return draft && draft.version !== version && same(draft.settings, settings);
+  });
+  if (stored.length) {
+    setDrafts(previous => ({ ...previous, ...Object.fromEntries(stored.map(item => [item, undefined])) }));
+    setNotice({ message: savedMessage });
+  }
   const draft = changes(source);
   const settings = draft?.settings ?? current?.settings;
   const alertSettings = settings && "events" in settings ? settings : null;
@@ -391,7 +405,8 @@ export default function TwitchOverlays() {
       apply(result);
       setNotice({ message });
     } catch (error) {
-      if (error instanceof RequestError && error.code === "settings_changed") await api<Dashboard>().then(setDashboard, () => undefined);
+      // Vielleicht hat ein anderer Tab gespeichert, oder nur die Antwort ging verloren.
+      if (version !== undefined) await api<Dashboard>().then(setDashboard, () => undefined);
       setNotice({ message: error instanceof Error ? error.message : "Die Änderung konnte nicht gespeichert werden.", error: true });
     } finally {
       setBusy(false);
@@ -403,7 +418,7 @@ export default function TwitchOverlays() {
     void mutate<Dashboard>(`/${source}`, settings, result => {
       setDashboard(result);
       setDrafts(previous => ({ ...previous, [source]: undefined }));
-    }, "Gespeichert. Geöffnete OBS-Quellen übernehmen deine Änderungen automatisch.", (draft ?? current)?.version);
+    }, savedMessage, (draft ?? current)?.version);
   }
 
   async function copyUrl() {

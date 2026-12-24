@@ -124,6 +124,9 @@ async def test_overlay_settings_based_on_an_outdated_page_are_refused(panel_clie
     row = tuple(panel.service.overlays.widget("100", "chat"))
     assert await save("chat", opened["chat"]["version"], duration=90) == (409, {"error": "settings_changed"})
     assert tuple(panel.service.overlays.widget("100", "chat")) == row
+    # The answer to the first save got lost: sending the same input again overwrites nothing.
+    status, again = await save("chat", opened["chat"]["version"], limit=12)
+    assert status == 200 and again["widgets"]["chat"]["version"] == first["widgets"]["chat"]["version"]
     # Renewing the URL or saving another source does not outdate the chat settings.
     await client.post("/api/twitch/overlays/chat/rotate", headers=CSRF)
     assert (await save("activity", opened["activity"]["version"], limit=5))[0] == 200
