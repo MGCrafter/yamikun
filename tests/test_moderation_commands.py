@@ -1,12 +1,17 @@
 """Honeypot, /say, /purge und die Regeln für Verwarnungen."""
 from __future__ import annotations
 
+import asyncio
 import re
+from datetime import timedelta
 from types import SimpleNamespace
 
+import aiohttp
 import discord
 import pytest
 
+from cogs import audit
+from cogs.audit import AuditCog
 from cogs.moderation import ModerationCog
 from db import Database
 from discord_stubs import (
@@ -196,6 +201,265 @@ async def test_purge_writes_an_audit_entry(db, monkeypatch):
     assert (entry["category"], entry["event_type"]) == ("messages", "purge")
     assert (entry["actor_id"], entry["target_id"], entry["channel_id"]) == (MOD, USER, TEXT)
     assert entry["summary"] == "🧹 **user41** löschte **3** Nachricht(en) von **user42** in <#300>"
+
+
+@pytest.mark.asyncio
+async def test_purge_accepts_people_who_left_the_server():
+    former = discord.Object(GONE)
+    assert await ModerationCog.purge._params["user"].transform(Interaction(user=None), former) is former
+
+
+# --- Ein Ereignis, ein Eintrag ------------------------------------------------
+
+LOGS = 302
+
+
+class Live:
+    """Beide Cogs mit echtem Purge. Der Server meldet jede Löschung wie Discord als Ereignis."""
+
+    def __init__(self, db, monkeypatch):
+        self.db = db
+        self.guild = make_guild(
+            [role(CHIEF_ROLE, 4, MOD_PERMISSIONS), role(MOD_ROLE, 3, MOD_PERMISSIONS)],
+            [member(BOT_ID), member(OWNER), member(MOD, MOD_ROLE), member(USER)],
+            [channel(TEXT), channel(TARGET), channel(LOGS)],
+        )
+        make_thread(self.guild, THREAD, TEXT)
+        self.audit = AuditCog(SimpleNamespace(db=db, get_guild=lambda _gid: self.guild))
+        self.cog = ModerationCog(SimpleNamespace(
+            db=db, user=SimpleNamespace(id=BOT_ID), get_cog={"AuditCog": self.audit}.get))
+        self.http = self.guild._state.http
+        self.posted = []
+        self.tasks = []
+        db.set_audit_channel(GUILD_ID, LOGS)
+        db.set_automod_enabled(GUILD_ID, True)
+        monkeypatch.setattr(audit, "UNKNOWN_DELETE_WAIT", 0.01)
+
+        async def send(target, content=None, *, embed=None, **_kwargs):
+            self.posted.append(embed)
+        monkeypatch.setattr(discord.abc.Messageable, "send", send)
+
+    def message(self, number=0, *, content="Hallo", where=TEXT, author=USER, age_days=0):
+        moment = discord.utils.utcnow() - timedelta(days=age_days)
+        mid = discord.utils.time_snowflake(moment) + number
+        data = {
+            "id": str(mid), "type": 0, "content": content, "author": member(author)["user"], "embeds": [],
+            "attachments": [], "edited_timestamp": None, "pinned": False, "mention_everyone": False, "tts": False,
+            "mentions": [], "mention_roles": [], "timestamp": moment.isoformat(), "channel_id": str(where), "flags": 0,
+        }
+        message = discord.Message(state=self.guild._state, channel=self.guild.get_channel_or_thread(where), data=data)
+        message.author = self.guild.get_member(author)
+        return message
+
+    def event(self, coroutine):
+        self.tasks.append(asyncio.ensure_future(coroutine))
+
+    def gone(self, message, cached=True):
+        """Discord meldet eine einzelne Löschung."""
+        self.event(self.audit.on_raw_message_delete(SimpleNamespace(
+            message_id=message.id, channel_id=message.channel.id, guild_id=GUILD_ID,
+            cached_message=message if cached else None)))
+        if cached:
+            self.event(self.audit.on_message_delete(message))
+
+    def gone_in_bulk(self, messages, where=TEXT, unknown=0):
+        self.event(self.audit.on_raw_bulk_message_delete(SimpleNamespace(
+            message_ids={m.id for m in messages} | set(range(unknown)), channel_id=where, guild_id=GUILD_ID,
+            cached_messages=list(messages))))
+
+    def history(self, messages, *, cached=True, fail_after=None, error=None):
+        """Der Channel enthält diese Nachrichten. Nach ``fail_after`` Löschungen kommt ``error``."""
+        async def history(_channel, limit=None, **_kwargs):
+            for message in messages[:limit]:
+                yield message
+        discord.TextChannel.history = history
+        deleted = []
+
+        async def single(_channel_id, message_id, **_kwargs):
+            if fail_after is not None and len(deleted) >= fail_after:
+                raise error
+            deleted.append(message_id)
+            self.gone(next(m for m in messages if m.id == message_id), cached)
+            await asyncio.sleep(0)
+
+        async def bulk(_channel_id, ids, **_kwargs):
+            if fail_after is not None and len(deleted) >= fail_after:
+                raise error
+            deleted.extend(ids)
+            self.gone_in_bulk([m for m in messages if m.id in ids])
+        self.http.delete_message.side_effect, self.http.delete_messages.side_effect = single, bulk
+
+    async def purge(self, amount, user=None, where=TEXT):
+        interaction = Interaction(self.guild.get_member(MOD), self.guild, self.guild.get_channel_or_thread(where))
+        await ModerationCog.purge.callback(self.cog, interaction, amount, user)
+        return interaction
+
+    async def settled(self):
+        """Alle Ereignisse abwarten, dann (Typ, Akteur) der Einträge vom ältesten zum neuesten."""
+        while self.tasks:
+            await asyncio.gather(*self.tasks[:]), self.tasks.clear()
+        return [(e["event_type"], e["actor_id"]) for e in reversed(self.db.list_audit_log(GUILD_ID))]
+
+
+@pytest.fixture
+def live(db, monkeypatch):
+    monkeypatch.setattr(discord.TextChannel, "history", None)
+    return Live(db, monkeypatch)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age_days,cached,amount", [(0, True, 5), (0, True, 1), (20, True, 5), (20, False, 5)])
+async def test_purge_is_logged_once_and_names_the_moderator(live, age_days, cached, amount):
+    live.history([live.message(number, age_days=age_days) for number in range(8)], cached=cached)
+    assert "**%d**" % amount in (await live.purge(amount)).text
+    assert await live.settled() == [("purge", MOD)]
+    assert [embed.description for embed in live.posted] == [
+        f"🧹 **user41** löschte **{amount}** Nachricht(en) in <#300>"]
+
+
+@pytest.mark.asyncio
+async def test_deletions_that_are_not_part_of_the_purge_are_still_logged(live):
+    messages = [live.message(number) for number in range(4)]
+    live.history(messages)
+    await live.purge(2)
+    live.gone(messages[3])
+    live.gone_in_bulk([messages[2]], unknown=3)
+    assert sorted(kind for kind, _actor in await live.settled()) == ["message_bulk_delete", "message_delete", "purge"]
+    assert len(live.posted) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [http_error(500), http_error(403, discord.Forbidden), aiohttp.ServerDisconnectedError()])
+async def test_interrupted_purge_logs_what_was_really_deleted(live, error):
+    messages = [live.message(number, age_days=20) for number in range(6)]
+    live.history(messages, fail_after=2, error=error)
+    assert (await live.purge(5)).text.startswith("⚠️")
+    assert await live.settled() == [("purge", MOD)]
+    assert "**2**" in live.posted[0].description
+    # Der Rest gilt nicht mehr als Löschung des Bots.
+    live.gone(messages[4])
+    assert [kind for kind, _actor in await live.settled()] == ["purge", "message_delete"]
+
+
+@pytest.mark.asyncio
+async def test_failed_purge_is_not_logged(live):
+    live.history([live.message(number) for number in range(3)], fail_after=0, error=http_error(403, discord.Forbidden))
+    await live.purge(3)
+    assert await live.settled() == [] and live.posted == []
+
+
+async def spam(live, *messages):
+    await asyncio.gather(*(live.cog.on_message(message) for message in messages))
+
+
+@pytest.mark.asyncio
+async def test_automod_is_logged_once_and_names_the_bot(live):
+    message = live.message(content="@everyone geheim")
+    live.history([message])
+    await spam(live, message)
+    assert await live.settled() == [("automod_delete", BOT_ID)]
+    assert len(live.posted) == 1 and "geheim" in str(live.posted[0].to_dict())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error,expected", [
+    (http_error(403, discord.Forbidden), []), (http_error(500), []),
+    (http_error(404, discord.NotFound), [("automod_delete", BOT_ID)]),  # ein anderer Bot war schneller
+])
+async def test_automod_only_claims_messages_that_are_gone(live, error, expected):
+    message = live.message(content="@everyone")
+    live.history([message], fail_after=0, error=error)
+    await spam(live, message)
+    assert await live.settled() == expected
+    live.gone(message)
+    assert await live.settled() == (expected or [("message_delete", USER)])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ban", [True, False])
+async def test_switched_off_messages_category_stays_silent(live, ban):
+    live.db.set_audit_setting(GUILD_ID, "messages", False)
+    messages = [live.message(1, content="@everyone geheim"), live.message(2, content="geheim", where=TARGET)]
+    live.history(messages)
+    live.db.set_automod_honeypot(GUILD_ID, channel_ids=[TARGET], ban=ban, delete_seconds=0)
+    await spam(live, *messages)
+    await live.purge(1)
+    assert await live.settled() == ([("honeypot_ban", BOT_ID)] if ban else [])
+    assert len(live.posted) == ban and "geheim" not in str([embed.to_dict() for embed in live.posted])
+    assert "geheim" not in str(live.db.list_audit_log(GUILD_ID))
+
+
+@pytest.mark.asyncio
+async def test_text_from_private_threads_stays_out_of_automod_reports(live):
+    messages = [live.message(1, content="@everyone geheim", where=THREAD)]
+    live.history(messages)
+    await spam(live, *messages)
+    assert await live.settled() == [("automod_delete", BOT_ID)]
+    assert "geheim" not in str(live.db.list_audit_log(GUILD_ID)) + str(live.posted[0].to_dict())
+
+
+def honeypot(live, *, error=None, seconds=3600):
+    """Der Ban löst bei Discord Ban, Austritt und das Löschen älterer Nachrichten aus."""
+    live.db.set_automod_honeypot(GUILD_ID, channel_ids=[TARGET], ban=True, delete_seconds=seconds)
+    user, older = live.guild.get_member(USER), [live.message(number, content="alt") for number in range(50, 53)]
+
+    async def ban(*_args, **_kwargs):
+        await asyncio.sleep(0)
+        if error:
+            raise error
+        live.event(live.audit.on_member_ban(live.guild, user))
+        live.event(live.audit.on_member_remove(user))
+        if seconds:
+            live.gone_in_bulk(older)
+            live.gone(older[0])
+    live.http.ban.side_effect = ban
+    messages = [live.message(number, content="Spam", where=TARGET) for number in range(3)]
+    live.history(messages)
+    return messages
+
+
+@pytest.mark.asyncio
+async def test_honeypot_ban_is_one_entry_even_for_several_messages(live):
+    await spam(live, *honeypot(live))
+    assert await live.settled() == [("honeypot_ban", BOT_ID)]
+    assert len(live.posted) == 1 and live.http.ban.await_count == 1
+    assert live.http.delete_message.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_failed_honeypot_ban_logs_every_message(live):
+    await spam(live, *honeypot(live, error=http_error(403, discord.Forbidden)))
+    assert await live.settled() == [("honeypot_delete", BOT_ID)] * 3
+    assert all("Ban fehlgeschlagen" in embed.description for embed in live.posted)
+    # Bannt danach jemand von Hand, ist das ein eigenes Ereignis.
+    live.event(live.audit.on_member_ban(live.guild, live.guild.get_member(USER)))
+    assert (await live.settled())[-1][0] == "member_ban"
+
+
+@pytest.mark.asyncio
+async def test_messages_that_a_moderator_removes_after_the_ban_are_logged(live):
+    await spam(live, *honeypot(live, seconds=0))
+    live.gone(live.message(70, content="Spam"))
+    assert [kind for kind, _actor in await live.settled()] == ["honeypot_ban", "message_delete"]
+
+
+@pytest.mark.asyncio
+async def test_person_who_was_unbanned_again_can_be_caught_again(live):
+    messages = honeypot(live)
+    await spam(live, messages[0])
+    await live.audit.on_member_unban(live.guild, live.guild.get_member(USER))
+    await spam(live, messages[1])
+    assert [kind for kind, _actor in await live.settled()] == ["honeypot_ban", "member_unban", "honeypot_ban"]
+
+
+@pytest.mark.asyncio
+async def test_honeypot_without_the_members_category_still_logs_the_messages(live):
+    live.db.set_audit_setting(GUILD_ID, "members", False)
+    await spam(live, *honeypot(live))
+    entries = await live.settled()
+    assert entries.count(("honeypot_delete", BOT_ID)) == 3 and "gebannt" not in str(live.db.list_audit_log(GUILD_ID))
+    # Was der Ban sonst noch löscht, steht hier in keinem anderen Eintrag.
+    assert {kind for kind, _actor in entries} == {"honeypot_delete", "message_delete", "message_bulk_delete"}
 
 
 # --- Verwarnungen -------------------------------------------------------------

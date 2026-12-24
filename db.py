@@ -2814,6 +2814,7 @@ class Database:
     # --- Audit-Log ------------------------------------------------------------
 
     AUDIT_RETENTION = 2000  # max. gespeicherte Einträge pro Server
+    AUDIT_HIDDEN_TEXT = "Text nicht sichtbar, weil die Nachricht aus einem privaten Thread stammt."
 
     def set_audit_channel(self, guild_id: int, channel_id: Optional[int]) -> None:
         self._ensure_settings(guild_id)
@@ -2885,7 +2886,13 @@ class Database:
                 "SELECT * FROM audit_log WHERE guild_id = ? ORDER BY id DESC LIMIT ?",
                 (guild_id, limit),
             ).fetchall()
-        return [dict(r) for r in rows]
+        # Ältere Versionen haben auch den Text aus Tickets gespeichert.
+        tickets = {r[0] for r in self.conn.execute("SELECT thread_id FROM tickets WHERE guild_id = ?", (guild_id,))}
+        return [
+            {**r, "detail": self.AUDIT_HIDDEN_TEXT}
+            if r["category"] == "messages" and r["detail"] and r["channel_id"] in tickets else dict(r)
+            for r in rows
+        ]
 
     def clear_audit_log(self, guild_id: int) -> None:
         self.conn.execute("DELETE FROM audit_log WHERE guild_id = ?", (guild_id,))
