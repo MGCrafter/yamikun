@@ -182,9 +182,12 @@ class AuditCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message_delete(self, message: discord.Message) -> None:
-        if message.guild is None or message.author.bot:
+        if message.guild is None:
             return
-        if self.own_actions.take(message.id) or self._part_of_own_ban(message.guild, message.author):
+        # Zuerst abhaken, auch bei Bots: /purge zählt nach einem Abbruch, welche Ereignisse kamen.
+        if self.own_actions.take(message.id) or message.author.bot:
+            return
+        if self._part_of_own_ban(message.guild, message.author):
             return
         await self._log(
             message.guild, "messages", "message_delete",
@@ -288,6 +291,7 @@ class AuditCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_ban(self, guild: discord.Guild, user: discord.abc.User) -> None:
+        self.own_actions.take(("ban_event", guild.id, user.id))  # zeigt dem AutoMod, dass der Ban gilt
         if self.own_actions.covers(("ban", guild.id, user.id)):
             return
         await self._log(guild, "members", "member_ban", f"🔨 **{user}** wurde gebannt", target=user)

@@ -329,16 +329,17 @@ async def test_deletions_that_are_not_part_of_the_purge_are_still_logged(live):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("author", [USER, BOT_ID])
 @pytest.mark.parametrize("error", [http_error(500), http_error(403, discord.Forbidden), aiohttp.ServerDisconnectedError()])
-async def test_interrupted_purge_logs_what_was_really_deleted(live, error):
-    messages = [live.message(number, age_days=20) for number in range(6)]
+async def test_interrupted_purge_logs_what_was_really_deleted(live, error, author):
+    messages = [live.message(number, age_days=20, author=author) for number in range(6)]
     live.history(messages, fail_after=2, error=error)
     assert (await live.purge(5)).text.startswith("⚠️")
     assert await live.settled() == [("purge", MOD)]
     assert "**2**" in live.posted[0].description
-    # Der Rest gilt nicht mehr als Löschung des Bots.
+    # Der Rest gilt nicht mehr als Löschung des Bots. Nachrichten von Bots meldet das Log einzeln nie.
     live.gone(messages[4])
-    assert [kind for kind, _actor in await live.settled()] == ["purge", "message_delete"]
+    assert [kind for kind, _actor in await live.settled()] == ["purge", "message_delete"][:1 + (author == USER)]
 
 
 @pytest.mark.asyncio
@@ -398,8 +399,11 @@ async def test_text_from_private_threads_stays_out_of_automod_reports(live):
     assert "geheim" not in str(live.db.list_audit_log(GUILD_ID)) + str(live.posted[0].to_dict())
 
 
-def honeypot(live, *, error=None, seconds=3600):
-    """Der Ban löst bei Discord Ban, Austritt und das Löschen älterer Nachrichten aus."""
+def honeypot(live, *, error=None, lost_answer=None, seconds=3600):
+    """Der Ban löst bei Discord Ban, Austritt und das Löschen älterer Nachrichten aus.
+
+    Bei ``error`` lehnt Discord ihn ab, bei ``lost_answer`` klappt er und nur die Antwort fehlt.
+    """
     live.db.set_automod_honeypot(GUILD_ID, channel_ids=[TARGET], ban=True, delete_seconds=seconds)
     user, older = live.guild.get_member(USER), [live.message(number, content="alt") for number in range(50, 53)]
 
@@ -412,6 +416,9 @@ def honeypot(live, *, error=None, seconds=3600):
         if seconds:
             live.gone_in_bulk(older)
             live.gone(older[0])
+        if lost_answer:
+            await asyncio.gather(*live.tasks)
+            raise lost_answer
     live.http.ban.side_effect = ban
     messages = [live.message(number, content="Spam", where=TARGET) for number in range(3)]
     live.history(messages)
@@ -434,6 +441,24 @@ async def test_failed_honeypot_ban_logs_every_message(live):
     # Bannt danach jemand von Hand, ist das ein eigenes Ereignis.
     live.event(live.audit.on_member_ban(live.guild, live.guild.get_member(USER)))
     assert (await live.settled())[-1][0] == "member_ban"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost_answer", [http_error(503, discord.DiscordServerError), aiohttp.ServerDisconnectedError()])
+async def test_honeypot_ban_counts_even_if_the_answer_of_discord_is_lost(live, lost_answer):
+    await spam(live, *honeypot(live, lost_answer=lost_answer))
+    assert await live.settled() == [("honeypot_ban", BOT_ID)]
+    assert "user42 gebannt" in live.posted[0].description and live.http.ban.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_lost_answer_after_an_earlier_ban_is_not_mistaken_for_a_new_one(live):
+    """Das Ereignis zum ersten Ban sagt nichts darüber, ob der zweite geklappt hat."""
+    await spam(live, honeypot(live)[0])
+    await live.settled()
+    await live.audit.on_member_unban(live.guild, live.guild.get_member(USER))
+    await spam(live, honeypot(live, error=http_error(500))[1])
+    assert [kind for kind, _actor in await live.settled()] == ["honeypot_ban", "member_unban", "honeypot_delete"]
 
 
 @pytest.mark.asyncio

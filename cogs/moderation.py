@@ -316,7 +316,8 @@ class ModerationCog(commands.Cog):
         return True
 
     async def _honeypot_ban(self, guild: discord.Guild, member: discord.Member, delete_seconds: int) -> bool:
-        keys = [("ban", guild.id, member.id)]
+        event = ("ban_event", guild.id, member.id)
+        keys = [event, ("ban", guild.id, member.id)]
         if delete_seconds:
             keys.append(("ban_messages", guild.id, member.id))
         own = self._own_actions
@@ -329,9 +330,11 @@ class ModerationCog(commands.Cog):
                 delete_message_seconds=delete_seconds,
             )
         except DISCORD_ERRORS as exc:
-            own.cancel(*keys)
-            logger.warning("Honeypot-Ban fehlgeschlagen (%s): %s", member.id, exc)
-            return False
+            # Kam das Ereignis schon an, hat der Ban geklappt und nur die Antwort ging verloren.
+            if not own.cancel(event):
+                own.cancel(*keys)
+                logger.warning("Honeypot-Ban fehlgeschlagen (%s): %s", member.id, exc)
+                return False
         finally:
             own.finish(*keys)
         return True
