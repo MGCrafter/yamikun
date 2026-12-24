@@ -87,7 +87,7 @@ async def test_panel_voice_settings_need_manage_channels(panel, data):
 
 
 # Kategorien und Voice-Channels: "Leitung" sieht nur, wer nicht die Rolle HELPER hat.
-VOICE, PRIVATE_VOICE, OTHER, LOBBY, PRIVATE_LOBBY = 700, 710, 720, 701, 711
+VOICE, PRIVATE_VOICE, OTHER, LOBBY, PRIVATE_LOBBY, MOVED_LOBBY = 700, 710, 720, 701, 711, 712
 
 
 @pytest.fixture(params=["panel", "command"])
@@ -98,7 +98,8 @@ def voice(request, panel):
         [role(HELPER, 5, discord.Permissions(manage_guild=True, manage_channels=True))],
         [member(1), member(42, HELPER), member(BOT_ID, HELPER)],
         [channel(VOICE, 4), channel(PRIVATE_VOICE, 4, overwrites=hidden), channel(OTHER, 4),
-         channel(LOBBY, 2, parent=VOICE), channel(PRIVATE_LOBBY, 2, parent=VOICE, overwrites=hidden)])
+         channel(LOBBY, 2, parent=VOICE), channel(PRIVATE_LOBBY, 2, parent=VOICE, overwrites=hidden),
+         channel(MOVED_LOBBY, 2, parent=PRIVATE_VOICE)])
     http = guild._state.http
     http.edit_channel.return_value = None
     http.create_channel.side_effect = lambda *_args, **_kwargs: channel(800, 2, parent=VOICE)
@@ -142,6 +143,10 @@ def voice(request, panel):
     ((None, None), {"category_id": PRIVATE_VOICE}), ((LOBBY, VOICE), {"lobby_id": LOBBY, "category_id": PRIVATE_VOICE}),
     # Auch die eingerichtete Lobby darf nur verschieben oder umbenennen, wer es selbst könnte.
     ((PRIVATE_LOBBY, VOICE), {"category_id": OTHER}), ((PRIVATE_LOBBY, VOICE), {"lobby_name": "Mein Name"}),
+    # Eine andere Lobby in die eingerichtete Kategorie zu holen, ändert etwas in dieser Kategorie.
+    ((PRIVATE_LOBBY, PRIVATE_VOICE), {"lobby_id": LOBBY, "category_id": PRIVATE_VOICE}),
+    # Jemand hat die Lobby in Discord verschoben: Ihre neue Kategorie zu übernehmen, ist eine Wahl.
+    ((MOVED_LOBBY, VOICE), {"lobby_id": MOVED_LOBBY}),
 ])
 async def test_voice_only_takes_channels_the_member_may_manage(voice, stored, change):
     voice.store(*stored)
@@ -170,6 +175,16 @@ async def test_unchanged_voice_settings_can_be_saved_by_everyone_with_the_permis
         PRIVATE_LOBBY, 2, parent=PRIVATE_VOICE, overwrites=[(HELPER, 0, {}, {"view_channel": True})])))
     assert not await voice.save(lobby_id=PRIVATE_LOBBY)
     assert voice.config() == {"enabled": True, **unchanged}
+
+
+@pytest.mark.asyncio
+async def test_a_lobby_someone_moved_can_still_be_saved(voice):
+    voice.store(MOVED_LOBBY, VOICE)
+    assert not await voice.save(lobby_id=MOVED_LOBBY, category_id=VOICE)  # der Bot holt sie zurück
+    assert voice.config() == {"enabled": True, "lobby_id": MOVED_LOBBY, "category_id": VOICE}
+    voice.store(LOBBY, PRIVATE_VOICE)
+    assert not await voice.save(lobby_id=MOVED_LOBBY, category_id=PRIVATE_VOICE)  # liegt schon dort
+    assert voice.config() == {"enabled": True, "lobby_id": MOVED_LOBBY, "category_id": PRIVATE_VOICE}
 
 
 @pytest.mark.asyncio

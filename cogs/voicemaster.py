@@ -745,13 +745,17 @@ class VoiceMasterCog(commands.Cog):
         has_lobby = isinstance(lobby, discord.VoiceChannel)
         new_lobby = has_lobby and lobby.id != config["lobby_id"]
         # Ist die gespeicherte Kategorie oder Lobby verschwunden, sorgt der Bot nur für Ersatz.
-        found_category = has_lobby and not new_lobby and category_id is None
+        found_category = (
+            has_lobby and not new_lobby and category_id is None
+            and guild.get_channel(config["category_id"] or 0) is None
+        )
         new_category = category is not None and category.id != config["category_id"] and not found_category
         second_lobby = create_lobby and guild.get_channel(config["lobby_id"] or 0) is not None
         changed = []
         if has_lobby and (new_lobby or new_category or lobby_name not in (None, lobby.name)):
             changed.append(lobby)
-        if category is not None and (new_category or second_lobby):
+        moved_in = new_lobby and lobby.category != category
+        if category is not None and (new_category or second_lobby or moved_in):
             changed.append(category)
         if not all(may_manage(actor, channel) for channel in changed):
             raise ChannelForbidden
