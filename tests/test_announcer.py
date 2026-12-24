@@ -185,10 +185,53 @@ async def test_feed_without_dates_that_grows_at_its_end_announces_new_entries(wo
 
 
 @pytest.mark.asyncio
-async def test_feed_without_dates_that_suddenly_shows_its_archive_stays_silent(world):
-    await world.add("c", "b", "a")
-    assert await world.poll("c", "b", "a", *(f"alt{number}" for number in range(10))) == []
-    assert await world.poll("d", "c", "b", "a", *(f"alt{number}" for number in range(9))) == ["d"]
+async def test_feed_without_dates_that_is_known_to_grow_at_its_end_may_add_several_at_once(world):
+    await world.add("1", "2", "3")
+    assert await world.poll("1", "2", "3", "4") == ["4"]
+    assert await world.poll("1", "2", "3", "4") == []
+    assert await world.poll("1", "2", "3", "4", "5", "6", "7") == ["5", "6", "7"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start", [("c",), ("c", "b", "a")])
+@pytest.mark.parametrize("older", [2, 5, 10])  # auch wenn der Feed nur etwas länger eingestellt wird
+async def test_feed_without_dates_that_suddenly_shows_its_archive_stays_silent(world, start, older):
+    await world.add(*start)
+    archive = [f"alt{number}" for number in range(older)]
+    assert await world.poll(*start, *archive) == []
+    assert await world.poll("d", *start, *archive[:-1]) == ["d"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved_before_the_update", [True, False])
+@pytest.mark.parametrize("same_date", [True, False])
+@pytest.mark.parametrize("total", [101, 103, 105])
+async def test_long_feed_without_usable_dates_keeps_its_oldest_entries_quiet(
+    world, total, same_date, saved_before_the_update
+):
+    """Der Bot merkt sich nur die obersten 100. Der Rest steht unten, ist aber nicht neu."""
+    def feed(newest):
+        content = rss(*range(newest, 0, -1))
+        date = b"<pubDate>Mon, 01 Jan 2024 00:00:00 GMT</pubDate>"
+        return content.replace(b"</guid>", b"</guid>" + date) if same_date else content
+
+    if saved_before_the_update:
+        feed_id = world.db.add_feed(GUILD_ID, FEED_URL, None, "rss", None)
+        world.db.set_feed_known_ids(feed_id, [str(number) for number in range(total, total - 100, -1)])
+    else:
+        await world.add(content=feed(total))
+    assert await world.poll(content=feed(total)) == []
+    assert await world.poll(content=feed(total + 1)) == [str(total + 1)]
+    assert await world.poll(content=feed(total + 1)) == []
+
+
+@pytest.mark.asyncio
+async def test_feed_without_dates_stays_quiet_when_it_outgrows_the_known_ids(world):
+    feed_id = world.db.add_feed(GUILD_ID, FEED_URL, None, "rss", None)
+    world.db.set_feed_known_ids(feed_id, [str(number) for number in range(299, 0, -1)])
+    for newest in range(300, 304):
+        assert await world.poll(*range(newest, 0, -1)) == [str(newest)]
+        assert await world.poll(*range(newest, 0, -1)) == []
 
 
 @pytest.mark.asyncio

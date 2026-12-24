@@ -229,11 +229,14 @@ class AnnouncerCog(commands.Cog):
                 # war. Ohne diesen Vermerk gälte auch ihr erster Beitrag als alt.
                 self.db.set_feed_known_ids(feed["id"], [])
             return
-        if oldest_first is None and known and 0 < len(every) - len(known) <= MAX_POSTS_PER_POLL:
-            # Ohne Datum hilft nur der Vergleich mit dem letzten Stand: Steht er unverändert oben
-            # und ist nur unten etwas dazugekommen, hängt der Feed Neues hinten an.
-            top = [entry["id"] for entry in every[:len(known)]]
-            if known in (top, top[::-1]):
+        if oldest_first is None and known and len(known) < FEED_WINDOW:
+            # Ohne Datum hilft nur der Vergleich mit dem letzten Stand: Steht er unverändert oben und
+            # darunter ist etwas dazugekommen, hängt der Feed Neues hinten an. Beim ersten Mal zählt nur
+            # ein einzelner Beitrag, mehrere können auch alte aus einem länger eingestellten Feed sein.
+            # Danach ist der Stand umgekehrt gemerkt, also neueste zuerst. Bei langen Feeds kennt der
+            # Bot nur den Anfang, dort stehen unten immer alte Beiträge.
+            top, grown = [entry["id"] for entry in every[:len(known)]], len(every) - len(known)
+            if (known == top and grown == 1) or (known == top[::-1] != top and grown <= MAX_POSTS_PER_POLL):
                 every.reverse()
         entries = every[:FEED_WINDOW]
         ids = [entry["id"] for entry in entries]
