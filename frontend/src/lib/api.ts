@@ -62,9 +62,12 @@ export type EconomyRow = {
   xp: number;
   coins: number;
 };
-export type EconomyData = {
-  users: { id: string; name: string }[];
+/** Wer Coins bekommen kann. `users_more`: Es gibt mehr Treffer, als hier stehen. */
+export type CoinUsers = { users: { id: string; name: string }[]; users_more: boolean };
+export type EconomyData = CoinUsers & {
   leaderboard: EconomyRow[];
+  /** Die Rangliste ist abgeschnitten. */
+  more: boolean;
 };
 
 export type Collector = {

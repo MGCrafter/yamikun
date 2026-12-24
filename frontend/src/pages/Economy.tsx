@@ -1,14 +1,15 @@
 import { useAuth } from "../lib/auth";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useApiData } from "../lib/useApiData";
-import { api, errText, type EconomyData } from "../lib/api";
+import { api, errText, type CoinUsers, type EconomyData } from "../lib/api";
 import { useToast } from "../components/ui/Toast";
 import { Avatar } from "../components/ui/Avatar";
 import { fmtNum } from "../lib/utils";
 import { PageHeader, Panel, InfoBanner } from "../components/common";
 import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
+import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { useValidation } from "../lib/useValidation";
 import { required, intRange } from "../lib/validators";
 
@@ -19,10 +20,20 @@ export default function Economy() {
   const { me } = useAuth();
   const { push } = useToast();
   const [scope, setScope] = useState<"guild" | "all">("guild");
-  const { data, error, reload } = useApiData<EconomyData>(`/api/g/${gid}/economy?scope=${scope}`);
+  const path = `/api/g/${gid}/economy?scope=${scope}`;
+  const { data, error, reload } = useApiData<EconomyData>(path);
+  // Große Server passen nicht in eine Auswahlliste, dort findet die Suche den Rest.
+  const [search, setSearch] = useState("");
+  const [term, setTerm] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setTerm(search.trim()), 250); // erst nach einer Tipppause fragen
+    return () => clearTimeout(timer);
+  }, [search]);
+  const found = useApiData<CoinUsers>(term ? `${path}&search=${encodeURIComponent(term)}` : path);
+  const people = found.data?.users ?? [];
   const [picked, setPicked] = useState("");
   // Nur wer in der aktuellen Liste steht, ist sichtbar ausgewählt.
-  const userId = data?.users.some((u) => u.id === picked) ? picked : "";
+  const userId = people.some((u) => u.id === picked) ? picked : "";
   const [amount, setAmount] = useState("");
   const [busy, setBusy] = useState(false);
   const v = useValidation(
@@ -36,6 +47,8 @@ export default function Economy() {
     },
   );
 
+  useUnsavedWarning(amount !== "");
+
   if (!data) return <LoadState error={error} onRetry={reload} />;
 
   async function submit(e: React.FormEvent) {
@@ -46,6 +59,7 @@ export default function Economy() {
       await api.post(`/api/g/${gid}/economy/coins`, { user_id: userId, amount });
       push("ok", "Coins angepasst.");
       setAmount("");
+      v.reset();
       reload();
     } catch (err) {
       push("err", errText(err));
@@ -56,14 +70,14 @@ export default function Economy() {
 
   return (
     <>
-      <PageHeader title="Economy" subtitle={`${data.leaderboard.length} Nutzer`} />
+      <PageHeader title="Economy" subtitle={data.more ? `Die ersten ${data.leaderboard.length} nach XP` : `${data.leaderboard.length} Nutzer`} />
       <InfoBanner>Coins, XP und Level sind global — serverübergreifend pro Nutzer.</InfoBanner>
 
-      <div className="mb-4 mt-1 flex items-center gap-3">
+      <div className="mb-4 mt-1 flex flex-wrap items-center gap-3">
         <span className="eyebrow">Anzeige</span>
         <div className="seg">
           {(["guild", "all"] as const).map((k) => (
-            <button key={k} data-on={scope === k} onClick={() => setScope(k)}>
+            <button key={k} data-on={scope === k} aria-pressed={scope === k} onClick={() => setScope(k)}>
               {k === "guild" ? "Nur dieser Server" : "Alle Server"}
             </button>
           ))}
@@ -72,6 +86,32 @@ export default function Economy() {
 
       {me?.can_manage_global_assets && <Panel title="Coins anpassen">
         <p className="mb-4 text-sm text-muted">Positiver Wert gutschreiben, negativer abziehen.</p>
+        <Field
+          label="Nutzer suchen"
+          className="mb-4"
+          hint={
+            <span role="status">
+              {found.error
+                ? errText(found.error)
+                : !found.data
+                  ? "Suche läuft…"
+                  : people.length === 0
+                    ? "Niemand gefunden."
+                    : found.data.users_more
+                      ? `Zu viele Treffer für die Liste, hier stehen die ersten ${people.length}. Such nach Name oder Discord-ID.`
+                      : `${people.length} Nutzer zur Auswahl.`}
+            </span>
+          }
+        >
+          <input
+            className="field"
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            maxLength={100}
+            placeholder="Name oder Discord-ID"
+          />
+        </Field>
         <form onSubmit={submit} className="coin-form">
           <Field label="Nutzer" required error={v.showError("user_id")}>
             <select
@@ -81,7 +121,7 @@ export default function Economy() {
               onBlur={v.blur("user_id")}
             >
               <option value="">— Nutzer wählen —</option>
-              {data.users.map((u) => (
+              {people.map((u) => (
                 <option key={u.id} value={u.id}>
                   {u.name}
                 </option>
