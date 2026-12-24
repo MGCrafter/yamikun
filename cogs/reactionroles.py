@@ -318,7 +318,9 @@ class ReactionRolesCog(commands.Cog):
         for channel_id, message_id, emoji, role_id, required_role_id in rows:
             disp = emoji if ":" not in emoji else f"<:{emoji}>"
             req = f" · nur <@&{required_role_id}>" if required_role_id else ""
-            lines.append(f"• {disp} → <@&{role_id}>  (Nachricht `{message_id}`{req})")
+            role = interaction.guild.get_role(role_id)  # type: ignore[union-attr]
+            blocked = " · ⚠️ wird wegen ihrer Moderationsrechte nicht vergeben" if role and is_privileged_role(role) else ""
+            lines.append(f"• {disp} → <@&{role_id}>  (Nachricht `{message_id}`{req}){blocked}")
         await send_lines(interaction, lines)
 
 

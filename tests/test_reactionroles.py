@@ -187,6 +187,17 @@ def test_channel_option_offers_threads():
 # --- Liste --------------------------------------------------------------------
 
 @pytest.mark.asyncio
+async def test_list_marks_bindings_that_give_no_role_any_more(world):
+    guild = make_guild([role(ROLE, 1), role(7, 2, discord.Permissions(mute_members=True))], [member(MEMBER)], [channel(300)])
+    world.db.add_reaction_role(GUILD_ID, 300, MESSAGE, "🎮", ROLE)
+    world.db.add_reaction_role(GUILD_ID, 300, MESSAGE, "🔊", 7)
+    interaction = Interaction(guild.get_member(MEMBER), guild)
+    await ReactionRolesCog.rr_list.callback(world.cog, interaction)
+    marked = {line.split()[1]: "nicht vergeben" in line for line in interaction.text.split("\n")}
+    assert marked == {"🎮": False, "🔊": True}
+
+
+@pytest.mark.asyncio
 async def test_long_binding_list_is_split(world):
     for number in range(25):
         world.db.add_reaction_role(

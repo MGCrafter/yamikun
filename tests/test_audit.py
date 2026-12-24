@@ -66,7 +66,7 @@ async def test_messages_outside_of_known_servers_are_ignored(world):
 
 @pytest.mark.asyncio
 async def test_many_single_deletions_of_old_messages_become_one_entry(world):
-    """/purge löscht Nachrichten älter als 14 Tage einzeln."""
+    """So räumen andere Bots Nachrichten auf, die älter als 14 Tage sind."""
     await asyncio.gather(
         *(world.cog.on_raw_message_delete(deleted()) for _ in range(30)),
         world.cog.on_raw_message_delete(deleted(channel_id=400)),
