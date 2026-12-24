@@ -2138,21 +2138,16 @@ class WebPanelCog(commands.Cog):
 
         lobby = guild.get_channel(current["lobby_id"]) if current["lobby_id"] else None
         delete_lobby = bool(data.get("delete_lobby"))
-        lobby_id = current["lobby_id"]
+        # Zuerst abschalten: Das muss auch klappen, wenn sich die Lobby nicht löschen lässt.
+        self.db.set_voice_config(gid, **{**current, "enabled": False})
         if delete_lobby and isinstance(lobby, discord.VoiceChannel):
             try:
                 await lobby.delete(reason=f"Voice-System im WebPanel deaktiviert durch {sess['user_id']}")
-                lobby_id = None
             except discord.Forbidden:
                 raise self._err(web.HTTPForbidden, "bot_missing_voice_permissions")
             except discord.HTTPException:
                 raise self._err(web.HTTPBadGateway, "discord_voice_disable_failed")
-        self.db.set_voice_config(
-            gid,
-            enabled=False,
-            lobby_id=lobby_id,
-            category_id=current["category_id"],
-        )
+            self.db.set_voice_config(gid, **{**current, "enabled": False, "lobby_id": None})
         return web.json_response({"ok": True})
 
     # --- Audit-Log ------------------------------------------------------------

@@ -4,9 +4,12 @@ import json
 from types import SimpleNamespace
 from typing import Any, cast
 
+import discord
 import pytest
+from aiohttp import web
 
 from cogs.webpanel import WebPanelCog
+from discord_stubs import http_error
 
 
 def admin(uid):
@@ -127,3 +130,28 @@ async def test_webpanel_can_use_an_existing_voice_channel(monkeypatch):
         "lobby_id": 77,
         "lobby_name": None,
     }
+
+
+@pytest.mark.asyncio
+async def test_disabling_works_even_if_the_lobby_cannot_be_deleted(monkeypatch):
+    class Lobby:
+        id = 20
+
+        async def delete(self, *, reason):
+            raise http_error(403, discord.Forbidden)
+
+    monkeypatch.setattr("cogs.webpanel.discord.VoiceChannel", Lobby)
+    guild = SimpleNamespace(id=123, get_member=admin, get_channel=lambda _cid: Lobby())
+    saved = []
+    cog = cast(Any, WebPanelCog.__new__(WebPanelCog))
+    cog.bot = SimpleNamespace(get_guild=lambda _gid: guild, get_cog=lambda _name: None)
+    cog.db = SimpleNamespace(
+        get_voice_config=lambda _gid: {"enabled": True, "lobby_id": 20, "category_id": 10},
+        set_voice_config=lambda *args, **kwargs: saved.append((args, kwargs)),
+    )
+    cog._require_guild_api = lambda _request: ({"user_id": 7, "username": "Jessy"}, 123)
+    cog._check_csrf = lambda *_args, **_kwargs: None
+
+    with pytest.raises(web.HTTPForbidden):
+        await cog.api_voice_save(FakeRequest({"enabled": False, "delete_lobby": True}))
+    assert saved == [((123,), {"enabled": False, "lobby_id": 20, "category_id": 10})]

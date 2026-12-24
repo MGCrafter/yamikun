@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
+import aiohttp
 import discord
 import pytest
 from discord.abc import _Overwrites
@@ -46,7 +47,8 @@ class Server:
         self.db = db
         db.set_voice_config(GUILD_ID, enabled=True, lobby_id=LOBBY, category_id=CATEGORY)
         self.cog = VoiceMasterCog(SimpleNamespace(
-            db=db, user=SimpleNamespace(id=BOT_ID), get_cog=lambda _name: None, get_guild=lambda _gid: self.guild
+            db=db, user=SimpleNamespace(id=BOT_ID), get_cog=lambda _name: None, get_guild=lambda _gid: self.guild,
+            guilds=[self.guild],
         ))
 
         async def no_panel(*_args):
@@ -103,6 +105,14 @@ class Server:
             self.guild.get_member(uid), SimpleNamespace(channel=before),
             SimpleNamespace(channel=self.guild.get_channel(LOBBY)),
         )
+
+    async def check_lobby(self):
+        """Ein Durchlauf der Lobby-Prüfung bis zum Ende."""
+        await self.cog.lobby_loop.coro(self.cog)
+        await asyncio.gather(*self.cog._lobby_tasks.values())
+
+    def temporary(self):
+        return sorted(cid for cid in self.guild._channels if cid not in (LOBBY, CATEGORY))
 
     def interaction(self, uid=OWNER):
         return Interaction(self.guild.get_member(uid), self.guild)
@@ -268,3 +278,264 @@ async def test_new_lobby_can_be_created_next_to_the_configured_one(db):
     assert lobby.id == TEMP and db.get_voice_config(GUILD_ID)["lobby_id"] == TEMP
     assert server.guild.get_channel(LOBBY) is not None
     server.http.edit_channel.assert_not_awaited()
+
+
+# --- Leute, die schon in der Lobby sitzen ---------------------------------------
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Uhr, die nur der Test weiterdreht."""
+    now = SimpleNamespace(value=1_000_000.0)
+    fake = SimpleNamespace(time=lambda: now.value, monotonic=lambda: now.value)
+    monkeypatch.setattr(voicemaster, "time", fake)
+    monkeypatch.setattr("db.time", fake)
+    return now
+
+
+@pytest.mark.asyncio
+async def test_person_in_the_lobby_gets_a_channel_after_a_restart(db):
+    server = Server(db)
+    server.join(OWNER, LOBBY)
+    await server.check_lobby()
+    assert server.guild.get_member(OWNER).voice.channel.id == TEMP
+    assert db.get_temp_voice_channel(TEMP)["owner_id"] == OWNER
+    await server.check_lobby()
+    assert server.temporary() == [TEMP]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [http_error(400), http_error(503), aiohttp.ServerDisconnectedError()])
+async def test_failed_creation_is_repeated_with_growing_pauses(db, clock, error):
+    server = Server(db)
+    server.http.create_channel.side_effect = error
+    await server.enter_lobby()
+    for _ in range(2 * 60 * 2):  # zwei Stunden lang alle 30 Sekunden
+        clock.value += voicemaster.LOBBY_CHECK_SECONDS
+        await server.check_lobby()
+    assert 5 <= server.http.create_channel.await_count <= 20
+    server.http.create_channel.side_effect = server._create
+    clock.value += voicemaster.LOBBY_RETRY_MAX
+    await server.check_lobby()
+    assert server.guild.get_member(OWNER).voice.channel.id == TEMP and server.temporary() == [TEMP]
+    # Danach geht es wieder ohne lange Pause weiter.
+    server.http.create_channel.side_effect = error
+    await server.enter_lobby(GUEST)
+    server.http.create_channel.side_effect = server._create
+    clock.value += 2 * voicemaster.LOBBY_CHECK_SECONDS
+    await server.check_lobby()
+    assert server.guild.get_member(GUEST).voice.channel.id == TEMP + 1
+
+
+@pytest.mark.asyncio
+async def test_lobby_check_never_creates_a_second_channel(db, clock):
+    server = Server(db)
+    release = asyncio.Event()
+
+    async def slow_create(*args, **kwargs):
+        await release.wait()
+        return await server._create(*args, **kwargs)
+
+    async def event_arrives_later(*_args, **_kwargs):
+        return member(OWNER)
+    server.http.create_channel.side_effect = slow_create
+    server.http.edit_member.side_effect = event_arrives_later
+    entering = asyncio.create_task(server.enter_lobby())
+    await asyncio.sleep(0)
+    await server.check_lobby()  # Erstellung läuft noch
+    release.set()
+    await entering
+    await server.check_lobby()  # verschoben, aber laut Cache noch in der Lobby
+    assert server.http.create_channel.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_channel_left_over_from_an_interrupted_creation_is_used(db, clock):
+    server = Server(db)
+    server.join(OWNER, LOBBY)
+    server.guild._channels[TEMP] = discord.VoiceChannel(
+        state=server.guild._state, guild=server.guild, data=channel(TEMP, 2, parent=CATEGORY))
+    server.next_id = TEMP + 1
+    db.add_temp_voice_channel(GUILD_ID, TEMP, OWNER, created_at=clock.value - 2 * voicemaster.NEW_CHANNEL_GRACE)
+    await server.check_lobby()
+    assert server.guild.get_member(OWNER).voice.channel.id == TEMP and server.temporary() == [TEMP]
+
+
+@pytest.mark.asyncio
+async def test_own_channel_with_guests_is_not_reused(db, clock):
+    server = Server(db)
+    await server.enter_lobby()
+    server.join(GUEST, TEMP)
+    server.join(OWNER, LOBBY)
+    clock.value += 2 * voicemaster.NEW_CHANNEL_GRACE
+    await server.check_lobby()
+    assert server.guild.get_member(OWNER).voice.channel.id == TEMP + 1
+
+
+@pytest.mark.asyncio
+async def test_lobby_check_ignores_bots_and_switched_off_or_unavailable_servers(db):
+    server = Server(db)
+    server.join(BOT_ID, LOBBY)
+    await server.check_lobby()
+    server.join(BOT_ID, None)
+    server.join(OWNER, LOBBY)
+    server.guild.unavailable = True
+    await server.check_lobby()
+    server.guild.unavailable = False
+    db.set_voice_config(GUILD_ID, enabled=False, lobby_id=LOBBY, category_id=CATEGORY)
+    await server.check_lobby()
+    server.http.create_channel.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_everyone_waiting_is_served_even_if_one_attempt_fails(db, clock):
+    server = Server(db)
+    server.join(OWNER, LOBBY)
+    server.join(GUEST, LOBBY)
+
+    async def reject_owner(gid, kind, **options):
+        if f"user{OWNER}" in options["name"]:
+            raise http_error(400)
+        return await server._create(gid, kind, **options)
+    server.http.create_channel.side_effect = reject_owner
+    await server.check_lobby()
+    assert server.guild.get_member(GUEST).voice.channel.id == TEMP
+    assert server.guild.get_member(OWNER).voice.channel.id == LOBBY
+
+
+@pytest.mark.asyncio
+async def test_muting_in_the_lobby_does_not_trigger_another_attempt(db):
+    server = Server(db)
+    server.http.create_channel.side_effect = http_error(403, discord.Forbidden)
+    await server.enter_lobby()
+    for _ in range(5):
+        await server.enter_lobby(before=server.guild.get_channel(LOBBY))
+    assert server.http.create_channel.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_channel_that_could_not_be_stored_is_removed_again(db, monkeypatch):
+    server = Server(db)
+    monkeypatch.setattr(db, "add_temp_voice_channel", lambda *_args: 1 / 0)
+    await server.enter_lobby()
+    assert server.temporary() == []
+
+
+# --- Rechte, die ein Admin für eine Person gesetzt hat ---------------------------
+
+MUTED = {"speak": True}
+VOICE_ADMIN = BOT_PERMISSIONS | discord.Permissions(speak=True, stream=True)
+
+
+@pytest.mark.asyncio
+async def test_permit_and_reject_keep_a_mute_set_by_an_admin(db):
+    server = Server(db, bot_permissions=VOICE_ADMIN, category_overwrites=[(GUEST, 1, {}, MUTED)])
+    await server.enter_lobby()
+    await server.cog.toggle_lock(server.interaction())
+    guest = server.guild.get_member(GUEST)
+    for command in ("voice_permit", "voice_reject", "voice_permit"):
+        await getattr(VoiceMasterCog, command).callback(server.cog, server.interaction(), guest)
+        assert server.guild.get_channel(TEMP).overwrites_for(guest).speak is False
+        assert server.can(GUEST, "connect") is (command == "voice_permit")
+
+
+@pytest.mark.asyncio
+async def test_permit_keeps_the_rights_of_owner_and_bot(db):
+    server = Server(db)
+    await server.enter_lobby()
+    for uid in (OWNER, BOT_ID):
+        await VoiceMasterCog.voice_permit.callback(server.cog, server.interaction(), server.guild.get_member(uid))
+    assert server.can(OWNER, "move_members")
+    assert server.guild.get_channel(TEMP).overwrites_for(server.guild.me).manage_channels
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("denied", [{"connect": True}, {"view_channel": True}])
+async def test_permit_does_not_lift_a_ban_set_by_an_admin(db, denied):
+    server = Server(db, category_overwrites=[(GUEST, 1, {}, denied)])
+    await server.enter_lobby()
+    interaction = server.interaction()
+    await VoiceMasterCog.voice_permit.callback(server.cog, interaction, server.guild.get_member(GUEST))
+    assert "Admin" in interaction.text and not server.can(GUEST, "connect")
+
+
+@pytest.mark.asyncio
+async def test_transfer_keeps_mutes_and_restores_the_category_for_the_old_owner(db):
+    server = Server(db, bot_permissions=VOICE_ADMIN, category_overwrites=[
+        (OWNER, 1, {}, MUTED), (GUEST, 1, {"stream": True}, {**MUTED, "move_members": True})])
+    await server.enter_lobby()
+    server.join(GUEST, TEMP)
+    old, new = server.guild.get_member(OWNER), server.guild.get_member(GUEST)
+    await VoiceMasterCog.voice_transfer.callback(server.cog, server.interaction(), new)
+    current = server.guild.get_channel(TEMP)
+    assert current.overwrites_for(old) == discord.PermissionOverwrite(speak=False)
+    # Move Members hat ein Admin dieser Person ausdrücklich verboten.
+    assert current.overwrites_for(new) == discord.PermissionOverwrite(
+        speak=False, stream=True, move_members=False, view_channel=True, connect=True)
+    await VoiceMasterCog.voice_transfer.callback(server.cog, server.interaction(GUEST), old)
+    assert server.guild.get_channel(TEMP).overwrites_for(new) == server.guild.get_channel(CATEGORY).overwrites_for(new)
+
+
+@pytest.mark.asyncio
+async def test_new_owner_does_not_get_rights_an_admin_took_from_them(db):
+    server = Server(db, category_overwrites=[(OWNER, 1, {}, {"move_members": True})])
+    await server.enter_lobby()
+    assert server.can(OWNER, "connect") and not server.can(OWNER, "move_members")
+
+
+@pytest.mark.asyncio
+async def test_transfer_removes_the_old_owners_entry_if_the_category_has_none(db):
+    server = Server(db)
+    await server.enter_lobby()
+    server.join(GUEST, TEMP)
+    await VoiceMasterCog.voice_transfer.callback(server.cog, server.interaction(), server.guild.get_member(GUEST))
+    assert server.guild.get_member(OWNER) not in server.guild.get_channel(TEMP).overwrites
+
+
+@pytest.mark.asyncio
+async def test_claim_does_not_let_a_banned_owner_back_in(db):
+    server = Server(db)
+    await server.enter_lobby()
+    owner, current = server.guild.get_member(OWNER), server.guild.get_channel(TEMP)
+    await current.set_permissions(owner, overwrite=discord.PermissionOverwrite(connect=False))  # durch einen Admin
+    server.join(OWNER, None)
+    server.join(GUEST, TEMP)
+    await server.cog.claim_channel(server.interaction(GUEST))
+    assert db.get_temp_voice_channel(TEMP)["owner_id"] == GUEST and not server.can(OWNER, "connect")
+
+
+@pytest.mark.asyncio
+async def test_connection_error_during_transfer_keeps_the_owner_and_is_answered(db):
+    server = Server(db)
+    await server.enter_lobby()
+    server.join(GUEST, TEMP)
+    server.http.edit_channel_permissions.side_effect = aiohttp.ServerDisconnectedError()
+    interaction = server.interaction()
+    await VoiceMasterCog.voice_transfer.callback(server.cog, interaction, server.guild.get_member(GUEST))
+    assert db.get_temp_voice_channel(TEMP)["owner_id"] == OWNER and interaction.kinds == ["defer", "followup"]
+
+
+# --- Abschalten ------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [http_error(403, discord.Forbidden), http_error(503), aiohttp.ServerDisconnectedError()])
+async def test_disable_works_even_if_the_lobby_cannot_be_deleted(db, error):
+    server = Server(db)
+    server.http.delete_channel.side_effect = error
+    interaction = server.interaction()
+    await VoiceMasterCog.voice_disable.callback(server.cog, interaction, True)
+    assert db.get_voice_config(GUILD_ID) == {"enabled": False, "lobby_id": LOBBY, "category_id": CATEGORY}
+    assert "deaktiviert" in interaction.text and "nicht löschen" in interaction.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gone", [False, True])
+async def test_disable_forgets_the_deleted_lobby(db, gone):
+    server = Server(db)
+    if gone:
+        server.http.delete_channel.side_effect = http_error(404, discord.NotFound)
+    interaction = server.interaction()
+    await VoiceMasterCog.voice_disable.callback(server.cog, interaction, True)
+    assert db.get_voice_config(GUILD_ID) == {"enabled": False, "lobby_id": None, "category_id": CATEGORY}
+    assert "nicht löschen" not in interaction.text
