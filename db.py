@@ -2650,6 +2650,11 @@ class Database:
             (guild_id, user_id),
         ).fetchall()
 
+    def get_warning(self, guild_id: int, warning_id: int) -> sqlite3.Row | None:
+        return self.conn.execute(
+            "SELECT * FROM warnings WHERE guild_id = ? AND id = ?", (guild_id, warning_id)
+        ).fetchone()
+
     def remove_warning(self, guild_id: int, warning_id: int) -> sqlite3.Row | None:
         """Entfernt eine einzelne Verwarnung servergebunden und gibt sie zurück."""
         row = self.conn.execute(
