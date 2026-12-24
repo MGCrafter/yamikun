@@ -6,6 +6,7 @@ export type AlbumGame = {
   cards: Card[];
   fusable: Record<string, number>;
   booster_count: number;
+  booster_cost: number;
 };
 
 type AlbumPage = {
@@ -21,7 +22,6 @@ const PAGE_SIZE = 6;
 export function CardAlbum({
   games,
   shards,
-  boosterCost,
   dismantleRewards,
   busy,
   onDismantle,
@@ -29,7 +29,6 @@ export function CardAlbum({
 }: {
   games: AlbumGame[];
   shards: number;
-  boosterCost: number;
   dismantleRewards: Record<string, number>;
   busy: string | null;
   onDismantle: (card: Card) => Promise<boolean>;
@@ -197,8 +196,8 @@ export function CardAlbum({
                   <div className="album-pack"><span>Y</span><small>{game.game}</small></div>
                   <h4>{game.game}</h4>
                   <p>{game.cards.length} mögliche Karten · {game.booster_count} im Inventar</p>
-                  <div><b>✦ {boosterCost.toLocaleString("de-DE")}</b><button
-                    disabled={shards < boosterCost || busy === `exchange:${game.game}`}
+                  <div><b>✦ {game.booster_cost.toLocaleString("de-DE")}</b><button
+                    disabled={shards < game.booster_cost || busy === `exchange:${game.game}`}
                     onClick={() => onExchange(game)}
                   >{busy === `exchange:${game.game}` ? "Tauscht…" : "Eintauschen"}</button></div>
                 </article>

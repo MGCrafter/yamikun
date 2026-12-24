@@ -22,7 +22,7 @@ type DashData = {
   is_admin: boolean;
   stats: { level: number; xp_into: number; xp_needed: number; total_xp: number; coins: number };
   games: GameGroup[];
-  card_album: { shards: number; booster_cost: number; dismantle_rewards: Record<string, number> };
+  card_album: { shards: number; dismantle_rewards: Record<string, number> };
   yami: { cards: Card[]; fusable: Record<string, number> };
   fusable_rarities: string[];
 };
@@ -225,7 +225,6 @@ export default function UserDashboard() {
       <CardAlbum
         games={data.games}
         shards={data.card_album.shards}
-        boosterCost={data.card_album.booster_cost}
         dismantleRewards={data.card_album.dismantle_rewards}
         busy={busy}
         onDismantle={dismantle}

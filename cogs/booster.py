@@ -10,6 +10,7 @@ Eigenständiges System, getrennt von den Spiel-Reward-Karten:
 from __future__ import annotations
 
 import logging
+import math
 import random
 import re
 from collections.abc import Awaitable, Callable
@@ -85,6 +86,20 @@ def _game_pack_type(game: str) -> str:
     """Pack-Typ-Schlüssel für ein Spiel — enthält den Spielnamen, damit beim Öffnen
     der richtige Karten-Pool gezogen werden kann."""
     return "game:" + game.strip().lower()
+
+
+def game_booster_shard_cost(rarities: set[str], rewards: dict[str, int], base: int) -> int:
+    """Preis eines Spiel-Boosters in Arkansplittern.
+
+    Wer alle Karten eines Spiels hat, kann jede gezogene zerlegen. Fehlen dem Spiel die
+    häufigen Karten, würde ein Pack so das nächste bezahlen. Dann kostet es das
+    Anderthalbfache der Splitter, die es im Schnitt bringt.
+    """
+    weights = {r: w for r, w in GAMECARD_PACK["weights"].items() if r in rarities}
+    if not weights:
+        return base
+    worth = GAMECARD_PACK["cards"] * sum(w * rewards[r] for r, w in weights.items()) / sum(weights.values())
+    return max(base, math.ceil(worth * 1.5 / 50) * 50)
 
 
 def _is_game_pack(pack_type: str) -> bool:
