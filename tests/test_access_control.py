@@ -28,7 +28,7 @@ class Role:
         self.mention = f"<@&{rid}>"
         self.color = SimpleNamespace(value=0)
         self.permissions = discord.Permissions(**permissions)
-        self._default = default
+        self._default, self.mentionable = default, False
 
     def is_default(self):
         return self._default
@@ -265,12 +265,15 @@ async def test_panel_auto_roles_reject_new_higher_roles_but_keep_existing_ones(p
     db = panel.cog.db
     status, body = await post(panel, "autoroles", {"enabled": True, "role_ids": ["5", "20"]})
     assert (status, body["error"]) == (403, "role_forbidden") and db.get_autoroles(111)["role_ids"] == []
-    db.set_autoroles(111, True, [20])
-    assert (await post(panel, "autoroles", {"enabled": True, "role_ids": ["5", "20"]}))[0] == 200
-    assert set(db.get_autoroles(111)["role_ids"]) == {5, 20}
+    panel.guild.roles.append(Role(21, 21))
+    db.set_autoroles(111, True, [21])
+    assert (await post(panel, "autoroles", {"enabled": True, "role_ids": ["5", "21"]}))[0] == 200
+    assert set(db.get_autoroles(111)["role_ids"]) == {5, 21}
     panel.guild.owner_id = 42
     db.set_autoroles(111, True, [])
-    assert (await post(panel, "autoroles", {"enabled": True, "role_ids": ["20"]}))[0] == 200
+    assert (await post(panel, "autoroles", {"enabled": True, "role_ids": ["21"]}))[0] == 200
+    status, body = await post(panel, "autoroles", {"enabled": True, "role_ids": ["20", "21"]})
+    assert (status, body["error"]) == (400, "role_privileged")
 
 
 @pytest.mark.asyncio

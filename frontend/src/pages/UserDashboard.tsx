@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { motion } from "motion/react";
 import { useApiData } from "../lib/useApiData";
 import { api, errText, type Card } from "../lib/api";
@@ -11,7 +11,8 @@ import { Avatar } from "../components/ui/Avatar";
 import { Icon } from "../components/Icon";
 import { fmtNum } from "../lib/utils";
 import { ThemeToggle } from "../components/ui/ThemeToggle";
-import { Panel, Spinner } from "../components/common";
+import { Panel } from "../components/common";
+import { LoadState } from "../components/LoadState";
 
 type GameGroup = AlbumGame;
 type DashData = {
@@ -28,18 +29,15 @@ type DashData = {
 
 export default function UserDashboard() {
   const { gid } = useParams();
-  const { me, loading: meLoading } = useAuth();
+  const { me } = useAuth();
   const navigate = useNavigate();
   const { push } = useToast();
-  const { data, loading, reload } = useApiData<DashData>(`/api/u/${gid}/dashboard`);
+  const { data, error, reload } = useApiData<DashData>(`/api/u/${gid}/dashboard`);
   const [busy, setBusy] = useState<string | null>(null);
 
-  if (meLoading || loading) return <Spinner />;
-  if (!me?.authenticated) return <Navigate to="/" replace />;
-  const memberGuilds = me.member_guilds ?? [];
-  if (!data) return <Spinner />;
-
-  const rarMeta = Object.fromEntries((me.rarities ?? []).map((r) => [r.key, r]));
+  if (!data) return <LoadState error={error} onRetry={reload} />;
+  const memberGuilds = me?.member_guilds ?? [];
+  const rarMeta = Object.fromEntries((me?.rarities ?? []).map((r) => [r.key, r]));
 
   async function fuse(kind: "game" | "yami", rarity: string, game?: string) {
     const key = `${kind}:${game ?? ""}:${rarity}`;
@@ -47,7 +45,7 @@ export default function UserDashboard() {
     try {
       const r = await api.post(`/api/u/${gid}/fuse`, { kind, rarity, game });
       push("ok", `Fusion erfolgreich — ${r.result.rarity_label} „${r.result.name}" erhalten.`);
-      reload();
+      await reload();
     } catch (e) {
       push("err", errText(e));
     } finally {

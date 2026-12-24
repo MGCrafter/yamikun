@@ -912,6 +912,14 @@
     letter-spacing: -0.03em;
     white-space: nowrap;
   }
+  @media (max-width: 640px) {
+    .page-head h1 {
+      font-size: 26px;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      hyphens: auto;
+    }
+  }
   .page-head .sub {
     font-family: var(--font-mono);
     font-size: 13px;
@@ -1129,6 +1137,10 @@
     grid-template-columns: 1fr 180px auto;
     gap: 12px;
     align-items: end;
+  }
+  @media (max-width: 640px) {
+    .coin-form { grid-template-columns: 1fr; }
+    .quick-row { white-space: normal; }
   }
 
   /* ---- Toggle-Karte ---- */

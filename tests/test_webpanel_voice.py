@@ -9,6 +9,10 @@ import pytest
 from cogs.webpanel import WebPanelCog
 
 
+def admin(uid):
+    return SimpleNamespace(id=uid, guild_permissions=SimpleNamespace(manage_channels=True))
+
+
 class FakeRequest:
     def __init__(self, payload: dict):
         self.payload = payload
@@ -29,7 +33,7 @@ class FakeVoiceCog:
 @pytest.mark.asyncio
 async def test_webpanel_can_enable_and_configure_join_to_create():
     voice = FakeVoiceCog()
-    guild = SimpleNamespace(id=123, get_channel=lambda _cid: None)
+    guild = SimpleNamespace(id=123, get_member=admin, get_channel=lambda _cid: None)
     saved = []
     db = SimpleNamespace(
         get_voice_config=lambda _gid: {"enabled": False, "lobby_id": None, "category_id": None},
@@ -67,7 +71,7 @@ async def test_webpanel_can_enable_and_configure_join_to_create():
 
 @pytest.mark.asyncio
 async def test_webpanel_can_disable_voice_without_deleting_existing_lobby():
-    guild = SimpleNamespace(id=123, get_channel=lambda _cid: None)
+    guild = SimpleNamespace(id=123, get_member=admin, get_channel=lambda _cid: None)
     saved = []
     db = SimpleNamespace(
         get_voice_config=lambda _gid: {"enabled": True, "lobby_id": 20, "category_id": 10},
@@ -95,7 +99,7 @@ async def test_webpanel_can_use_an_existing_voice_channel(monkeypatch):
     monkeypatch.setattr("cogs.webpanel.discord.VoiceChannel", ExistingVoiceChannel)
     voice = FakeVoiceCog()
     existing = ExistingVoiceChannel(77)
-    guild = SimpleNamespace(id=123, get_channel=lambda cid: existing if cid == 77 else None)
+    guild = SimpleNamespace(id=123, get_member=admin, get_channel=lambda cid: existing if cid == 77 else None)
     db = SimpleNamespace(
         get_voice_config=lambda _gid: {"enabled": False, "lobby_id": None, "category_id": None},
     )

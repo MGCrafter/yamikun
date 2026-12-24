@@ -1,13 +1,15 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { useApiData } from "../lib/useApiData";
 import { api, errText } from "../lib/api";
 import { useToast } from "../components/ui/Toast";
 import { Icon } from "../components/Icon";
-import { PageHeader, Panel, EmptyState, InfoBanner, Spinner } from "../components/common";
+import { PageHeader, Panel, EmptyState, InfoBanner } from "../components/common";
+import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
+import { knownId, useServerForm } from "../lib/useServerForm";
 import { useValidation } from "../lib/useValidation";
-import { required, maxLen, DISCORD } from "../lib/validators";
+import { required, maxLen, emoji, DISCORD } from "../lib/validators";
 
 type Category = { id: number; label: string; emoji: string | null; description: string | null };
 type TicketRow = {
@@ -56,16 +58,23 @@ const fmtDate = (s: number) =>
     minute: "2-digit",
   });
 
+const readConfig = (d: TicketsData | null) => ({
+  supportRole: d?.support_role_id ?? "",
+  logChannel: knownId(d?.channels, d?.log_channel_id),
+  title: d?.title ?? "",
+  text: d?.text ?? "",
+});
+const readPanel = (d: TicketsData | null) => ({ panelChannel: knownId(d?.channels, d?.panel_channel_id) });
+
 export default function Tickets() {
   const { gid } = useParams();
   const { push } = useToast();
-  const { data, loading, reload } = useApiData<TicketsData>(`/api/g/${gid}/tickets`);
+  const { data, error, reload, patch } = useApiData<TicketsData>(`/api/g/${gid}/tickets`);
 
-  const [supportRole, setSupportRole] = useState("");
-  const [logChannel, setLogChannel] = useState("");
-  const [title, setTitle] = useState("");
-  const [text, setText] = useState("");
-  const [panelChannel, setPanelChannel] = useState("");
+  const config = useServerForm(data, readConfig);
+  const { supportRole, logChannel, title, text } = config.values;
+  const panel = useServerForm(data, readPanel);
+  const { panelChannel } = panel.values;
   const [busy, setBusy] = useState(false);
   const [panelBusy, setPanelBusy] = useState(false);
 
@@ -84,21 +93,11 @@ export default function Tickets() {
     { title: [maxLen(DISCORD.EMBED_TITLE)], text: [maxLen(DISCORD.EMBED_DESC)] },
   );
   const catv = useValidation(
-    { label: catLabel },
-    { label: [required("Bitte einen Namen für das Thema angeben."), maxLen(100)] },
+    { label: catLabel, emoji: catEmoji },
+    { label: [required("Bitte einen Namen für das Thema angeben."), maxLen(100)], emoji: [emoji()] },
   );
 
-  useEffect(() => {
-    if (data) {
-      setSupportRole(data.support_role_id ?? "");
-      setLogChannel(data.log_channel_id ?? "");
-      setTitle(data.title);
-      setText(data.text);
-      setPanelChannel(data.panel_channel_id ?? "");
-    }
-  }, [data]);
-
-  if (loading || !data) return <Spinner />;
+  if (!data) return <LoadState error={error} onRetry={reload} />;
 
   async function saveConfig() {
     if (!cfgv.validateAll()) return;
@@ -110,6 +109,8 @@ export default function Tickets() {
         title,
         text,
       });
+      config.saved(config.values);
+      patch({ support_role_id: supportRole || null, log_channel_id: logChannel || null, title, text });
       push("ok", "Einstellungen gespeichert.");
       reload();
     } catch (err) {
@@ -124,6 +125,11 @@ export default function Tickets() {
     setPanelBusy(true);
     try {
       await api.post(`/api/g/${gid}/tickets/panel`, { channel_id: panelChannel });
+      panel.saved(panel.values);
+      patch({
+        enabled: true, panel_channel_id: panelChannel,
+        panel_channel_name: data?.channels.find((c) => c.id === panelChannel)?.name ?? null,
+      });
       push("ok", "Ticket-Panel gepostet — das System ist aktiv.");
       reload();
     } catch (err) {
@@ -204,7 +210,7 @@ export default function Tickets() {
             <select
               className="field"
               value={panelChannel}
-              onChange={(e) => setPanelChannel(e.target.value)}
+              onChange={(e) => panel.set({ panelChannel: e.target.value })}
               onBlur={pv.blur("channel_id")}
             >
               <option value="">— Channel wählen —</option>
@@ -309,18 +315,22 @@ export default function Tickets() {
         <div className="grid gap-5 sm:grid-cols-2">
           <label className="flex flex-col gap-2 label">
             Support-Rolle (wird gepingt)
-            <select className="field" value={supportRole} onChange={(e) => setSupportRole(e.target.value)}>
+            <select className="field" value={supportRole} onChange={(e) => config.set({ supportRole: e.target.value })}>
               <option value="">— keine —</option>
               {data.roles.map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.name}
                 </option>
               ))}
+              {/* Per /ticket gesetzte Integrations-Rollen oder gelöschte Rollen fehlen in der Liste. */}
+              {supportRole && !data.roles.some((r) => r.id === supportRole) && (
+                <option value={supportRole}>Rolle {supportRole} (nicht in der Liste)</option>
+              )}
             </select>
           </label>
           <label className="flex flex-col gap-2 label">
             Log-Channel (Transcripts)
-            <select className="field" value={logChannel} onChange={(e) => setLogChannel(e.target.value)}>
+            <select className="field" value={logChannel} onChange={(e) => config.set({ logChannel: e.target.value })}>
               <option value="">— kein Logging —</option>
               {data.channels.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -335,7 +345,7 @@ export default function Tickets() {
           <input
             className="field"
             value={title}
-            onChange={(e) => setTitle(e.target.value)}
+            onChange={(e) => config.set({ title: e.target.value })}
             onBlur={cfgv.blur("title")}
             placeholder={data.default_title}
           />
@@ -344,7 +354,7 @@ export default function Tickets() {
           <textarea
             className="field min-h-[90px] resize-y font-sans"
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => config.set({ text: e.target.value })}
             onBlur={cfgv.blur("text")}
             placeholder={data.default_text}
           />
@@ -394,13 +404,14 @@ export default function Tickets() {
 
         <div className="eyebrow mb-2">Thema hinzufügen</div>
         <div className="grid gap-3 sm:grid-cols-[80px_1fr]">
-          <Field label="Emoji">
+          <Field label="Emoji" error={catv.showError("emoji")}>
             <input
               className="field"
               value={catEmoji}
               onChange={(e) => setCatEmoji(e.target.value)}
+              onBlur={catv.blur("emoji")}
               placeholder="🎫"
-              maxLength={32}
+              maxLength={64}
             />
           </Field>
           <Field label="Thema-Name" required error={catv.showError("label")}>

@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
+
 from cogs.moderation import (
     AUTO_MOD_DEFAULTS,
     AutomodState,
@@ -67,6 +69,18 @@ def test_contains_mass_mention_detects_everyone_and_here_case_insensitive():
     assert contains_mass_mention("@everyone!") is True
     assert contains_mass_mention("hello everyone") is False
     assert contains_mass_mention("email@everyone.example") is False
+
+
+@pytest.mark.parametrize("text", [
+    "**@everyone**", "(@everyone)", "||@everyone||", "Hallo!@everyone", '"@here"', "__@everyone__", "_@here_",
+])
+def test_contains_mass_mention_detects_pings_next_to_punctuation(text):
+    assert contains_mass_mention(text) is True
+
+
+@pytest.mark.parametrize("text", ["info@here.example", "@everyones", "@here_we_go", "Schreib nie `@everyone`!"])
+def test_contains_mass_mention_ignores_other_words(text):
+    assert contains_mass_mention(text) is False
 
 
 def test_automod_state_flags_repeated_identical_message_in_window():

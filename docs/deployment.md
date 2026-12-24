@@ -41,6 +41,11 @@ Domain aktivieren. Im Discord Developer Portal den Redirect
 `https://deine-domain.example/callback` eintragen. Weitere Variablen, Intents und
 Berechtigungen: [Einrichtung](setup.md) und [`.env.example`](../.env.example).
 
+`WEB_TRUSTED_PROXIES` legt fest, wie viele eigene Reverse-Proxys vor dem Panel
+stehen. Danach bestimmt das Rate-Limit die Adresse des Besuchers. Der Standard `1`
+passt für CapRover. Liegt zusätzlich ein Proxy wie Cloudflare davor, `2` eintragen,
+sonst teilen sich alle Besucher ein gemeinsames Limit. Ohne Proxy `0` setzen.
+
 Für Twitch Live werden `TWITCH_CLIENT_ID` und `TWITCH_CLIENT_SECRET` benötigt.
 Für den Chatbot sind weitere Schlüssel und der Twitch-Redirect nötig; siehe
 [Twitch-Chatbot](twitch-chat.md). Den `TWITCH_TOKEN_KEY` über Deployments hinweg
@@ -141,14 +146,23 @@ bash scripts/backup_db.sh /pfad/zur/bot.db /pfad/zu/backups
 ```
 
 Das Skript liegt im Repository, nicht im Produktiv-Image. Es nutzt die
-SQLite-Backup-API, prüft die Sicherung und erzeugt ein Archiv mit `bot.db` und
-`MANIFEST.txt`. Standardziel: `backups/YYYY-MM-DD/HH-MM-SS/`.
+SQLite-Backup-API, prüft die Kopie mit `PRAGMA integrity_check` und erzeugt ein
+Archiv mit `bot.db` und `MANIFEST.txt`. Ist die Datenbank beschädigt, bricht es mit
+einer Fehlermeldung ab und legt kein Archiv an. Standardziel im Projektordner:
+`backups/YYYY-MM-DD/HH-MM-SS/`. Relative Pfade gelten ab dem Ordner, in dem du das
+Skript aufrufst.
 
 **Dieses Skript sichert ausschließlich die Datenbank.** Für eine vollständige
 Wiederherstellung zusätzlich `static/`, gegebenenfalls `config.json` sowie die
 Umgebungsvariablen und den Twitch-Verschlüsselungsschlüssel separat sichern.
 
-Zum Wiederherstellen den Bot stoppen, den aktuellen Stand sichern und die
-Datenbank aus dem Backup zurückkopieren. Veraltete WAL-/SHM-Dateien der ersetzten
-Datenbank vorher zusammen mit dem alten Stand beiseitelegen. Danach den Bot
-starten und prüfen. Code-Rollbacks stellen die Datenbank nicht automatisch zurück.
+### Backup wiederherstellen
+
+1. Den Bot stoppen (in CapRover die Instanzen auf `0` setzen).
+2. `bot.db`, `bot.db-wal` und `bot.db-shm` aus dem Datenordner an einen anderen Ort
+   verschieben. Bleibt die alte `bot.db-wal` liegen, schreibt SQLite beim Start deren
+   Stand über das Backup, ohne einen Fehler zu melden.
+3. Die `bot.db` aus dem Archiv in den Datenordner kopieren.
+4. Den Bot starten und Coins, Karten und Einstellungen prüfen.
+
+Code-Rollbacks stellen die Datenbank nicht automatisch zurück.

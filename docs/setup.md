@@ -22,7 +22,7 @@ Pro Server gespeichert werden:
 - Rollen
 - WebPanel-/Feature-Einstellungen
 - getrackte Spiele
-- Ticket-Konfiguration
+- Ticket-Konfiguration und Transcripts (kopierte Anhänge liegen unter `static/transcripts/`)
 - Audit-/Welcome-/Boost-/ReactionRole-Einstellungen
 
 ## Voraussetzungen lokal
@@ -62,12 +62,14 @@ npm run build
 6. Unter OAuth2 → URL Generator:
    - Scopes: `bot`, `applications.commands`
    - Bot Permissions mindestens:
-     - Send Messages
+     - View Channels, Send Messages, Embed Links und Read Message History
      - Manage Messages
      - Use Application Commands
-     - Manage Roles, falls Reaction Roles/Auto-Rollen genutzt werden
-     - Manage Channels und Move Members für das Join-to-Create-Voice-System
-     - Manage Threads/Create Private Threads für Tickets
+     - Manage Roles und Add Reactions, falls Reaction Roles/Auto-Rollen genutzt werden
+     - Connect, Manage Channels, Move Members und Manage Roles für das Join-to-Create-Voice-System
+       (ohne Manage Roles entstehen Channels, aber Sperren, Verstecken und Freigeben schlagen fehl)
+     - Create Private Threads, Send Messages in Threads und Manage Threads für Tickets
+     - Ban Members, falls der Honeypot bannen soll
 
 ## Konfiguration
 
@@ -103,7 +105,7 @@ CARD_IMAGE_MAX_BYTES=6291456
 
 `GUILD_ID` ist optional. Wenn gesetzt, werden Slash-Commands sofort auf diesem Server synchronisiert. Ohne `GUILD_ID` synchronisiert Discord global, was bis zu etwa einer Stunde dauern kann.
 
-Hochgeladene Sammel- und Yami-Karten werden automatisch als kompakte WebP-Dateien gespeichert. Zu große Bilder werden verkleinert, lange Animationen auf höchstens 80 Frames begrenzt und Animationen über dem Dateilimit als schnelles Standbild abgelegt. Beim ersten Start nach dem Update migriert der Bot vorhandene lokale PNG-, JPEG-, GIF- und übergroße WebP-Karten unter `/data/static/` und aktualisiert deren URLs in der Datenbank. Die `CARD_IMAGE_*`-Variablen sind optional; ohne Einträge gelten die oben gezeigten Standardwerte.
+Hochgeladene Sammel- und Yami-Karten werden automatisch als kompakte WebP-Dateien gespeichert. Zu große Bilder werden verkleinert, lange Animationen auf höchstens 80 Frames begrenzt und Animationen über dem Dateilimit als schnelles Standbild abgelegt. Originale über 50 Megapixel, mit mehr als 1500 Einzelbildern oder mit insgesamt über 800 Megapixeln in allen Einzelbildern lehnt das Panel ab. Beim ersten Start nach dem Update migriert der Bot vorhandene lokale PNG-, JPEG-, GIF- und übergroße WebP-Karten unter `/data/static/` und aktualisiert deren URLs in der Datenbank. Die `CARD_IMAGE_*`-Variablen sind optional; ohne Einträge gelten die oben gezeigten Standardwerte.
 
 ## WebPanel/OAuth
 
@@ -125,7 +127,15 @@ Zugriff im Admin-Panel bekommt, wer auf einem Server mit dem Bot die Berechtigun
 
 Karten, Coins und Inventare gelten auf allen Servern. Nur die Discord-User-IDs in `WEB_OWNER_IDS` dürfen sie ändern: Karten anlegen, bearbeiten, löschen und vergeben (Panel, `/gamereward addcard`, `removecard`, `givecard`, `/yamicard add`, `remove`), Guthaben ändern (auch `/level coins`) und fremde Inventarkarten löschen. Bei leerer Liste sind diese Aktionen gesperrt. Normale Admins können Karten weiterhin ansehen und serverbezogene Funktionen nutzen.
 
-Reaction Roles, Auto-Rollen und die LFG-Rolle kann nur einrichten, wer selbst „Rollen verwalten“ hat, und nur für Rollen unter der eigenen höchsten Rolle.
+Reaction Roles, Auto-Rollen und die LFG-Rolle kann nur einrichten, wer selbst „Rollen verwalten“ hat, und nur für Rollen unter der eigenen höchsten Rolle. Rollen mit Verwaltungs- oder Moderationsrechten vergibt der Bot nie automatisch, auch nicht über ältere Einträge.
+
+Der Bot tut nichts, was der Admin selbst nicht dürfte. Im Panel brauchst du deshalb zusätzlich:
+
+- „Kanäle verwalten“ für die Voice-Einstellungen
+- „Mitglieder bannen“, um einen Honeypot mit Ban einzuschalten
+- Schreibrechte im Ziel-Channel für Ankündigungen; Rollen pingt nur, wer sie dort selbst erwähnen darf
+
+Booster gelten auf allen Servern. Kürzere Intervalle als 30 Minuten oder mehr als 12 Booster pro Tag wirken deshalb nur auf Servern, deren Besitzer in `WEB_OWNER_IDS` steht.
 
 ## Lokal starten
 

@@ -1,12 +1,12 @@
 import { useMemo, useState } from "react";
-import { Link, Navigate, useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { motion } from "motion/react";
-import { useAuth } from "../lib/auth";
 import { useApiData } from "../lib/useApiData";
 import { Avatar } from "../components/ui/Avatar";
 import { ThemeToggle } from "../components/ui/ThemeToggle";
 import { Icon } from "../components/Icon";
-import { EmptyState, Spinner } from "../components/common";
+import { EmptyState } from "../components/common";
+import { LoadState } from "../components/LoadState";
 
 
 type Progress = { current: number; target: number; percent: number };
@@ -114,8 +114,7 @@ function AchievementCard({ item, index }: { item: Achievement; index: number }) 
 
 export default function Achievements() {
   const { gid } = useParams();
-  const { me, loading: authLoading } = useAuth();
-  const { data, loading } = useApiData<AchievementData>(`/api/u/${gid}/achievements`);
+  const { data, error, reload } = useApiData<AchievementData>(`/api/u/${gid}/achievements`);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const people = data ? [data.user, ...data.friends] : [];
@@ -128,9 +127,7 @@ export default function Achievements() {
     return [...groups.entries()];
   }, [selected]);
 
-  if (authLoading || loading) return <Spinner />;
-  if (!me?.authenticated) return <Navigate to="/" replace />;
-  if (!data || !selected) return <Spinner />;
+  if (!data || !selected) return <LoadState error={error} onRetry={reload} />;
 
   const total = selected.achievements.length;
   const percent = total ? Math.round((selected.unlocked_count / total) * 100) : 0;

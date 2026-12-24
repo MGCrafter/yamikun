@@ -1,67 +1,71 @@
-import { useCallback, useEffect, useState } from "react";
-import { api } from "./api";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useToast } from "../components/ui/Toast";
+import { api, errText } from "./api";
 
-// Modulweiter Cache + In-Flight-Dedup. Verhindert, dass jeder Routenwechsel
-// denselben Endpunkt neu lädt und dass parallele Mounts denselben Request
-// mehrfach abschicken (stale-while-revalidate).
-type CacheEntry = { data: unknown };
-const cache = new Map<string, CacheEntry>();
-const inflight = new Map<string, Promise<unknown>>();
+// Modulweiter Zwischenspeicher je Pfad (stale-while-revalidate): Beim Öffnen
+// einer Seite erscheinen sofort die letzten Daten, im Hintergrund wird geprüft.
+// `error` ist nur gesetzt, solange es keine Daten gibt.
+type Entry = { data: unknown; error: unknown };
+const EMPTY: Entry = { data: null, error: null };
 
-function fetchDedup(path: string): Promise<unknown> {
-  const existing = inflight.get(path);
-  if (existing) return existing;
-  const p = api
-    .get(path)
-    .then((d) => {
-      cache.set(path, { data: d });
-      return d;
-    })
-    .finally(() => inflight.delete(path));
-  inflight.set(path, p);
-  return p;
+const entries = new Map<string, Entry>();
+const listeners = new Map<string, Set<() => void>>();
+// Nur die jüngste Anfrage je Pfad zählt; ältere Antworten werden verworfen.
+const latest = new Map<string, symbol>();
+
+const read = (path: string) => entries.get(path) ?? EMPTY;
+
+function write(path: string, entry: Entry) {
+  entries.set(path, entry);
+  listeners.get(path)?.forEach((notify) => notify());
 }
 
-// Cache eines Pfads (oder alles) verwerfen – z. B. nach einer Mutation.
-export function invalidate(path?: string) {
-  if (path) cache.delete(path);
-  else cache.clear();
+async function load(path: string, onRefreshError: (error: unknown) => void) {
+  const request = Symbol(path);
+  latest.set(path, request);
+  if (read(path).error) write(path, EMPTY); // Fehleransicht → Ladeanzeige
+  try {
+    const data = await api.get(path);
+    if (latest.get(path) === request) write(path, { data, error: null });
+  } catch (error) {
+    if (latest.get(path) !== request) return;
+    if (read(path).data) onRefreshError(error);
+    else write(path, { data: null, error });
+  } finally {
+    if (latest.get(path) === request) latest.delete(path);
+  }
 }
 
-// Lädt einen GET-Endpunkt; liefert Daten, Ladezustand und ein reload().
-// reload() erzwingt einen frischen Request; beim Mount werden gecachte Daten
-// sofort gezeigt und im Hintergrund revalidiert.
-export function useApiData<T>(path: string | null) {
-  const initial = path ? (cache.get(path)?.data as T | undefined) : undefined;
-  const [data, setData] = useState<T | null>(initial ?? null);
-  const [loading, setLoading] = useState(initial === undefined);
-  const [error, setError] = useState<string | null>(null);
+/**
+ * Lädt einen GET-Endpunkt. Solange `data` null ist, zeigt die Seite <LoadState>.
+ * Schlägt nur eine Aktualisierung fehl, bleiben die bisherigen Daten stehen und
+ * ein Hinweis erscheint.
+ */
+export function useApiData<T extends object>(path: string) {
+  const { push } = useToast();
+  const subscribe = useCallback((notify: () => void) => {
+    const set = listeners.get(path) ?? new Set();
+    listeners.set(path, set.add(notify));
+    return () => void set.delete(notify);
+  }, [path]);
+  const { data, error } = useSyncExternalStore(subscribe, () => read(path));
 
-  const load = useCallback(
-    (force: boolean) => {
-      if (!path) return;
-      const hit = cache.get(path);
-      if (hit && !force) {
-        setData(hit.data as T);
-        setLoading(false);
-      } else {
-        setLoading(true);
-      }
-      setError(null);
-      fetchDedup(path)
-        .then((d) => setData(d as T))
-        .catch((e) => {
-          // Bei vorhandenem Cache still revalidieren (alte Daten weiter zeigen).
-          if (!hit) setError((e as { code?: string })?.code ?? "error");
-        })
-        .finally(() => setLoading(false));
-    },
-    [path],
+  /** Holt den aktuellen Stand; die Seite bleibt dabei stehen. */
+  const reload = useCallback(
+    () => load(path, (e) => push("err", `Aktualisieren fehlgeschlagen: ${errText(e)}`)),
+    [path, push],
   );
 
-  useEffect(() => load(false), [load]);
+  /** Trägt gespeicherte Änderungen ein. Noch laufende, ältere Antworten zählen dann nicht mehr. */
+  const patch = useCallback((changes: Partial<T>) => {
+    latest.delete(path);
+    write(path, { data: { ...(read(path).data as T), ...changes }, error: null });
+  }, [path]);
 
-  const reload = useCallback(() => load(true), [load]);
+  useEffect(() => {
+    // Läuft schon eine Anfrage, reicht deren Antwort.
+    if (!latest.has(path)) void reload();
+  }, [path, reload]);
 
-  return { data, loading, error, reload };
+  return { data: data as T | null, error, reload, patch };
 }

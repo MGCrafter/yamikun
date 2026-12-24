@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { motion } from "motion/react";
 import { useApiData } from "../lib/useApiData";
@@ -7,8 +7,10 @@ import { useAuth } from "../lib/auth";
 import { useToast } from "../components/ui/Toast";
 import { ImageDropzone } from "../components/ui/ImageDropzone";
 import { Icon } from "../components/Icon";
-import { PageHeader, Panel, InfoBanner, Spinner } from "../components/common";
+import { PageHeader, Panel, InfoBanner } from "../components/common";
+import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
+import { knownId, useServerForm } from "../lib/useServerForm";
 import { useValidation } from "../lib/useValidation";
 import { DiscordMarkdown } from "../components/DiscordMarkdown";
 import { required, maxLen, httpUrl, DISCORD } from "../lib/validators";
@@ -32,17 +34,21 @@ const PLACEHOLDER_HELP: Record<string, string> = {
   "{boostCount}": "Boost-Anzahl",
 };
 
+const read = (d: BoostData | null) => ({
+  enabled: d?.enabled ?? false,
+  mention: d?.mention ?? true,
+  channelId: knownId(d?.channels, d?.channel_id),
+  message: d?.message ?? "",
+});
+
 export default function Boost() {
   const { gid } = useParams();
   const { me } = useAuth();
   const { push } = useToast();
-  const { data, loading } = useApiData<BoostData>(`/api/g/${gid}/boost`);
+  const { data, error, reload, patch } = useApiData<BoostData>(`/api/g/${gid}/boost`);
 
-  const [enabled, setEnabled] = useState(false);
-  const [mention, setMention] = useState(true);
-  const [channelId, setChannelId] = useState("");
-  const [message, setMessage] = useState("");
-  const [image, setImage] = useState<string | null>(null);
+  const form = useServerForm(data, read);
+  const { enabled, mention, channelId, message } = form.values;
   const [urlInput, setUrlInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [imgBusy, setImgBusy] = useState(false);
@@ -61,17 +67,8 @@ export default function Boost() {
     { url: [required("Bitte eine Bild-URL angeben."), httpUrl()] },
   );
 
-  useEffect(() => {
-    if (data) {
-      setEnabled(data.enabled);
-      setMention(data.mention);
-      setChannelId(data.channel_id ?? "");
-      setMessage(data.message);
-      setImage(data.image);
-    }
-  }, [data]);
-
-  if (loading || !data) return <Spinner />;
+  if (!data) return <LoadState error={error} onRetry={reload} />;
+  const image = data.image;
 
   const serverName = me?.guilds?.find((g) => g.id === gid)?.name ?? "Dein Server";
   const preview = message
@@ -84,12 +81,12 @@ export default function Boost() {
   function insert(token: string) {
     const ta = taRef.current;
     if (!ta) {
-      setMessage((m) => m + token);
+      form.set((v) => ({ message: v.message + token }));
       return;
     }
     const start = ta.selectionStart;
     const end = ta.selectionEnd;
-    setMessage((m) => m.slice(0, start) + token + m.slice(end));
+    form.set((v) => ({ message: v.message.slice(0, start) + token + v.message.slice(end) }));
     requestAnimationFrame(() => {
       ta.focus();
       ta.selectionStart = ta.selectionEnd = start + token.length;
@@ -101,6 +98,8 @@ export default function Boost() {
     setBusy(true);
     try {
       await api.post(`/api/g/${gid}/boost`, { enabled, channel_id: channelId, message, mention });
+      form.saved(form.values);
+      patch({ enabled, channel_id: channelId || null, message, mention });
       push("ok", "Boost-Nachricht gespeichert.");
     } catch (err) {
       push("err", errText(err));
@@ -115,7 +114,7 @@ export default function Boost() {
     setImgBusy(true);
     try {
       const r = await api.upload(`/api/g/${gid}/boost/upload`, form);
-      setImage(r.url);
+      patch({ image: r.url });
       push("ok", "Banner hochgeladen.");
     } catch (err) {
       push("err", errText(err));
@@ -125,12 +124,12 @@ export default function Boost() {
   }
 
   async function applyUrl() {
-    if (!uv.validateAll()) return;
+    if (imgBusy || !uv.validateAll()) return;
     const u = urlInput.trim();
     setImgBusy(true);
     try {
       await api.post(`/api/g/${gid}/boost/image`, { url: u });
-      setImage(u);
+      patch({ image: u });
       setUrlInput("");
       push("ok", "Bild über URL gesetzt.");
     } catch (err) {
@@ -144,7 +143,7 @@ export default function Boost() {
     setImgBusy(true);
     try {
       await api.post(`/api/g/${gid}/boost/image`, { url: "" });
-      setImage(null);
+      patch({ image: null });
       push("ok", "Banner entfernt.");
     } catch (err) {
       push("err", errText(err));
@@ -169,7 +168,7 @@ export default function Boost() {
               <span className="block text-sm text-muted">Boost-Nachricht im gewählten Channel posten.</span>
             </span>
             <label className="switch">
-              <input type="checkbox" checked={enabled} onChange={() => setEnabled((v) => !v)} />
+              <input type="checkbox" checked={enabled} onChange={() => form.set({ enabled: !enabled })} />
               <span className="track" />
               <span className="thumb" />
             </label>
@@ -181,7 +180,7 @@ export default function Boost() {
               <span className="block text-sm text-muted">Das Mitglied in der Nachricht direkt pingern.</span>
             </span>
             <label className="switch">
-              <input type="checkbox" checked={mention} onChange={() => setMention((v) => !v)} />
+              <input type="checkbox" checked={mention} onChange={() => form.set({ mention: !mention })} />
               <span className="track" />
               <span className="thumb" />
             </label>
@@ -191,7 +190,7 @@ export default function Boost() {
             <select
               className="field"
               value={channelId}
-              onChange={(e) => setChannelId(e.target.value)}
+              onChange={(e) => form.set({ channelId: e.target.value })}
               onBlur={v.blur("channel_id")}
             >
               <option value="">— kein Channel —</option>
@@ -216,14 +215,14 @@ export default function Boost() {
               ref={taRef}
               className="field min-h-[110px] resize-y font-sans"
               value={message}
-              onChange={(e) => setMessage(e.target.value)}
+              onChange={(e) => form.set({ message: e.target.value })}
               onBlur={v.blur("message")}
               placeholder={data.default_message}
             />
           </Field>
 
           <div className="mt-4 flex items-center justify-between gap-3">
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setMessage(data.default_message)}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => form.set({ message: data.default_message })}>
               Standardtext einsetzen
             </button>
             <button className="btn-primary" onClick={save} disabled={busy || !v.isValid}>
@@ -235,7 +234,7 @@ export default function Boost() {
         {/* Live-Vorschau (Discord Boost Card) */}
         <Panel title="Live-Vorschau">
           <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="dc-preview">
-            <div className="dc-banner" style={image ? { backgroundImage: `url(${image})` } : undefined} />
+            <div className="dc-banner" style={image ? { backgroundImage: `url(${JSON.stringify(image)})` } : undefined} />
             <div className="dc-body">
               <div className="grid h-[54px] w-[54px] place-items-center rounded-2xl bg-gradient-to-br from-accent to-violet text-xl font-bold text-accent-ink dc-av">
                 B

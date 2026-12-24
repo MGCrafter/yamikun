@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import random
 import re
@@ -17,6 +18,8 @@ from cogs.slots import PAYOUTS, DISPLAY, BASE_COPY
 from cogs.social import friend_level
 from twitch_chat.store import Store
 from twitch_chat.custom import BUILTIN_NAMES, permitted, render_response
+
+logger = logging.getLogger("oaken-tower-bot")
 
 SOCIAL = {"hug": "umarmt", "pat": "tätschelt", "kiss": "küsst", "slap": "gibt eine spielerische Ohrfeige an", "highfive": "gibt ein High-Five an"}
 ALIASES = {"balance": "coins", "cf": "coinflip", "bj": "blackjack", "top": "leaderboard", "commands": "help",
@@ -82,12 +85,14 @@ class Engine:
         return row[0] if row else 0
 
     def money(self, cid: str, uid: str, delta: int):
+        # Nur Abbuchungen brauchen Deckung. Eine Gutschrift darf nie scheitern, auch
+        # nicht bei negativem Kontostand: Daily, Auszahlung und Erstattung hängen daran.
         link = self.linked(uid)
         if link:
             self.db.execute("INSERT OR IGNORE INTO levels(guild_id,user_id) VALUES(0,?)", (link[0],))
-            cur = self.db.execute("UPDATE levels SET coins=coins+? WHERE guild_id=0 AND user_id=? AND coins+?>=0", (delta, link[0], delta))
+            cur = self.db.execute("UPDATE levels SET coins=coins+? WHERE guild_id=0 AND user_id=? AND (?>=0 OR coins+?>=0)", (delta, link[0], delta, delta))
         else:
-            cur = self.db.execute("UPDATE twitch_chat_wallets SET coins=coins+? WHERE channel_id=? AND user_id=? AND coins+?>=0", (delta, cid, uid, delta))
+            cur = self.db.execute("UPDATE twitch_chat_wallets SET coins=coins+? WHERE channel_id=? AND user_id=? AND (?>=0 OR coins+?>=0)", (delta, cid, uid, delta, delta))
         if not cur.rowcount:
             raise CommandError("Dafür reichen deine Coins nicht. Deine Daily-Coins erhältst du automatisch beim Schreiben, sobald sie wieder verfügbar sind.")
 
@@ -580,11 +585,31 @@ class Engine:
             for row in self.db.execute("SELECT * FROM twitch_chat_duels").fetchall():
                 if row["expires"] > now and row["channel_id"] != channel_id:
                     continue
-                if row["state"]:
-                    self.settle_duel(dict(row), json.loads(row["state"]))
-                else:
-                    self.money(row["channel_id"], row["challenger"], row["bet"])
-                    self.db.execute("DELETE FROM twitch_chat_duels WHERE channel_id=? AND challenger=?", (row["channel_id"], row["challenger"]))
+                self.expire_one(self.expire_duel, row)
             for row in self.db.execute("SELECT * FROM twitch_chat_games").fetchall():
                 if row["expires"] <= now or row["channel_id"] == channel_id:
-                    self.settle(row["channel_id"], row["user_id"], json.loads(row["state"]))
+                    self.expire_one(self.expire_hand, row)
+
+    def expire_one(self, action, row):
+        """Eine defekte Runde darf die übrigen und den Abgleich danach nicht aufhalten."""
+        self.db.execute("SAVEPOINT expire")
+        try:
+            action(row)
+        except Exception:
+            self.db.execute("ROLLBACK TO expire")
+            logger.exception("Twitch-Chat: Runde konnte nicht beendet werden (channel=%s, user=%s).", row["channel_id"], row[1])
+        finally:
+            self.db.execute("RELEASE expire")
+
+    def expire_duel(self, row):
+        if row["state"]:
+            self.settle_duel(dict(row), json.loads(row["state"]))
+        else:
+            self.money(row["channel_id"], row["challenger"], row["bet"])
+            self.db.execute("DELETE FROM twitch_chat_duels WHERE channel_id=? AND challenger=?", (row["channel_id"], row["challenger"]))
+
+    def expire_hand(self, row):
+        game = json.loads(row["state"])
+        # Duell-Runden rechnet expire_duel ab; hier steht nur ein Verweis darauf.
+        if "duel" not in game:
+            self.settle(row["channel_id"], row["user_id"], game)

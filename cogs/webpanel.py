@@ -38,7 +38,7 @@ import discord
 from aiohttp import web
 from discord.ext import commands
 
-from cogs.gamecards import RARITIES, RARITY_ORDER, _slug
+from cogs.gamecards import RARITIES, RARITY_ORDER, _slug, reward_limits
 from cogs.booster import _slug as _yami_slug, resolve_booster_emoji
 from cogs.welcome import DEFAULT_WELCOME
 from cogs.boostnotify import DEFAULT_BOOST
@@ -47,6 +47,7 @@ from cogs.leveling import LEVELUP_PLACEHOLDERS
 from cogs.achievements import friend_achievement_payload, user_achievement_payload
 from cogs.audit import CATEGORIES as AUDIT_CATEGORIES
 from cogs.fusion import fuse_game, fuse_yami, fusable_counts, FUSABLE
+from cogs.moderation import arms_banning_honeypot
 from cogs.permissions import global_owner_ids, role_grant_error
 
 from webpanel.constants import (
@@ -61,6 +62,7 @@ from webpanel.constants import (
     IMAGE_MIME as _IMAGE_MIME,
     MAX_UPLOAD,
     MSG_MAX,
+    NAME_MAX,
     NICK_MAX,
     PLACEHOLDER_HTML,
     SCOPE,
@@ -81,8 +83,10 @@ from webpanel.helpers import (
     rarity_label as _rarity_label,
 )
 from webpanel.images import (
+    ImageRejected,
     card_image_needs_optimization,
     optimize_existing_card_image,
+    run_image_job,
     save_card_upload,
 )
 from webpanel.middleware import (
@@ -168,6 +172,30 @@ class WebPanelCog(commands.Cog):
         if all(self._local_card_image_path(card[3]) != path for card in cards):
             path.unlink(missing_ok=True)
 
+    def _card_upload(self, data) -> web.FileField:
+        """Bildfeld eines Karten-Uploads oder ein Fehler, falls es fehlt."""
+        field = data.get("image")
+        if not isinstance(field, web.FileField):
+            raise self._err(web.HTTPBadRequest, "noimg")
+        if Path(field.filename or "").suffix.lower() not in ALLOWED_EXT:
+            raise self._err(web.HTTPBadRequest, "type")
+        return field
+
+    async def _save_card_image(self, field: web.FileField, folder: str, card_id: str) -> str:
+        """Speichert ein neues Kartenbild und liefert seine URL.
+
+        Jedes Bild bekommt einen eigenen Dateinamen. So bleibt das alte Bild erhalten, bis
+        die Datenbank umgestellt ist, und Browser und Discord zeigen kein altes aus dem Cache.
+        """
+        stem = f"{card_id[:150]}-{secrets.token_hex(4)}"
+        try:
+            dest = await run_image_job(
+                lambda: save_card_upload(field.file.read(), "", STATIC_DIR / folder, stem)
+            )
+        except ImageRejected as exc:
+            raise self._err(web.HTTPBadRequest, exc.code)
+        return f"{self.base_url}/static/{folder}/{dest.name}"
+
     async def _optimize_existing_card_images(self) -> int:
         """Migriert alte lokale PNG/JPEG/GIF-Karten einmalig zu kleinen WebPs."""
         optimized: dict[Path, str] = {}
@@ -176,16 +204,18 @@ class WebPanelCog(commands.Cog):
         async def optimized_url(url: str | None) -> str | None:
             nonlocal changed
             path = self._local_card_image_path(url)
-            if path is None or not path.is_file():
-                return url
+            # Zuerst nachsehen: Nach der Umwandlung gibt es die alte Datei nicht mehr,
+            # weitere Karten mit demselben Bild brauchen trotzdem die neue URL.
             if path in optimized:
                 return optimized[path]
+            if path is None or not path.is_file():
+                return url
             try:
-                needs_optimization = await asyncio.to_thread(card_image_needs_optimization, path)
+                needs_optimization = await run_image_job(card_image_needs_optimization, path)
                 if not needs_optimization:
                     return url
-                dest = await asyncio.to_thread(optimize_existing_card_image, path)
-            except (OSError, ValueError) as exc:
+                dest = await run_image_job(optimize_existing_card_image, path)
+            except Exception as exc:  # noqa: BLE001 - ein defektes Bild darf die übrigen nicht aufhalten
                 logger.warning("Kartenbild konnte nicht optimiert werden (%s): %s", path, exc)
                 return url
             relative = dest.relative_to(STATIC_DIR.resolve()).as_posix()
@@ -194,14 +224,17 @@ class WebPanelCog(commands.Cog):
             changed += 1
             return new_url
 
-        for card_id, name, rarity, url, game in self.db.list_custom_cards(0):
+        # Nur das Bild tauschen: Karten können währenddessen umbenannt oder gelöscht werden.
+        for card_id, _name, _rarity, url, _game in self.db.list_custom_cards(0):
             new_url = await optimized_url(url)
             if new_url != url:
-                self.db.add_custom_card(0, card_id, name, rarity, new_url, game or "")
-        for card_id, name, rarity, url in self.db.list_server_cards(0):
+                self.db.set_custom_card_image(card_id, url, new_url)
+        for card_id, _name, _rarity, url in self.db.list_server_cards(0):
             new_url = await optimized_url(url)
             if new_url != url:
-                self.db.add_server_card(0, card_id, name, rarity, new_url)
+                self.db.set_server_card_image(card_id, url, new_url)
+        for new_url in optimized.values():
+            self._remove_card_image(new_url)  # greift nur, wenn keine Karte es mehr nutzt
         return changed
 
     # --- Lifecycle ------------------------------------------------------------
@@ -237,7 +270,9 @@ class WebPanelCog(commands.Cog):
         self._twitch_panel.register(app)
         register_routes(app, self, static_dir=STATIC_DIR, assets_dir=ASSETS_DIR)
 
-        self._runner = web.AppRunner(app)
+        # OBS-Overlays halten Anfragen bis zu 15 Sekunden offen. So lange darf das Beenden
+        # nicht warten, sonst bricht `docker stop` ab, bevor Discord sauber getrennt ist.
+        self._runner = web.AppRunner(app, shutdown_timeout=2.0)
         await self._runner.setup()
         site = web.TCPSite(self._runner, self.host, self.port)
         await site.start()
@@ -330,9 +365,8 @@ class WebPanelCog(commands.Cog):
         """Prüft Serverrechte bei jedem API-Zugriff neu, nicht nur beim Login."""
         if request.path.startswith(("/api/g/", "/api/u/")):
             sess = self._session(request)
-            gid = request.match_info.get("gid", "")
-            if sess is not None and gid.isascii() and gid.isdigit():
-                await self._refresh_access(sess, int(gid))
+            if sess is not None and "gid" in request.match_info:
+                await self._refresh_access(sess, self._guild_id(request))
         return await handler(request)
 
     async def _refresh_access(self, sess: dict, gid: int) -> None:
@@ -377,14 +411,38 @@ class WebPanelCog(commands.Cog):
         self._member_cache[(guild.id, user_id)] = (now + 60, member)
         return member
 
-    async def _require_role_grant(self, sess: dict, guild: discord.Guild, role: discord.Role) -> None:
-        """Wirft, wenn der eingeloggte Admin diese Rolle nicht selbst vergeben dürfte."""
+    async def _acting_member(self, sess: dict, guild: discord.Guild) -> discord.Member:
         member = await self._live_member(guild, sess["user_id"])
         if member is None:
             raise self._err(web.HTTPForbidden, "forbidden")
-        problem = role_grant_error(guild, member, role)
+        return member
+
+    async def _require_permission(self, sess: dict, guild: discord.Guild, name: str) -> None:
+        """Wirft, wenn dem eingeloggten Admin dieses Recht auf dem Server fehlt."""
+        if not getattr((await self._acting_member(sess, guild)).guild_permissions, name):
+            raise self._err(web.HTTPForbidden, f"needs_{name}")
+
+    async def _writer_permissions(
+        self, sess: dict, guild: discord.Guild, channel: discord.abc.GuildChannel
+    ) -> discord.Permissions:
+        """Rechte des Admins im Zielchannel; wirft, wenn er dort selbst nicht schreiben darf."""
+        permissions = channel.permissions_for(await self._acting_member(sess, guild))
+        if not (permissions.view_channel and permissions.send_messages):
+            raise self._err(web.HTTPForbidden, "channel_forbidden")
+        return permissions
+
+    async def _require_role_grant(self, sess: dict, guild: discord.Guild, role: discord.Role) -> None:
+        """Wirft, wenn der eingeloggte Admin diese Rolle nicht selbst vergeben dürfte."""
+        problem = role_grant_error(guild, await self._acting_member(sess, guild), role)
         if problem:
             raise self._err(web.HTTPForbidden if problem == "role_forbidden" else web.HTTPBadRequest, problem)
+
+    def _guild_id(self, request: web.Request) -> int:
+        """Server-ID aus der URL. Schreibweisen wie „+111“ zählen nicht als ID."""
+        gid = self._parse_id(request.match_info.get("gid"))
+        if gid is None:
+            raise self._err(web.HTTPBadRequest, "bad_guild")
+        return gid
 
     def _require_api(self, request: web.Request) -> dict:
         sess = self._session(request)
@@ -394,10 +452,7 @@ class WebPanelCog(commands.Cog):
 
     def _require_guild_api(self, request: web.Request) -> tuple[dict, int]:
         sess = self._require_api(request)
-        try:
-            gid = int(request.match_info["gid"])
-        except (KeyError, ValueError):
-            raise self._err(web.HTTPBadRequest, "bad_guild")
+        gid = self._guild_id(request)
         if gid not in sess["guilds"]:
             raise self._err(web.HTTPForbidden, "forbidden")
         return sess, gid
@@ -405,10 +460,7 @@ class WebPanelCog(commands.Cog):
     def _require_member_guild_api(self, request: web.Request) -> tuple[dict, int]:
         """Wie _require_guild_api, aber nur Mitgliedschaft nötig (User-Dashboard)."""
         sess = self._require_api(request)
-        try:
-            gid = int(request.match_info["gid"])
-        except (KeyError, ValueError):
-            raise self._err(web.HTTPBadRequest, "bad_guild")
+        gid = self._guild_id(request)
         if gid not in sess.get("member_guilds", {}):
             raise self._err(web.HTTPForbidden, "forbidden")
         return sess, gid
@@ -422,10 +474,50 @@ class WebPanelCog(commands.Cog):
             raise self._err(web.HTTPForbidden, "bad_csrf")
 
     # --- Eingabe-Validierung (serverseitig, ergänzt die Frontend-Prüfung) -----
+    async def _json(self, request: web.Request) -> dict:
+        """JSON-Body als Dict. Alles andere ist ein Fehler der Anfrage, kein Serverfehler."""
+        try:
+            data = await request.json()
+            # Halbe Emojis (einzelne Surrogates) sind gültiges JSON, SQLite lehnt sie aber ab.
+            json.dumps(data, ensure_ascii=False).encode()
+        except (ValueError, LookupError, RecursionError):
+            data = None
+        if not isinstance(data, dict):
+            raise self._err(web.HTTPBadRequest, "bad_request")
+        return data
+
     @staticmethod
     def _field(data: dict, key: str) -> str:
-        """Liefert ein String-Feld aus dem JSON-Body, getrimmt."""
-        return str(data.get(key, "")).strip()
+        """Liefert ein String-Feld aus dem JSON-Body, getrimmt. null zählt als leer."""
+        value = data.get(key)
+        return "" if value is None else str(value).strip()
+
+    @staticmethod
+    def _parse_id(value) -> int | None:
+        """Discord-/Datenbank-ID oder None, wenn der Wert keine sein kann."""
+        raw = str(value)
+        if not (raw.isascii() and raw.isdigit() and len(raw) <= 19):
+            return None
+        number = int(raw)
+        return number if 0 < number < 2**63 else None
+
+    def _id_field(self, data: dict, key: str) -> int | None:
+        """ID-Feld: leer oder "0" = nicht gesetzt, alles andere Ungültige = bad_id."""
+        raw = self._field(data, key)
+        if raw in ("", "0"):
+            return None
+        value = self._parse_id(raw)
+        if value is None:
+            raise self._err(web.HTTPBadRequest, "bad_id")
+        return value
+
+    def _id_list(self, data: dict, key: str) -> list[int]:
+        """ID-Liste; einzelne ungültige Einträge werden ignoriert."""
+        # `or []` fängt auch explizit gesendetes null ab.
+        raw = data.get(key) or []
+        if not isinstance(raw, list):
+            raise self._err(web.HTTPBadRequest, "bad_request")
+        return [value for value in map(self._parse_id, raw) if value is not None]
 
     def _require_fields(self, data: dict, *keys: str) -> None:
         """Wirft 'fields', wenn eines der genannten Pflichtfelder leer ist."""
@@ -664,38 +756,34 @@ class WebPanelCog(commands.Cog):
             raise self._err(web.HTTPBadRequest, "size")
         self._check_csrf(sess, request, data)
         self._require_card_editor(sess)
-        game = str(data.get("game", "")).strip()
-        name = str(data.get("name", "")).strip()
+        game = self._field(data, "game")
+        name = self._field(data, "name")
         rarity = str(data.get("rarity", "common"))
-        field = data.get("image")
         if not game or not name or rarity not in RARITIES:
             raise self._err(web.HTTPBadRequest, "fields")
-        if not isinstance(field, web.FileField):
-            raise self._err(web.HTTPBadRequest, "noimg")
-        ext = Path(field.filename or "").suffix.lower()
-        if ext not in ALLOWED_EXT:
-            raise self._err(web.HTTPBadRequest, "type")
-        card_id = _slug(game, name)
-        if card_id is None:
+        self._require_len(game, NAME_MAX)
+        self._require_len(name, NAME_MAX)
+        field = self._card_upload(data)
+        base_id = _slug(game, name)
+        if base_id is None:
             raise self._err(web.HTTPBadRequest, "name")
-
-        guild_dir = STATIC_DIR / "cards" / str(gid)
-        guild_dir.mkdir(parents=True, exist_ok=True)
-        for old in guild_dir.glob(f"{card_id}.*"):
-            old.unlink(missing_ok=True)
-        dest = save_card_upload(field.file.read(), ext, guild_dir, card_id)
-        ext = dest.suffix.lower()
-
-        url = f"{self.base_url}/static/cards/{gid}/{card_id}{ext}"
+        if self.db.new_custom_card_id(base_id, name, game) is None:
+            raise self._err(web.HTTPConflict, "card_exists")
+        url = await self._save_card_image(field, f"cards/{gid}", base_id)
+        # Erst jetzt festlegen: Während der Umwandlung kann eine gleiche Karte entstanden sein.
+        card_id = self.db.new_custom_card_id(base_id, name, game)
+        if card_id is None:
+            self._remove_card_image(url)
+            raise self._err(web.HTTPConflict, "card_exists")
         self.db.add_custom_card(gid, card_id, name, rarity, url, game)
         return web.json_response({"ok": True, "id": card_id})
 
     async def api_cards_delete(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
         self._require_card_editor(sess)
-        card_id = str(data.get("card_id", ""))
+        card_id = self._field(data, "card_id")
         card = next((c for c in self.db.list_custom_cards(gid) if c[0] == card_id), None)
         if card is None:
             raise self._err(web.HTTPBadRequest, "not_found")
@@ -705,11 +793,11 @@ class WebPanelCog(commands.Cog):
 
     async def api_cards_rename(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
         self._require_card_editor(sess)
-        card_id = str(data.get("card_id", ""))
-        name = str(data.get("newname", "")).strip()[:100]
+        card_id = self._field(data, "card_id")
+        name = self._field(data, "newname")[:100]
         self._require_fields(data, "card_id")
         if not name:
             raise self._err(web.HTTPBadRequest, "fields")
@@ -725,26 +813,17 @@ class WebPanelCog(commands.Cog):
             raise self._err(web.HTTPBadRequest, "size")
         self._check_csrf(sess, request, data)
         self._require_card_editor(sess)
-        card_id = str(data.get("card_id", "")).strip()
-        existing = next((c for c in self.db.list_custom_cards(gid) if c[0] == card_id), None)
-        if existing is None:
+        card_id = self._field(data, "card_id")
+        find = lambda: next((c for c in self.db.list_custom_cards(gid) if c[0] == card_id), None)
+        if find() is None:
             raise self._err(web.HTTPBadRequest, "not_found")
-        _cid, name, rarity, _url, game = existing
-        field = data.get("image")
-        if not isinstance(field, web.FileField):
-            raise self._err(web.HTTPBadRequest, "noimg")
-        ext = Path(field.filename or "").suffix.lower()
-        if ext not in ALLOWED_EXT:
-            raise self._err(web.HTTPBadRequest, "type")
-        guild_dir = STATIC_DIR / "cards" / str(gid)
-        guild_dir.mkdir(parents=True, exist_ok=True)
-        for old in guild_dir.glob(f"{card_id}.*"):
-            old.unlink(missing_ok=True)
-        dest = save_card_upload(field.file.read(), ext, guild_dir, card_id)
-        ext = dest.suffix.lower()
-        # ?v=… als Cache-Buster, damit das neue Bild sofort geladen wird.
-        url = f"{self.base_url}/static/cards/{gid}/{card_id}{ext}?v={int(time.time())}"
-        self.db.add_custom_card(gid, card_id, name, rarity, url, game)
+        url = await self._save_card_image(self._card_upload(data), f"cards/{gid}", card_id)
+        # Neu lesen: Die Karte kann während der Umwandlung geändert oder gelöscht worden sein.
+        card = find()
+        if card is None or not self.db.set_custom_card_image(card_id, card[3], url):
+            self._remove_card_image(url)
+            raise self._err(web.HTTPBadRequest, "not_found")
+        self._remove_card_image(card[3])
         return web.json_response({"ok": True, "url": url})
 
     # --- API: Spiele & Channel ------------------------------------------------
@@ -753,6 +832,8 @@ class WebPanelCog(commands.Cog):
         sess, gid = self._require_guild_api(request)
         games = self.db.list_reward_games_full(gid)  # (g, iv, cap, emoji)
         guild = self.bot.get_guild(gid)
+        if guild is not None:
+            games = [(g, *reward_limits(guild, iv, cap), emoji) for g, iv, cap, emoji in games]
         chan_id = self.db.get_card_channel(gid)
 
         aliases_by_game: dict[str, list[str]] = {}
@@ -781,39 +862,45 @@ class WebPanelCog(commands.Cog):
 
     async def api_games_add(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
-        game = str(data.get("game", "")).strip()
+        game = self._field(data, "game")
         # Leerer Spielname ist ein echter Fehler, kein stilles "ok".
         self._require_fields(data, "game")
+        self._require_len(game, NAME_MAX)
 
         def _intval(key: str, default: int, lo: int, hi: int) -> int:
-            raw = str(data.get(key, "")).strip()
-            return max(lo, min(hi, int(raw))) if raw.lstrip("-").isdigit() else default
+            try:
+                return max(lo, min(hi, int(self._field(data, key))))
+            except ValueError:
+                return default
 
         interval = _intval("interval", 30, 1, 1440)
         cap = _intval("cap", 12, 1, 100)
+        guild = self.bot.get_guild(gid)
+        if guild is not None:
+            interval, cap = reward_limits(guild, interval, cap)
         self.db.add_reward_game(gid, game, interval, cap)
         # Booster-Emote separat setzen (add_reward_game lässt es unangetastet).
-        emoji = str(data.get("emoji", "")).strip().strip(":").strip()
+        emoji = self._field(data, "emoji").strip(":").strip()
         self.db.set_reward_game_emoji(gid, game, emoji or None)
         return web.json_response({"ok": True})
 
     async def api_games_remove(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
-        game = str(data.get("game", "")).strip()
+        game = self._field(data, "game")
         if game:
             self.db.remove_reward_game(gid, game)
         return web.json_response({"ok": True})
 
     async def api_games_alias(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
-        game = str(data.get("game", "")).strip()
-        alias = str(data.get("alias", "")).strip()[:100]
+        game = self._field(data, "game")
+        alias = self._field(data, "alias")[:100]
         if not game or not alias:
             raise self._err(web.HTTPBadRequest, "fields")
         if not self.db.is_reward_game(gid, game):
@@ -825,9 +912,9 @@ class WebPanelCog(commands.Cog):
 
     async def api_games_alias_remove(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
-        alias = str(data.get("alias", "")).strip()
+        alias = self._field(data, "alias")
         if alias:
             self.db.remove_reward_game_alias(gid, alias)
         return web.json_response({"ok": True})
@@ -835,15 +922,15 @@ class WebPanelCog(commands.Cog):
     async def api_games_request(self, request: web.Request) -> web.Response:
         """Nicht-Owner können ein Spiel anfragen; die WebOwner bekommen je eine DM."""
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
         # Owner können Spiele direkt anlegen — für sie ist die Anfrage sinnlos.
         if self._can_edit_cards(sess):
             raise self._err(web.HTTPBadRequest, "already_editor")
         if not self.owner_ids:
             raise self._err(web.HTTPBadRequest, "no_owners")
-        game = str(data.get("game", "")).strip()[:80]
-        note = str(data.get("note", "")).strip()[:300]
+        game = self._field(data, "game")[:80]
+        note = self._field(data, "note")[:300]
         if not game:
             raise self._err(web.HTTPBadRequest, "fields")
         # Cooldown pro User (token-sparsam: bremst DM-Spam an die Owner aus).
@@ -899,14 +986,14 @@ class WebPanelCog(commands.Cog):
     async def api_user_feedback(self, request: web.Request) -> web.Response:
         """User können Bugs melden oder Feature-Wünsche an die WebOwner schicken."""
         sess, gid = self._require_member_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
         if not self.owner_ids:
             raise self._err(web.HTTPBadRequest, "no_owners")
 
-        kind = str(data.get("kind", "")).strip().lower()
-        title = str(data.get("title", "")).strip()[:100]
-        details = str(data.get("details", "")).strip()[:1000]
+        kind = self._field(data, "kind").lower()
+        title = self._field(data, "title")[:100]
+        details = self._field(data, "details")[:1000]
         if kind not in {"bug", "feature"}:
             raise self._err(web.HTTPBadRequest, "bad_kind")
         if not title or not details:
@@ -961,10 +1048,9 @@ class WebPanelCog(commands.Cog):
 
     async def api_set_channel(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
-        raw = str(data.get("channel_id", "")).strip()
-        self.db.set_card_channel(gid, int(raw) if raw.isdigit() else None)
+        self.db.set_card_channel(gid, self._id_field(data, "channel_id"))
         return web.json_response({"ok": True})
 
     # --- API: Yami-Karten -----------------------------------------------------
@@ -985,36 +1071,31 @@ class WebPanelCog(commands.Cog):
             raise self._err(web.HTTPBadRequest, "size")
         self._check_csrf(sess, request, data)
         self._require_card_editor(sess)
-        name = str(data.get("name", "")).strip()
+        name = self._field(data, "name")
         rarity = str(data.get("rarity", "common"))
-        field = data.get("image")
         if not name or rarity not in RARITIES:
             raise self._err(web.HTTPBadRequest, "fields")
-        if not isinstance(field, web.FileField):
-            raise self._err(web.HTTPBadRequest, "noimg")
-        ext = Path(field.filename or "").suffix.lower()
-        if ext not in ALLOWED_EXT:
-            raise self._err(web.HTTPBadRequest, "type")
-        card_id = _yami_slug(name)
-        if card_id is None:
+        self._require_len(name, NAME_MAX)
+        field = self._card_upload(data)
+        base_id = _yami_slug(name)
+        if base_id is None:
             raise self._err(web.HTTPBadRequest, "name")
-
-        yami_dir = STATIC_DIR / "yami"
-        yami_dir.mkdir(parents=True, exist_ok=True)
-        for old in yami_dir.glob(f"{card_id}.*"):
-            old.unlink(missing_ok=True)
-        dest = save_card_upload(field.file.read(), ext, yami_dir, card_id)
-        ext = dest.suffix.lower()
-        url = f"{self.base_url}/static/yami/{card_id}{ext}"
+        if self.db.new_server_card_id(base_id, name) is None:
+            raise self._err(web.HTTPConflict, "card_exists")
+        url = await self._save_card_image(field, "yami", base_id)
+        card_id = self.db.new_server_card_id(base_id, name)
+        if card_id is None:
+            self._remove_card_image(url)
+            raise self._err(web.HTTPConflict, "card_exists")
         self.db.add_server_card(gid, card_id, name, rarity, url)
         return web.json_response({"ok": True, "id": card_id})
 
     async def api_yami_delete(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
         self._require_card_editor(sess)
-        card_id = str(data.get("card_id", ""))
+        card_id = self._field(data, "card_id")
         card = next((c for c in self.db.list_server_cards(gid) if c[0] == card_id), None)
         if card is None:
             raise self._err(web.HTTPBadRequest, "not_found")
@@ -1031,25 +1112,16 @@ class WebPanelCog(commands.Cog):
             raise self._err(web.HTTPBadRequest, "size")
         self._check_csrf(sess, request, data)
         self._require_card_editor(sess)
-        card_id = str(data.get("card_id", "")).strip()
-        existing = next((c for c in self.db.list_server_cards(gid) if c[0] == card_id), None)
-        if existing is None:
+        card_id = self._field(data, "card_id")
+        find = lambda: next((c for c in self.db.list_server_cards(gid) if c[0] == card_id), None)
+        if find() is None:
             raise self._err(web.HTTPBadRequest, "not_found")
-        _cid, name, rarity, _url = existing
-        field = data.get("image")
-        if not isinstance(field, web.FileField):
-            raise self._err(web.HTTPBadRequest, "noimg")
-        ext = Path(field.filename or "").suffix.lower()
-        if ext not in ALLOWED_EXT:
-            raise self._err(web.HTTPBadRequest, "type")
-        yami_dir = STATIC_DIR / "yami"
-        yami_dir.mkdir(parents=True, exist_ok=True)
-        for old in yami_dir.glob(f"{card_id}.*"):
-            old.unlink(missing_ok=True)
-        dest = save_card_upload(field.file.read(), ext, yami_dir, card_id)
-        ext = dest.suffix.lower()
-        url = f"{self.base_url}/static/yami/{card_id}{ext}?v={int(time.time())}"
-        self.db.add_server_card(gid, card_id, name, rarity, url)
+        url = await self._save_card_image(self._card_upload(data), "yami", card_id)
+        card = find()
+        if card is None or not self.db.set_server_card_image(card_id, card[3], url):
+            self._remove_card_image(url)
+            raise self._err(web.HTTPBadRequest, "not_found")
+        self._remove_card_image(card[3])
         return web.json_response({"ok": True, "url": url})
 
     # --- API: Economy ---------------------------------------------------------
@@ -1086,12 +1158,14 @@ class WebPanelCog(commands.Cog):
     async def api_economy_coins(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
         self._require_global_owner(sess)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
+        uid = self._id_field(data, "user_id")
         try:
-            uid = int(str(data.get("user_id", "")).strip())
-            amount = int(str(data.get("amount", "")).strip())
+            amount = int(self._field(data, "amount"))
         except ValueError:
+            raise self._err(web.HTTPBadRequest, "fields")
+        if uid is None:
             raise self._err(web.HTTPBadRequest, "fields")
         # Plausible Grenze gegen Tippfehler/versehentliche Riesenbeträge.
         if abs(amount) > COIN_AMOUNT_MAX:
@@ -1120,9 +1194,8 @@ class WebPanelCog(commands.Cog):
 
     async def api_inventory_user(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        try:
-            uid = int(request.match_info["uid"])
-        except (KeyError, ValueError):
+        uid = self._parse_id(request.match_info.get("uid"))
+        if uid is None:
             raise self._err(web.HTTPBadRequest, "bad_user")
 
         game_cat = {cid: (n, r, u) for cid, n, r, u, _g in self.db.list_custom_cards(gid)}
@@ -1153,13 +1226,12 @@ class WebPanelCog(commands.Cog):
     async def api_inventory_remove(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
         self._require_global_owner(sess)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
-        uid_raw = str(data.get("user_id", "")).strip()
-        card_id = str(data.get("card_id", "")).strip()
+        uid = self._id_field(data, "user_id")
+        card_id = self._field(data, "card_id")
         kind = str(data.get("kind", "game")).strip()
-        if uid_raw.isdigit() and card_id:
-            uid = int(uid_raw)
+        if uid and card_id:
             if kind == "yami":
                 self.db.remove_server_card_owned(gid, uid, card_id)
             else:
@@ -1196,9 +1268,9 @@ class WebPanelCog(commands.Cog):
             })
         return out
 
-    def _requirement_roles(self, guild) -> list[dict]:
+    def _requirement_roles(self, guild, *, managed: bool = False) -> list[dict]:
         """Rollen, die als Voraussetzung wählbar sind: normale Rollen + die
-        Server-Booster-Rolle (managed), aber keine Bot-Integrationsrollen.
+        Server-Booster-Rolle (managed), Bot-Integrationsrollen nur mit ``managed``.
 
         Der Bot vergibt diese Rolle nicht, sondern liest nur die Mitgliedschaft —
         daher ist die Hierarchie egal und auch die Booster-Rolle ist erlaubt.
@@ -1208,7 +1280,7 @@ class WebPanelCog(commands.Cog):
         booster = guild.premium_subscriber_role
         out = []
         for r in sorted(guild.roles, key=lambda r: r.position, reverse=True):
-            if r.is_default() or (r.managed and r != booster):
+            if r.is_default() or (r.managed and not managed and r != booster):
                 continue
             out.append({
                 "id": str(r.id),
@@ -1223,7 +1295,7 @@ class WebPanelCog(commands.Cog):
         bindings = []
         for channel_id, message_id, emoji, role_id, required_role_id in self.db.list_reaction_roles(gid):
             role = guild.get_role(role_id) if guild else None
-            channel = guild.get_channel(channel_id) if guild else None
+            channel = guild.get_channel_or_thread(channel_id) if guild else None
             req_role = guild.get_role(required_role_id) if guild and required_role_id else None
             bindings.append({
                 "channel_id": str(channel_id),
@@ -1252,36 +1324,33 @@ class WebPanelCog(commands.Cog):
 
     async def api_reactionroles_add(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
         guild = self.bot.get_guild(gid)
         if guild is None:
             raise self._err(web.HTTPBadRequest, "no_guild")
-        channel_id = str(data.get("channel_id", "")).strip()
-        message_id = str(data.get("message_id", "")).strip()
-        emoji = str(data.get("emoji", "")).strip()
-        role_id = str(data.get("role_id", "")).strip()
-        required_role_id = str(data.get("required_role_id", "")).strip()
-        if not (channel_id.isdigit() and message_id.isdigit() and role_id.isdigit() and emoji):
+        channel_id = self._id_field(data, "channel_id")
+        message_id = self._id_field(data, "message_id")
+        emoji = self._field(data, "emoji")
+        role_id = self._id_field(data, "role_id")
+        # Optionale Voraussetzungs-Rolle. Leer/0 → keine Voraussetzung.
+        req_id = self._id_field(data, "required_role_id")
+        if not (channel_id and message_id and role_id and emoji):
             raise self._err(web.HTTPBadRequest, "fields")
         # Hierarchie serverseitig prüfen (wie der Slash-Command), damit keine
         # Bindung entsteht, die der Bot zur Laufzeit gar nicht vergeben kann.
-        role = guild.get_role(int(role_id))
+        role = guild.get_role(role_id)
         if role is None:
             raise self._err(web.HTTPBadRequest, "role_unassignable")
         await self._require_role_grant(sess, guild, role)
-        # Optionale Voraussetzungs-Rolle: muss existieren (Hierarchie egal, der Bot
-        # liest sie nur). Leer/0 → keine Voraussetzung.
-        req_id: int | None = None
-        if required_role_id.isdigit() and int(required_role_id):
-            if guild.get_role(int(required_role_id)) is None:
-                raise self._err(web.HTTPBadRequest, "required_role_unknown")
-            req_id = int(required_role_id)
+        # Die Voraussetzungs-Rolle muss existieren. Hierarchie egal, der Bot liest sie nur.
+        if req_id and guild.get_role(req_id) is None:
+            raise self._err(web.HTTPBadRequest, "required_role_unknown")
         cog = self.bot.get_cog("ReactionRolesCog")
         if cog is None:
             raise self._err(web.HTTPBadRequest, "cog_missing")
         try:
-            await cog.bind(guild, int(channel_id), int(message_id), emoji, int(role_id), req_id)
+            await cog.bind(guild, channel_id, message_id, emoji, role_id, req_id)
         except (discord.NotFound, ValueError):
             raise self._err(web.HTTPBadRequest, "message_not_found")
         except discord.Forbidden:
@@ -1292,12 +1361,12 @@ class WebPanelCog(commands.Cog):
 
     async def api_reactionroles_delete(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
-        message_id = str(data.get("message_id", "")).strip()
-        emoji = str(data.get("emoji", "")).strip()
-        if message_id.isdigit() and emoji:
-            self.db.remove_reaction_role(gid, int(message_id), emoji)
+        message_id = self._id_field(data, "message_id")
+        emoji = self._field(data, "emoji")
+        if message_id and emoji:
+            self.db.remove_reaction_role(gid, message_id, emoji)
         return web.json_response({"ok": True})
 
     # --- Willkommensnachrichten -----------------------------------------------
@@ -1319,15 +1388,14 @@ class WebPanelCog(commands.Cog):
 
     async def api_welcome_save(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
-        ch = str(data.get("channel_id", "")).strip()
         enabled = bool(data.get("enabled"))
-        channel_id = int(ch) if ch.isdigit() else None
+        channel_id = self._id_field(data, "channel_id")
         # Aktiviert ohne Channel ergibt keinen Sinn → ablehnen statt still speichern.
         if enabled and channel_id is None:
             raise self._err(web.HTTPBadRequest, "welcome_channel")
-        message = str(data.get("message", "")).strip()
+        message = self._field(data, "message")
         self._require_len(message, MSG_MAX)
         self.db.set_welcome(gid, enabled, channel_id, message or None)
         return web.json_response({"ok": True})
@@ -1359,9 +1427,9 @@ class WebPanelCog(commands.Cog):
     async def api_welcome_image(self, request: web.Request) -> web.Response:
         """Welcome-Bild per URL setzen oder (bei leerer URL) entfernen."""
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
-        url = str(data.get("url", "")).strip() or None
+        url = self._field(data, "url") or None
         # Nur echte http(s)-URLs zulassen (blockt javascript:/data:/file:).
         if url is not None and not self._is_http_url(url):
             raise self._err(web.HTTPBadRequest, "bad_url")
@@ -1391,11 +1459,10 @@ class WebPanelCog(commands.Cog):
 
     async def api_boost_save(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
-        ch = str(data.get("channel_id", "")).strip()
         enabled = bool(data.get("enabled"))
-        channel_id = int(ch) if ch.isdigit() else None
+        channel_id = self._id_field(data, "channel_id")
         # Aktiviert ohne Channel ergibt keinen Sinn → ablehnen statt still speichern.
         if enabled and channel_id is None:
             raise self._err(web.HTTPBadRequest, "boost_channel")
@@ -1432,9 +1499,9 @@ class WebPanelCog(commands.Cog):
     async def api_boost_image(self, request: web.Request) -> web.Response:
         """Boost-Bild per URL setzen oder (bei leerer URL) entfernen."""
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
-        url = str(data.get("url", "")).strip() or None
+        url = self._field(data, "url") or None
         # Nur echte http(s)-URLs zulassen (blockt javascript:/data:/file:).
         if url is not None and not self._is_http_url(url):
             raise self._err(web.HTTPBadRequest, "bad_url")
@@ -1467,24 +1534,24 @@ class WebPanelCog(commands.Cog):
 
     async def api_twitch_save(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
         enabled = bool(data.get("enabled"))
-        login = normalize_login(str(data.get("login", "")))
-        raw_channel = str(data.get("channel_id", "")).strip()
-        channel_id = int(raw_channel) if raw_channel.isdigit() else None
-        message = str(data.get("message", "")).strip()
+        login = normalize_login(self._field(data, "login"))
+        channel_id = self._id_field(data, "channel_id")
+        message = self._field(data, "message")
         self._require_len(message, MSG_MAX)
-        raw_role = str(data.get("mention_role_id", "")).strip()
-        mention_role_id = int(raw_role) if raw_role.isdigit() else None
+        mention_role_id = self._id_field(data, "mention_role_id")
         guild = self.bot.get_guild(gid)
-        if enabled and (not login or channel_id is None):
-            raise self._err(web.HTTPBadRequest, "twitch_config")
+        # Gelöschte Channels und Rollen gelten als nicht gewählt. Würden sie abgelehnt,
+        # ließe sich Twitch Live danach nicht einmal mehr ausschalten.
         if guild is not None:
             if channel_id is not None and guild.get_channel(channel_id) not in guild.text_channels:
-                raise self._err(web.HTTPBadRequest, "twitch_config")
+                channel_id = None
             if mention_role_id is not None and guild.get_role(mention_role_id) is None:
-                raise self._err(web.HTTPBadRequest, "twitch_config")
+                mention_role_id = None
+        if enabled and (not login or channel_id is None):
+            raise self._err(web.HTTPBadRequest, "twitch_config")
         self.db.set_twitch_config(gid, enabled, login, channel_id, message or None, mention_role_id)
         return web.json_response({"ok": True})
 
@@ -1506,21 +1573,21 @@ class WebPanelCog(commands.Cog):
 
     async def api_autoroles_save(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
         enabled = bool(data.get("enabled"))
-        # `or []` fängt auch explizit gesendetes null ab (Default greift nur bei fehlendem Key).
-        raw_ids = data.get("role_ids") or []
-        # Nur gültige Ziffernstrings übernehmen, Rest ignorieren.
-        role_ids = [int(x) for x in raw_ids if str(x).strip().isdigit()]
+        role_ids = self._id_list(data, "role_ids")
         # Nur Rollen speichern, die wirklich zu dieser Guild gehören (verhindert
         # das Einschleusen fremder IDs); bei nicht gecachter Guild keine Filterung.
         guild = self.bot.get_guild(gid)
         if guild is not None:
             roles = {r.id: r for r in guild.roles}
             role_ids = [rid for rid in role_ids if rid in roles]
-            # Bereits gespeicherte Rollen bleiben erlaubt, neue muss der Admin selbst vergeben dürfen.
-            for rid in set(role_ids) - set(self.db.get_autoroles(gid)["role_ids"]):
+            # Bereits vergebene Rollen bleiben erlaubt, neue muss der Admin selbst vergeben
+            # dürfen. Beim Einschalten zählen alle als neu.
+            current = self.db.get_autoroles(gid)
+            trusted = set(current["role_ids"]) if current["enabled"] or not enabled else set()
+            for rid in set(role_ids) - trusted:
                 await self._require_role_grant(sess, guild, roles[rid])
         self.db.set_autoroles(gid, enabled, role_ids)
         return web.json_response({"ok": True})
@@ -1542,14 +1609,13 @@ class WebPanelCog(commands.Cog):
 
     async def api_levelup_save(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
-        ch = str(data.get("channel_id", "")).strip()
-        message = str(data.get("message", "")).strip()
+        message = self._field(data, "message")
         self._require_len(message, MSG_MAX)
         self.db.set_levelup_config(
             gid,
-            int(ch) if ch.isdigit() else None,
+            self._id_field(data, "channel_id"),
             (message or None),
             bool(data.get("ping", True)),
         )
@@ -1563,7 +1629,7 @@ class WebPanelCog(commands.Cog):
         stored = self.db.get_bot_profile(gid)
         me = guild.me if guild else None
         return web.json_response({
-            "nick": (me.nick if me else None) or stored["nick"] or "",
+            "nick": (me.nick if me else stored["nick"]) or "",
             "avatar": stored["avatar"],
             "bot_name": self.bot.user.name if self.bot.user else "",
             "global_avatar": str(self.bot.user.display_avatar.url) if self.bot.user else None,
@@ -1572,12 +1638,12 @@ class WebPanelCog(commands.Cog):
 
     async def api_botprofile_nick(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
         guild = self.bot.get_guild(gid)
         if guild is None or guild.me is None:
             raise self._err(web.HTTPBadRequest, "no_guild")
-        nick = str(data.get("nick", "")).strip() or None
+        nick = self._field(data, "nick") or None
         if nick is not None:
             self._require_len(nick, NICK_MAX)
         try:
@@ -1627,7 +1693,7 @@ class WebPanelCog(commands.Cog):
 
     async def api_botprofile_avatar_remove(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
         try:
             await self._apply_guild_avatar(gid, None)
@@ -1664,11 +1730,11 @@ class WebPanelCog(commands.Cog):
                 pass
         return None
 
-    def _save_announce_image(self, gid: int, raw: bytes, ext: str) -> str:
+    def _save_announce_image(self, gid: int, field: web.FileField) -> str:
         d = STATIC_DIR / "announce"
         d.mkdir(parents=True, exist_ok=True)
-        name = f"{gid}-{secrets.token_hex(6)}{ext}"
-        (d / name).write_bytes(raw)
+        name = f"{gid}-{secrets.token_hex(6)}{Path(field.filename).suffix.lower()}"
+        (d / name).write_bytes(field.file.read())
         return f"{self.base_url}/static/announce/{name}?v={int(time.time())}"
 
     def _announce_image_path(self, url: str | None) -> Path | None:
@@ -1677,29 +1743,76 @@ class WebPanelCog(commands.Cog):
         name = url.split("/static/announce/", 1)[1].split("?", 1)[0]
         return STATIC_DIR / "announce" / name
 
+    def _delete_announce_image(self, url: str | None) -> None:
+        path = self._announce_image_path(url)
+        if path is not None:
+            path.unlink(missing_ok=True)
+
     def _announce_image_file(self, url: str | None):
         p = self._announce_image_path(url)
         if p is None or not p.exists():
             return None
         return discord.File(str(p), filename=p.name)
 
-    def _read_upload_image(self, data, gid: int) -> str | None:
-        """Hochgeladenes Bild (Feld 'image') statisch ablegen → URL (oder None)."""
+    def _announce_upload(self, data) -> web.FileField | None:
+        """Hochgeladenes Bild (Feld 'image') oder None. Gespeichert wird es erst nach allen Prüfungen."""
         field = data.get("image")
         if not isinstance(field, web.FileField):
             return None
-        ext = Path(field.filename or "").suffix.lower()
-        if ext not in _IMAGE_MIME:
+        if Path(field.filename or "").suffix.lower() not in _IMAGE_MIME:
             raise self._err(web.HTTPBadRequest, "type")
-        return self._save_announce_image(gid, field.file.read(), ext)
+        return field
 
-    @staticmethod
-    def _parse_ping(data):
-        role_ids = [int(x) for x in str(data.get("ping_roles", "")).split(",") if x.strip().isdigit()]
+    def _announce_fields(self, data, guild: discord.Guild, has_image: bool, may_ping):
+        """Liest und prüft Text und Pings einer Nachricht.
+
+        Liefert (title, content, as_embed, body, role_ids, mentions). ``body`` ist der Text
+        außerhalb des Embeds, also genau das, was für Discords Nachrichtenlimit zählt.
+        """
+        # Formulare schicken Zeilenumbrüche als CRLF; ohne Umwandlung zählten sie doppelt.
+        content = self._field(data, "content").replace("\r\n", "\n")
+        content = content.replace("\\r\\n", "\n").replace("\\n", "\n").strip()
+        title = self._field(data, "title")
+        # Embed nur, wenn es auch Inhalt hätte — sonst normale (Ping-)Nachricht.
+        as_embed = self._flag(data, "as_embed") and bool(title or content or has_image)
+        # In Embeds pingt Discord nie, dort zählen nur die ausgewählten Rollen.
+        role_ids, ping_prefix, mentions = self._parse_ping(data, guild, "" if as_embed else content, may_ping)
+        body = "\n".join(part for part in (ping_prefix, "" if as_embed else content) if part)
+        if not (body or as_embed or has_image):
+            raise self._err(web.HTTPBadRequest, "empty")
+        # Discord-Längenlimits erzwingen (sonst wirft Discord → generischer Fehler).
+        self._require_len(title, EMBED_TITLE_MAX)
+        self._require_len(content, EMBED_DESC_MAX)
+        self._require_len(body, MSG_MAX)
+        return title, content, as_embed, body, role_ids, mentions
+
+    def _announce_error(self, exc: discord.HTTPException) -> web.HTTPException:
+        if isinstance(exc, discord.Forbidden):
+            return self._err(web.HTTPForbidden, "forbidden_channel")
+        return self._err(web.HTTPBadRequest, "send_failed")
+
+    def _flag(self, data, key: str) -> bool:
+        """Ja/Nein-Feld aus einem Formular."""
+        return self._field(data, key).lower() in ("1", "true", "on", "yes")
+
+    def _parse_ping(self, data, guild: discord.Guild, content: str, may_ping):
+        """Rollen, die gepingt werden: ausgewählte und im Text als <@&ID> genannte.
+
+        Nur Rollen dieses Servers zählen, @everyone nie. ``may_ping(role)`` sagt, ob der
+        Absender die Rolle selbst erwähnen dürfte.
+        """
+        def existing(ids) -> list[int]:
+            roles = (guild.get_role(rid) for rid in dict.fromkeys(map(self._parse_id, ids)) if rid)
+            return [role.id for role in roles if role is not None and not role.is_default()]
+
+        role_ids = existing(part.strip() for part in self._field(data, "ping_roles").split(","))
         ping_prefix = " ".join(f"<@&{rid}>" for rid in role_ids)
+        if not all(may_ping(guild.get_role(rid)) for rid in role_ids):
+            raise self._err(web.HTTPForbidden, "ping_forbidden")
+        in_text = [rid for rid in existing(re.findall(r"<@&(\d+)>", content)) if may_ping(guild.get_role(rid))]
+        allowed = dict.fromkeys(role_ids + in_text)
         mentions = discord.AllowedMentions(
-            everyone=False, users=True,
-            roles=[discord.Object(id=r) for r in role_ids] if role_ids else False,
+            everyone=False, users=True, roles=[discord.Object(id=rid) for rid in allowed] or False,
         )
         return role_ids, ping_prefix, mentions
 
@@ -1759,38 +1872,29 @@ class WebPanelCog(commands.Cog):
         guild = self.bot.get_guild(gid)
         if guild is None:
             raise self._err(web.HTTPBadRequest, "no_guild")
-        ch_raw = str(data.get("channel_id", "")).strip()
-        channel = guild.get_channel(int(ch_raw)) if ch_raw.isdigit() else None
+        channel = guild.get_channel(self._id_field(data, "channel_id") or 0)
         if not isinstance(channel, discord.abc.Messageable):
             raise self._err(web.HTTPBadRequest, "bad_channel")
-        content = str(data.get("content", "")).replace("\\r\\n", "\n").replace("\\n", "\n").strip()
-        title = str(data.get("title", "")).strip()
-        color_hex = self._norm_hex(str(data.get("color", "")))
-        role_ids, ping_prefix, mentions = self._parse_ping(data)
-        image_url = self._read_upload_image(data, gid)
-        if not content and not title and image_url is None and not ping_prefix:
-            raise self._err(web.HTTPBadRequest, "empty")
-        # Embed nur, wenn es auch Inhalt hätte — sonst normale (Ping-)Nachricht.
-        as_embed = (str(data.get("as_embed", "")).lower() in ("1", "true", "on", "yes")
-                    and bool(title or content or image_url))
-        # Discord-Längenlimits erzwingen (sonst wirft Discord → generischer Fehler).
-        self._require_len(title, EMBED_TITLE_MAX)
-        self._require_len(content, EMBED_DESC_MAX if as_embed else MSG_MAX)
+        permissions = await self._writer_permissions(sess, guild, channel)
+        upload = self._announce_upload(data)
+        title, content, as_embed, body, role_ids, mentions = self._announce_fields(
+            data, guild, upload is not None, lambda role: role.mentionable or permissions.mention_everyone
+        )
+        color_hex = self._norm_hex(self._field(data, "color"))
+        image_url = self._save_announce_image(gid, upload) if upload else None
         try:
             if as_embed:
                 embed = self._build_announce_embed(title, content, color_hex, image_url)
-                msg = await channel.send(content=ping_prefix or None, embed=embed, allowed_mentions=mentions)
+                msg = await channel.send(content=body or None, embed=embed, allowed_mentions=mentions)
             else:
-                body = f"{ping_prefix}\n{content}" if (ping_prefix and content) else (ping_prefix or content)
                 file = self._announce_image_file(image_url)
                 if file is not None:
                     msg = await channel.send(content=body or None, file=file, allowed_mentions=mentions)
                 else:
                     msg = await channel.send(content=body, allowed_mentions=mentions)
-        except discord.Forbidden:
-            raise self._err(web.HTTPForbidden, "forbidden_channel")
-        except discord.HTTPException:
-            raise self._err(web.HTTPBadRequest, "send_failed")
+        except discord.HTTPException as exc:
+            self._delete_announce_image(image_url)
+            raise self._announce_error(exc)
         ann_id = self.db.add_announcement(
             gid, channel.id, msg.id, as_embed, title or None, content or None, color_hex,
             image_url, ",".join(str(r) for r in role_ids), int(time.time()),
@@ -1807,82 +1911,65 @@ class WebPanelCog(commands.Cog):
         guild = self.bot.get_guild(gid)
         if guild is None:
             raise self._err(web.HTTPBadRequest, "no_guild")
-        try:
-            ann_id = int(str(data.get("id", "")).strip())
-        except ValueError:
-            raise self._err(web.HTTPBadRequest, "not_found")
-        row = self.db.get_announcement(gid, ann_id)
+        ann_id = self._id_field(data, "id")
+        row = self.db.get_announcement(gid, ann_id) if ann_id else None
         if row is None:
             raise self._err(web.HTTPBadRequest, "not_found")
         channel = guild.get_channel(row["channel_id"])
         if not isinstance(channel, discord.abc.Messageable):
             raise self._err(web.HTTPBadRequest, "bad_channel")
+        permissions = await self._writer_permissions(sess, guild, channel)
         try:
             message = await channel.fetch_message(row["message_id"])
         except discord.NotFound:
             self.db.delete_announcement(gid, ann_id)
+            self._delete_announce_image(row["image_url"])
             raise self._err(web.HTTPBadRequest, "msg_gone")
         except discord.HTTPException:
             raise self._err(web.HTTPBadRequest, "send_failed")
 
-        content = str(data.get("content", "")).replace("\\r\\n", "\n").replace("\\n", "\n").strip()
-        title = str(data.get("title", "")).strip()
-        color_hex = self._norm_hex(str(data.get("color", "")))
-        role_ids, ping_prefix, mentions = self._parse_ping(data)
-
-        # Bild: neu hochgeladen / entfernen / behalten.
-        new_url = self._read_upload_image(data, gid)
-        remove_image = str(data.get("remove_image", "")).lower() in ("1", "true", "on", "yes")
+        # Bild: neu hochgeladen / entfernen / behalten. Das alte bleibt liegen, bis Discord
+        # die Änderung angenommen hat, denn das veröffentlichte Embed verweist noch darauf.
+        upload = self._announce_upload(data)
         old_url = row["image_url"]
-        if new_url:
-            image_url = new_url
-        elif remove_image:
-            image_url = None
-        else:
-            image_url = old_url
-        if image_url != old_url and old_url:  # alte Datei aufräumen
-            p = self._announce_image_path(old_url)
-            if p is not None:
-                p.unlink(missing_ok=True)
-
-        if not content and not title and image_url is None and not ping_prefix:
-            raise self._err(web.HTTPBadRequest, "empty")
-        as_embed = (str(data.get("as_embed", "")).lower() in ("1", "true", "on", "yes")
-                    and bool(title or content or image_url))
-        self._require_len(title, EMBED_TITLE_MAX)
-        self._require_len(content, EMBED_DESC_MAX if as_embed else MSG_MAX)
+        kept_url = None if upload or self._flag(data, "remove_image") else old_url
+        kept_roles = str(row["ping_roles"] or "").split(",")  # Bearbeiten pingt nicht erneut
+        title, content, as_embed, body, role_ids, mentions = self._announce_fields(
+            data, guild, bool(upload or kept_url),
+            lambda role: role.mentionable or permissions.mention_everyone or str(role.id) in kept_roles,
+        )
+        color_hex = self._norm_hex(self._field(data, "color"))
+        new_url = self._save_announce_image(gid, upload) if upload else None
+        image_url = new_url or kept_url
         try:
             if as_embed:
                 embed = self._build_announce_embed(title, content, color_hex, image_url)
-                await message.edit(content=ping_prefix or None, embed=embed,
+                await message.edit(content=body or None, embed=embed,
                                    attachments=[], allowed_mentions=mentions)
             else:
-                body = f"{ping_prefix}\n{content}" if (ping_prefix and content) else (ping_prefix or content)
                 file = self._announce_image_file(image_url)
                 await message.edit(
                     content=body or None, embed=None,
                     attachments=[file] if file is not None else [],
                     allowed_mentions=mentions,
                 )
-        except discord.Forbidden:
-            raise self._err(web.HTTPForbidden, "forbidden_channel")
-        except discord.HTTPException:
-            raise self._err(web.HTTPBadRequest, "send_failed")
+        except discord.HTTPException as exc:
+            self._delete_announce_image(new_url)
+            raise self._announce_error(exc)
         self.db.update_announcement(
             gid, ann_id, as_embed, title or None, content or None, color_hex, image_url,
             ",".join(str(r) for r in role_ids),
         )
+        if image_url != old_url:
+            self._delete_announce_image(old_url)
         return web.json_response({"ok": True, "id": ann_id})
 
     async def api_announce_delete(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
-        try:
-            ann_id = int(str(data.get("id", "")).strip())
-        except ValueError:
-            return web.json_response({"ok": True})
-        row = self.db.get_announcement(gid, ann_id)
+        ann_id = self._id_field(data, "id")
+        row = self.db.get_announcement(gid, ann_id) if ann_id else None
         if row is None:
             return web.json_response({"ok": True})
         if bool(data.get("delete_message")):
@@ -1894,10 +1981,7 @@ class WebPanelCog(commands.Cog):
                     await msg.delete()
                 except discord.HTTPException:
                     pass
-        if row["image_url"]:
-            p = self._announce_image_path(row["image_url"])
-            if p is not None:
-                p.unlink(missing_ok=True)
+        self._delete_announce_image(row["image_url"])
         self.db.delete_announcement(gid, ann_id)
         return web.json_response({"ok": True})
 
@@ -1916,28 +2000,35 @@ class WebPanelCog(commands.Cog):
             "honeypot_ban": cfg["honeypot_ban"],
             "honeypot_delete_seconds": cfg["honeypot_delete_seconds"],
             "channels": channels,
-            "roles": self._requirement_roles(guild),
+            # Per Command lassen sich auch Integrationsrollen ausnehmen. Fehlten sie hier,
+            # würde das Speichern der Seite sie still entfernen.
+            "roles": self._requirement_roles(guild, managed=True),
             "can_ban_members": bool(guild and guild.me and guild.me.guild_permissions.ban_members),
             "can_manage_messages": bool(guild and guild.me and guild.me.guild_permissions.manage_messages),
         })
 
     async def api_automod_save(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
         guild = self.bot.get_guild(gid)
-        raw_channels = data.get("honeypot_channel_ids") or []
-        channel_ids = [int(x) for x in raw_channels if str(x).strip().isdigit()]
+        channel_ids = self._id_list(data, "honeypot_channel_ids")
         if guild is not None:
             valid_channels = {c.id for c in guild.text_channels}
             channel_ids = [cid for cid in channel_ids if cid in valid_channels]
-        raw_roles = data.get("exempt_role_ids") or []
-        exempt_role_ids = [int(x) for x in raw_roles if str(x).strip().isdigit()]
+        exempt_role_ids = self._id_list(data, "exempt_role_ids")
         if guild is not None:
             valid_roles = {r.id for r in guild.roles}
             exempt_role_ids = [rid for rid in exempt_role_ids if rid in valid_roles]
-        delete_seconds = int(data.get("honeypot_delete_seconds", 604800) or 0)
+        try:
+            delete_seconds = int(data.get("honeypot_delete_seconds", 604800) or 0)
+        except (TypeError, ValueError, OverflowError):
+            raise self._err(web.HTTPBadRequest, "bad_request")
         delete_seconds = min(604800, max(0, delete_seconds))
+        after = {"enabled": bool(data.get("enabled")), "honeypot_ban": bool(data.get("honeypot_ban", True)),
+                 "honeypot_channel_ids": channel_ids}
+        if guild is not None and arms_banning_honeypot(self.db.get_automod_config(gid), after):
+            await self._require_permission(sess, guild, "ban_members")
         self.db.set_automod_config(
             gid,
             enabled=bool(data.get("enabled")),
@@ -2003,22 +2094,21 @@ class WebPanelCog(commands.Cog):
 
     async def api_voice_save(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
         guild = self.bot.get_guild(gid)
         if guild is None:
             raise self._err(web.HTTPNotFound, "guild_not_found")
+        await self._require_permission(sess, guild, "manage_channels")
         enabled = bool(data.get("enabled"))
         current = self.db.get_voice_config(gid)
         if enabled:
-            raw_category = str(data.get("category_id", "")).strip()
-            category_id = int(raw_category) if raw_category.isdigit() else None
+            category_id = self._id_field(data, "category_id")
             if category_id is not None and not isinstance(
                 guild.get_channel(category_id), discord.CategoryChannel
             ):
                 raise self._err(web.HTTPBadRequest, "invalid_voice_category")
-            raw_lobby = str(data.get("lobby_id", "")).strip()
-            lobby_id = int(raw_lobby) if raw_lobby.isdigit() else None
+            lobby_id = self._id_field(data, "lobby_id")
             if lobby_id is not None and not isinstance(
                 guild.get_channel(lobby_id), discord.VoiceChannel
             ):
@@ -2030,6 +2120,7 @@ class WebPanelCog(commands.Cog):
             voice_cog = self.bot.get_cog("VoiceMasterCog")
             if voice_cog is None or not hasattr(voice_cog, "ensure_voice_setup"):
                 raise self._err(web.HTTPServiceUnavailable, "voice_cog_unavailable")
+            create = {"create_lobby": True} if data.get("create_lobby") else {}
             try:
                 _category, lobby = await voice_cog.ensure_voice_setup(  # type: ignore[attr-defined]
                     guild,
@@ -2037,6 +2128,7 @@ class WebPanelCog(commands.Cog):
                     category_id=category_id,
                     lobby_id=lobby_id,
                     lobby_name=lobby_name,
+                    **create,
                 )
             except discord.Forbidden:
                 raise self._err(web.HTTPForbidden, "bot_missing_voice_permissions")
@@ -2106,9 +2198,9 @@ class WebPanelCog(commands.Cog):
 
     async def api_audit_settings(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
-        category = str(data.get("category", ""))
+        category = self._field(data, "category")
         if category not in AUDIT_CATEGORIES:
             raise self._err(web.HTTPBadRequest, "bad_category")
         self.db.set_audit_setting(gid, category, bool(data.get("enabled")))
@@ -2116,19 +2208,18 @@ class WebPanelCog(commands.Cog):
 
     async def api_audit_channel(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
-        raw = str(data.get("channel_id") or "").strip()
-        channel_id = int(raw) if raw.isdigit() else None
+        channel_id = self._id_field(data, "channel_id")
         guild = self.bot.get_guild(gid)
         if channel_id and (guild is None or guild.get_channel_or_thread(channel_id) is None):
             raise self._err(web.HTTPBadRequest, "channel_unknown")
-        self.db.set_audit_channel(gid, channel_id or None)
+        self.db.set_audit_channel(gid, channel_id)
         return web.json_response({"ok": True})
 
     async def api_audit_clear(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
         self.db.clear_audit_log(gid)
         return web.json_response({"ok": True})
@@ -2188,19 +2279,19 @@ class WebPanelCog(commands.Cog):
 
     async def api_tickets_config(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
-        role = str(data.get("support_role_id", "")).strip()
-        log = str(data.get("log_channel_id", "")).strip()
-        title = str(data.get("title", "")).strip()
-        text = str(data.get("text", "")).strip()
+        role = self._id_field(data, "support_role_id")
+        log = self._id_field(data, "log_channel_id")
+        title = self._field(data, "title")
+        text = self._field(data, "text")
         # Panel ist ein Embed → Titel/Beschreibung an Discord-Limits halten.
         self._require_len(title, EMBED_TITLE_MAX)
         self._require_len(text, EMBED_DESC_MAX)
         self.db.set_ticket_config(
             gid,
-            support_role_id=int(role) if role.isdigit() else None,
-            log_channel_id=int(log) if log.isdigit() else None,
+            support_role_id=role,
+            log_channel_id=log,
             title=(title or self.db.DEFAULT_TICKET_TITLE),
             text=(text or self.db.DEFAULT_TICKET_TEXT),
         )
@@ -2212,25 +2303,26 @@ class WebPanelCog(commands.Cog):
 
     async def api_tickets_panel(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
         guild = self.bot.get_guild(gid)
         cog = self.bot.get_cog("TicketCog")
         if guild is None or cog is None:
             raise self._err(web.HTTPBadRequest, "no_guild")
-        raw = str(data.get("channel_id", "")).strip()
-        channel = guild.get_channel(int(raw)) if raw.isdigit() else None
+        channel = guild.get_channel(self._id_field(data, "channel_id") or 0)
         if not isinstance(channel, discord.TextChannel):
             raise self._err(web.HTTPBadRequest, "bad_channel")
         try:
             await cog.post_panel(guild, channel)
         except discord.Forbidden:
             raise self._err(web.HTTPForbidden, "forbidden_channel")
+        except discord.HTTPException:
+            raise self._err(web.HTTPBadRequest, "send_failed")
         return web.json_response({"ok": True})
 
     async def api_tickets_disable(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
         guild = self.bot.get_guild(gid)
         cfg = self.db.get_ticket_config(gid)
@@ -2248,15 +2340,19 @@ class WebPanelCog(commands.Cog):
 
     async def api_tickets_cat_add(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
-        label = str(data.get("label", "")).strip()[:100]
+        label = self._field(data, "label")[:100]
         if not label:
             raise self._err(web.HTTPBadRequest, "fields")
         if len(self.db.list_ticket_categories(gid)) >= 25:
             raise self._err(web.HTTPBadRequest, "too_many")
-        emoji = str(data.get("emoji", "")).strip() or None
-        desc = str(data.get("description", "")).strip()[:100] or None
+        from cogs.tickets import normalize_category_emoji
+        try:
+            emoji = normalize_category_emoji(self._field(data, "emoji"))
+        except ValueError:
+            raise self._err(web.HTTPBadRequest, "invalid_emoji")
+        desc = self._field(data, "description")[:100] or None
         self.db.add_ticket_category(gid, label, emoji, desc)
         guild = self.bot.get_guild(gid)
         cog = self.bot.get_cog("TicketCog")
@@ -2266,11 +2362,10 @@ class WebPanelCog(commands.Cog):
 
     async def api_tickets_cat_remove(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
-        try:
-            cat_id = int(data.get("id"))
-        except (TypeError, ValueError):
+        cat_id = self._id_field(data, "id")
+        if cat_id is None:
             raise self._err(web.HTTPBadRequest, "fields")
         self.db.remove_ticket_category(gid, cat_id)
         guild = self.bot.get_guild(gid)
@@ -2330,7 +2425,7 @@ class WebPanelCog(commands.Cog):
                 else:
                     nm = html.escape(str(a.get("name", "Datei")))
                     atts.append(f'<a class="att-file" href="{url}" target="_blank" '
-                                f'rel="noreferrer noopener">📎 {nm}</a>')
+                                f'rel="noreferrer noopener" download="{nm}">📎 {nm}</a>')
             atts_html = f'<div class="atts">{"".join(atts)}</div>' if atts else ""
             body_html = f'<div class="content">{body}</div>' if body else ""
             rows_html.append(
@@ -2431,10 +2526,10 @@ class WebPanelCog(commands.Cog):
     async def api_user_card_dismantle(self, request: web.Request) -> web.Response:
         """Zerlegt ein Spielkarten-Duplikat; das letzte Exemplar bleibt erhalten."""
         sess, gid = self._require_member_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
         uid = int(sess["user_id"])
-        card_id = str(data.get("card_id", "")).strip()
+        card_id = self._field(data, "card_id")
         catalog = {
             cid: (name, rarity, game)
             for cid, name, rarity, _url, game in self.db.list_custom_cards(gid)
@@ -2457,10 +2552,10 @@ class WebPanelCog(commands.Cog):
     async def api_user_booster_exchange(self, request: web.Request) -> web.Response:
         """Tauscht Arkansplitter gegen ein vorhandenes Spiel-Booster-Inventaritem."""
         sess, gid = self._require_member_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
         uid = int(sess["user_id"])
-        game = str(data.get("game", "")).strip().lower()
+        game = self._field(data, "game").lower()
         if not game or not self.db.list_custom_cards_for_game(gid, game):
             raise self._err(web.HTTPNotFound, "game_not_found")
         ok, shards, booster_count = self.db.exchange_card_shards_for_pack(
@@ -2517,13 +2612,13 @@ class WebPanelCog(commands.Cog):
 
     async def api_user_fuse(self, request: web.Request) -> web.Response:
         sess, gid = self._require_member_guild_api(request)
-        data = await request.json()
+        data = await self._json(request)
         self._check_csrf(sess, request, data)
         uid = sess["user_id"]
-        kind = str(data.get("kind", ""))
-        rarity = str(data.get("rarity", ""))
+        kind = self._field(data, "kind")
+        rarity = self._field(data, "rarity")
         if kind == "game":
-            res = fuse_game(self.db, gid, uid, str(data.get("game", "")), rarity)
+            res = fuse_game(self.db, gid, uid, self._field(data, "game"), rarity)
         elif kind == "yami":
             res = fuse_yami(self.db, gid, uid, rarity)
         else:
@@ -2537,6 +2632,15 @@ class WebPanelCog(commands.Cog):
 
     # --- SPA-Auslieferung -----------------------------------------------------
 
+    @staticmethod
+    def _frontend_file(rel: str) -> Path | None:
+        """Datei aus dem Frontend-Build oder None. Pfade außerhalb von dist zählen nicht."""
+        try:
+            candidate = (FRONTEND_DIST / rel).resolve()
+            return candidate if FRONTEND_DIST in candidate.parents and candidate.is_file() else None
+        except (OSError, ValueError):  # zu langer Name oder Nullbyte
+            return None
+
     async def h_spa(self, request: web.Request) -> web.StreamResponse:
         """Liefert statische Frontend-Dateien bzw. index.html (Client-Routing).
 
@@ -2549,19 +2653,13 @@ class WebPanelCog(commands.Cog):
         # Fehlende Build-Assets (z. B. ein veralteter Chunk nach einem Deploy)
         # dürfen NICHT die index.html bekommen — sonst erhält der Browser HTML
         # statt JS und die Lazy-Imports brechen still. Lieber sauber 404.
+        file = self._frontend_file(rel)
+        if file is not None:
+            return web.FileResponse(file)
         if rel.startswith("appassets/"):
-            candidate = (FRONTEND_DIST / rel).resolve()
-            if (FRONTEND_DIST in candidate.parents) and candidate.is_file():
-                return web.FileResponse(candidate)
             raise self._err(web.HTTPNotFound, "not_found")
 
         if FRONTEND_DIST.is_dir():
-            if rel:
-                candidate = (FRONTEND_DIST / rel).resolve()
-                # Path-Traversal verhindern: muss innerhalb von dist liegen.
-                if (candidate == FRONTEND_DIST or FRONTEND_DIST in candidate.parents) \
-                        and candidate.is_file():
-                    return web.FileResponse(candidate)
             index = FRONTEND_DIST / "index.html"
             if index.is_file():
                 return web.FileResponse(index)

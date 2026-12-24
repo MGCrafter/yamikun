@@ -7,10 +7,14 @@ Embed-Bild erst deutlich nach der Nachricht erscheint.
 
 from __future__ import annotations
 
+import asyncio
 import math
 import os
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
+from typing import TypeVar
 
 from PIL import Image, ImageOps, ImageSequence
 
@@ -30,6 +34,31 @@ MAX_ANIMATED_DIMENSION = _env_int("CARD_IMAGE_ANIMATED_MAX_DIMENSION", 960, 256,
 MAX_ANIMATION_FRAMES = _env_int("CARD_IMAGE_MAX_FRAMES", 80, 1, 300)
 MAX_CARD_BYTES = _env_int("CARD_IMAGE_MAX_BYTES", 6 * 1024 * 1024, 512 * 1024, 25 * 1024 * 1024)
 
+# Grenzen für Originale, geprüft vor dem Dekodieren. Die Dateigröße sagt wenig aus: Ein GIF
+# mit 2,5 MB kann ausgepackt mehrere Gigabyte belegen.
+MAX_SOURCE_PIXELS = 50_000_000  # je Bild, reicht für 50-Megapixel-Fotos
+MAX_SOURCE_FRAMES = 1500
+MAX_SOURCE_VOLUME = 800_000_000  # Pixel aller Einzelbilder, z. B. 12 Sekunden Full HD mit 30 fps
+
+_FORMATS = ("PNG", "JPEG", "GIF", "WEBP")
+_T = TypeVar("_T")
+# Ein einzelner Thread: Der Event-Loop bleibt frei, und nie liegen zwei große Bilder
+# gleichzeitig im Speicher.
+_WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="card-image")
+
+
+class ImageRejected(ValueError):
+    """Bild unbrauchbar. ``code`` ist der Fehlercode fürs Panel: "size" oder "type"."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+async def run_image_job(job: Callable[..., _T], *args) -> _T:
+    """Führt Bildarbeit außerhalb des Event-Loops aus, immer eine Aufgabe nach der anderen."""
+    return await asyncio.get_running_loop().run_in_executor(_WORKER, job, *args)
+
 
 def _thumbnail(image: Image.Image, max_dimension: int) -> Image.Image:
     image.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
@@ -37,8 +66,22 @@ def _thumbnail(image: Image.Image, max_dimension: int) -> Image.Image:
 
 
 def _static_frame(source: Image.Image) -> Image.Image:
-    frame = ImageOps.exif_transpose(source).convert("RGBA" if "A" in source.getbands() else "RGB")
-    return _thumbnail(frame, MAX_CARD_DIMENSION)
+    # JPEGs gleich verkleinert dekodieren (bei anderen Formaten wirkungslos).
+    source.draft("RGB", (MAX_CARD_DIMENSION, MAX_CARD_DIMENSION))
+    ImageOps.exif_transpose(source, in_place=True)
+    return _thumbnail(source.convert("RGBA" if "A" in source.getbands() else "RGB"), MAX_CARD_DIMENSION)
+
+
+def _is_animated(source: Image.Image) -> bool:
+    # MPO sind Handyfotos mit angehängtem Zusatzbild, keine Animationen.
+    return source.format != "MPO" and getattr(source, "n_frames", 1) > 1
+
+
+def _check_source(source: Image.Image) -> None:
+    pixels = source.width * source.height
+    frames = getattr(source, "n_frames", 1) if pixels <= MAX_SOURCE_PIXELS else 1
+    if pixels > MAX_SOURCE_PIXELS or frames > MAX_SOURCE_FRAMES or pixels * frames > MAX_SOURCE_VOLUME:
+        raise ImageRejected("size")
 
 
 def _save_static_webp(image: Image.Image, dest: Path, *, quality: int = WEBP_QUALITY) -> None:
@@ -46,26 +89,20 @@ def _save_static_webp(image: Image.Image, dest: Path, *, quality: int = WEBP_QUA
 
 
 def _animation_frames(source: Image.Image) -> tuple[list[Image.Image], list[int]]:
-    raw_frames: list[Image.Image] = []
-    raw_durations: list[int] = []
     default_duration = int(source.info.get("duration", 100) or 100)
-    for frame in ImageSequence.Iterator(source):
-        raw_frames.append(_thumbnail(frame.convert("RGBA"), MAX_ANIMATED_DIMENSION))
-        raw_durations.append(max(20, int(frame.info.get("duration", default_duration) or default_duration)))
-
-    if not raw_frames:
-        raise ValueError("image_without_frames")
-    if len(raw_frames) <= MAX_ANIMATION_FRAMES:
-        return raw_frames, raw_durations
-
     # Lange Animationen gleichmäßig ausdünnen. Die Dauer ausgelassener Frames
     # wird dem jeweils behaltenen Frame zugeschlagen, damit das Tempo gleich bleibt.
-    step = math.ceil(len(raw_frames) / MAX_ANIMATION_FRAMES)
+    step = math.ceil(getattr(source, "n_frames", 1) / MAX_ANIMATION_FRAMES)
     frames: list[Image.Image] = []
     durations: list[int] = []
-    for start in range(0, len(raw_frames), step):
-        frames.append(raw_frames[start])
-        durations.append(sum(raw_durations[start:start + step]))
+    for index, frame in enumerate(ImageSequence.Iterator(source)):
+        frame.load()  # WebP kennt die Dauer eines Frames erst danach
+        duration = max(20, int(frame.info.get("duration", default_duration) or default_duration))
+        if index % step:
+            durations[-1] += duration
+        else:
+            frames.append(_thumbnail(frame.convert("RGBA"), MAX_ANIMATED_DIMENSION))
+            durations.append(duration)
     return frames, durations
 
 
@@ -94,19 +131,30 @@ def _save_animated_webp(source: Image.Image, dest: Path) -> None:
 def _write_optimized_webp(raw: bytes, dest: Path) -> None:
     temp = dest.with_name(f".{dest.name}.tmp")
     try:
-        with Image.open(BytesIO(raw)) as source:
-            is_animated = bool(getattr(source, "is_animated", False) and getattr(source, "n_frames", 1) > 1)
-            if is_animated:
+        with Image.open(BytesIO(raw), formats=_FORMATS) as source:
+            _check_source(source)
+            if _is_animated(source):
                 _save_animated_webp(source, temp)
             else:
                 _save_static_webp(_static_frame(source), temp)
         temp.replace(dest)
+    except (ImageRejected, MemoryError):
+        raise
+    except Image.DecompressionBombError as exc:
+        raise ImageRejected("size") from exc
+    except Exception as exc:  # noqa: BLE001 - Pillow meldet defekte Dateien sehr unterschiedlich
+        if getattr(exc, "errno", None):  # volle Platte o. Ä. liegt nicht am Bild
+            raise
+        raise ImageRejected("type") from exc
     finally:
         temp.unlink(missing_ok=True)
 
 
 def save_card_upload(raw: bytes, ext: str, directory: Path, stem: str) -> Path:
-    """Validiert und speichert ein Kartenbild als Discord-freundliches WebP."""
+    """Validiert und speichert ein Kartenbild als Discord-freundliches WebP.
+
+    Wirft ImageRejected, wenn das Bild defekt oder zu groß ist.
+    """
     del ext  # Der echte Bildtyp wird von Pillow erkannt, nicht vom Dateinamen.
     directory.mkdir(parents=True, exist_ok=True)
     dest = directory / f"{stem}.webp"
@@ -119,7 +167,7 @@ def card_image_needs_optimization(path: Path) -> bool:
     if path.suffix.lower() != ".webp" or path.stat().st_size > MAX_CARD_BYTES:
         return True
     with Image.open(path) as image:
-        animated = bool(getattr(image, "is_animated", False) and getattr(image, "n_frames", 1) > 1)
+        animated = _is_animated(image)
         max_dimension = MAX_ANIMATED_DIMENSION if animated else MAX_CARD_DIMENSION
         if max(image.size) > max_dimension:
             return True

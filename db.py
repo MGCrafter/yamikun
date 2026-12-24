@@ -93,6 +93,15 @@ class Database:
                 PRIMARY KEY (guild_id, user_id, game)
             );
 
+            -- Einsätze laufender Blackjack-Partien. Die Partien selbst liegen nur im
+            -- Speicher; Reste nach einem Neustart zahlt refund_stakes() zurück.
+            CREATE TABLE IF NOT EXISTS open_stakes (
+                game_id TEXT    NOT NULL,
+                user_id INTEGER NOT NULL,
+                amount  INTEGER NOT NULL,
+                PRIMARY KEY (game_id, user_id)
+            );
+
             -- Eine Lieblingskarte je Spiel (zum Durchblättern im /profile).
             CREATE TABLE IF NOT EXISTS fav_game_cards (
                 guild_id INTEGER NOT NULL,
@@ -292,6 +301,12 @@ class Database:
             CREATE INDEX IF NOT EXISTS idx_warnings_guild_user
                 ON warnings (guild_id, user_id, id DESC);
 
+            -- Offene LFG-Posts, damit sie auch nach einem Neustart ablaufen.
+            CREATE TABLE IF NOT EXISTS lfg_posts (
+                message_id INTEGER PRIMARY KEY,
+                channel_id INTEGER NOT NULL
+            );
+
             -- Dynamische Join-to-Create-Voice-Channels und ihre Besitzer.
             CREATE TABLE IF NOT EXISTS temp_voice_channels (
                 channel_id INTEGER PRIMARY KEY,
@@ -482,6 +497,11 @@ class Database:
             self.conn.execute("ALTER TABLE reaction_roles ADD COLUMN required_role_id INTEGER")
         except sqlite3.OperationalError:
             pass
+        # Bekannte Beiträge je Feed nachrüsten (JSON-Liste, NULL = nur last_entry_id bekannt).
+        try:
+            self.conn.execute("ALTER TABLE feeds ADD COLUMN known_entry_ids TEXT")
+        except sqlite3.OperationalError:
+            pass
         # Playtime auf Pro-Spiel-Tracking umstellen (game-Spalte + neuer PK).
         # Die Tabelle hält nur transiente Tages-Zähler, daher gefahrlos neu aufbaubar.
         cols = [r[1] for r in self.conn.execute("PRAGMA table_info(playtime)").fetchall()]
@@ -575,6 +595,9 @@ class Database:
             (g, g),
         )
         self.conn.execute("DELETE FROM levels WHERE guild_id != ?", (g,))
+        # Frühere Abzüge konnten Konten ins Minus bringen. Erst nach dem Zusammenlegen
+        # anheben, damit Schulden und Guthaben verschiedener Server verrechnet sind.
+        self.conn.execute("UPDATE levels SET coins = 0 WHERE coins < 0")
 
         # Auch bereits global migrierte Datensätze mit veraltetem Level reparieren.
         # Dieselbe XP-Kurve wie leveling.level_from_total, ohne Discord-Abhängigkeit.
@@ -856,11 +879,15 @@ class Database:
         self.conn.commit()
 
     def add_coins(self, guild_id: int, user_id: int, amount: int) -> int:
-        """Schreibt Coins gut und gibt den neuen Kontostand zurück."""
+        """Schreibt Coins gut und gibt den neuen Kontostand zurück.
+
+        Negative Beträge (Abzug durch Owner) enden bei 0 statt in Schulden.
+        Zum Bezahlen immer ``spend_coins`` nehmen: Das prüft, ob es reicht.
+        """
         guild_id = GLOBAL_GID
         self.get_user(guild_id, user_id)
         self.conn.execute(
-            "UPDATE levels SET coins = coins + ? WHERE guild_id = ? AND user_id = ?",
+            "UPDATE levels SET coins = MAX(0, coins + ?) WHERE guild_id = ? AND user_id = ?",
             (amount, guild_id, user_id),
         )
         self.conn.commit()
@@ -1485,6 +1512,21 @@ class Database:
         )
         self.conn.commit()
 
+    def get_feed_known_ids(self, feed_id: int) -> Optional[list[str]]:
+        """IDs der bekannten Beiträge, neueste zuerst (None = noch nie gespeichert)."""
+        row = self.conn.execute(
+            "SELECT known_entry_ids FROM feeds WHERE id = ?", (feed_id,)
+        ).fetchone()
+        return json.loads(row["known_entry_ids"]) if row and row["known_entry_ids"] else None
+
+    def set_feed_known_ids(self, feed_id: int, entry_ids: list[str]) -> None:
+        """Merkt sich die bekannten Beiträge (mindestens einer, neueste zuerst)."""
+        self.conn.execute(
+            "UPDATE feeds SET known_entry_ids = ?, last_entry_id = ? WHERE id = ?",
+            (json.dumps(entry_ids), entry_ids[0], feed_id),
+        )
+        self.conn.commit()
+
     # --- Profil / Rang --------------------------------------------------------
 
     def rank_position(self, guild_id: int, user_id: int) -> tuple[int, int]:
@@ -1604,6 +1646,69 @@ class Database:
             return 0, 0, 0
         return int(row["games"]), int(row["wins"]), int(row["losses"])
 
+    # --- Offene Einsätze (Blackjack) ------------------------------------------
+
+    def place_stakes(self, game_id: str, stakes: dict[int, int]) -> int | None:
+        """Bucht {user_id: Einsatz} ab und merkt sie für die Partie vor, alles oder nichts.
+
+        Weitere Einsätze derselben Partie (Double, Split) werden aufaddiert.
+        Rückgabe: None bei Erfolg, sonst der erste User ohne genug Coins.
+        """
+        try:
+            for user_id, amount in stakes.items():
+                cur = self.conn.execute(
+                    "UPDATE levels SET coins = coins - ? "
+                    "WHERE guild_id = ? AND user_id = ? AND coins >= ?",
+                    (amount, GLOBAL_GID, user_id, amount),
+                )
+                if cur.rowcount != 1:
+                    self.conn.rollback()
+                    return user_id
+                self.conn.execute(
+                    "INSERT INTO open_stakes (game_id, user_id, amount) VALUES (?, ?, ?) "
+                    "ON CONFLICT(game_id, user_id) DO UPDATE SET amount = amount + excluded.amount",
+                    (game_id, user_id, amount),
+                )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return None
+
+    def settle_stakes(self, game_id: str, payouts: dict[int, int]) -> bool:
+        """Schließt die Partie und zahlt {user_id: Betrag} aus.
+
+        False, wenn es keine offenen Einsätze mehr gibt. Dann ist die Partie schon
+        abgerechnet oder erstattet, und es wird nichts ausgezahlt.
+        """
+        try:
+            cur = self.conn.execute("DELETE FROM open_stakes WHERE game_id = ?", (game_id,))
+            if cur.rowcount == 0:
+                self.conn.rollback()
+                return False
+            for user_id, amount in payouts.items():
+                self.conn.execute(
+                    "UPDATE levels SET coins = coins + ? WHERE guild_id = ? AND user_id = ?",
+                    (amount, GLOBAL_GID, user_id),
+                )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return True
+
+    def refund_stakes(self, game_id: str | None = None) -> int:
+        """Zahlt offene Einsätze zurück (einer Partie oder aller). Gibt ihre Anzahl zurück."""
+        rows = self.conn.execute(
+            "SELECT game_id, user_id, amount FROM open_stakes WHERE ? IS NULL OR game_id = ?",
+            (game_id, game_id),
+        ).fetchall()
+        for open_game in {row["game_id"] for row in rows}:
+            self.settle_stakes(
+                open_game, {r["user_id"]: r["amount"] for r in rows if r["game_id"] == open_game}
+            )
+        return len(rows)
+
     # --- Daily ----------------------------------------------------------------
 
     def get_daily(self, guild_id: int, user_id: int) -> tuple[float, int]:
@@ -1681,7 +1786,20 @@ class Database:
         ).fetchone()
         return float(row["expires"]) if row else 0.0
 
-    # --- LFG-Rolle ------------------------------------------------------------
+    # --- LFG ------------------------------------------------------------------
+
+    def add_lfg_post(self, message_id: int, channel_id: int) -> None:
+        self.conn.execute(
+            "INSERT INTO lfg_posts (message_id, channel_id) VALUES (?, ?)", (message_id, channel_id)
+        )
+        self.conn.commit()
+
+    def list_lfg_posts(self) -> list[sqlite3.Row]:
+        return self.conn.execute("SELECT * FROM lfg_posts ORDER BY message_id").fetchall()
+
+    def remove_lfg_post(self, message_id: int) -> None:
+        self.conn.execute("DELETE FROM lfg_posts WHERE message_id = ?", (message_id,))
+        self.conn.commit()
 
     def set_lfg_role(self, guild_id: int, role_id: int | None) -> None:
         self._ensure_settings(guild_id)
@@ -2079,6 +2197,15 @@ class Database:
         self.conn.commit()
         return cur.rowcount > 0
 
+    def set_custom_card_image(self, card_id: str, old_url: str | None, new_url: str) -> bool:
+        """Tauscht nur das Bild. False, wenn es die Karte mit ``old_url`` nicht mehr gibt."""
+        cur = self.conn.execute(
+            "UPDATE custom_cards SET image_url = ? WHERE guild_id = ? AND card_id = ? AND image_url IS ?",
+            (new_url, GLOBAL_GID, card_id, old_url),
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
     def list_custom_cards(self, guild_id: int) -> list[tuple[str, str, str, str | None, str | None]]:
         guild_id = GLOBAL_GID
         rows = self.conn.execute(
@@ -2112,6 +2239,15 @@ class Database:
         guild_id = GLOBAL_GID
         cur = self.conn.execute(
             "DELETE FROM server_cards WHERE guild_id = ? AND card_id = ?", (guild_id, card_id)
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def set_server_card_image(self, card_id: str, old_url: str | None, new_url: str) -> bool:
+        """Wie set_custom_card_image, aber für Yami-Karten."""
+        cur = self.conn.execute(
+            "UPDATE server_cards SET image_url = ? WHERE guild_id = ? AND card_id = ? AND image_url IS ?",
+            (new_url, GLOBAL_GID, card_id, old_url),
         )
         self.conn.commit()
         return cur.rowcount > 0
@@ -2495,6 +2631,18 @@ class Database:
         req = row["required_role_id"]
         return (int(row["role_id"]), int(req) if req is not None else None)
 
+    def reaction_role_keys(self, guild_id: int, message_id: int, emoji_id: int) -> list[str]:
+        """Gespeicherte Schlüssel eines Server-Emojis an einer Nachricht, neueste zuerst.
+
+        Der Name im Schlüssel kann veraltet sein, deshalb zählt nur die ID.
+        """
+        rows = self.conn.execute(
+            "SELECT emoji FROM reaction_roles WHERE guild_id = ? AND message_id = ? AND emoji LIKE ? "
+            "ORDER BY rowid DESC",
+            (guild_id, message_id, f"%:{emoji_id}"),
+        ).fetchall()
+        return [r["emoji"] for r in rows]
+
     def list_reaction_roles(
         self, guild_id: int
     ) -> list[tuple[int, int, str, int, Optional[int]]]:
@@ -2630,6 +2778,11 @@ class Database:
             "ORDER BY id DESC",
             (guild_id, user_id),
         ).fetchall()
+
+    def get_warning(self, guild_id: int, warning_id: int) -> sqlite3.Row | None:
+        return self.conn.execute(
+            "SELECT * FROM warnings WHERE guild_id = ? AND id = ?", (guild_id, warning_id)
+        ).fetchone()
 
     def remove_warning(self, guild_id: int, warning_id: int) -> sqlite3.Row | None:
         """Entfernt eine einzelne Verwarnung servergebunden und gibt sie zurück."""
@@ -2886,6 +3039,14 @@ class Database:
     def close_ticket(self, thread_id: int) -> None:
         self.conn.execute(
             "UPDATE tickets SET status = 'closed' WHERE thread_id = ?", (thread_id,)
+        )
+        self.conn.commit()
+
+    def close_channel_tickets(self, channel_id: int) -> None:
+        """Schließt alle Tickets, deren Panel-Channel gelöscht wurde."""
+        self.conn.execute(
+            "UPDATE tickets SET status = 'closed' WHERE channel_id = ? AND status = 'open'",
+            (channel_id,),
         )
         self.conn.commit()
 

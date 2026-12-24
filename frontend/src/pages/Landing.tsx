@@ -6,8 +6,7 @@ import { ThemeToggle } from "../components/ui/ThemeToggle";
 import { useAuth } from "../lib/auth";
 
 const ERRORS: Record<string, string> = {
-  no_access:
-    "Du hast auf keinem Server, auf dem dieser Bot ist, die Berechtigung „Server verwalten“.",
+  no_access: "Du bist auf keinem Server, auf dem dieser Bot ist.",
   state: "Login abgebrochen oder abgelaufen — bitte erneut versuchen.",
   token: "Token-Tausch mit Discord fehlgeschlagen.",
   profile: "Discord-Profil konnte nicht geladen werden.",

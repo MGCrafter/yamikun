@@ -8,7 +8,6 @@ TWITCH_CLIENT_ID und TWITCH_CLIENT_SECRET.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 import time
@@ -98,7 +97,7 @@ class TwitchCog(commands.Cog):
             return
         try:
             token = await self._get_token()
-        except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError):
+        except Exception:  # noqa: BLE001 - z.B. kein JSON; sonst endet der Poll-Loop dauerhaft
             logger.exception("Twitch: OAuth-Token konnte nicht geladen werden.")
             return
         # Fetch each Twitch login only once, even when several guilds follow it.
@@ -109,20 +108,20 @@ class TwitchCog(commands.Cog):
                 streams = await self._helix_get(TWITCH_STREAMS_URL, token, params=[
                     ("first", "100"), *[("user_login", login) for login in batch],
                 ])
-            except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError):
+            except Exception:  # noqa: BLE001 - nur diese Abfrage überspringen
                 logger.exception("Twitch: Live-Abfrage fehlgeschlagen.")
                 continue
             by_login = {stream["user_login"].lower(): stream for stream in streams}
             for cfg in configs:
                 if cfg["login"] not in batch:
                     continue
-                # Settings may have changed while the Twitch request was pending.
-                current = self.db.get_twitch_config(cfg["guild_id"])
-                if not current["enabled"] or current["login"] != cfg["login"]:
-                    continue
                 try:
+                    # Settings may have changed while the Twitch request was pending.
+                    current = self.db.get_twitch_config(cfg["guild_id"])
+                    if not current["enabled"] or current["login"] != cfg["login"]:
+                        continue
                     await self._check_config({**current, "guild_id": cfg["guild_id"]}, by_login.get(cfg["login"]))
-                except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError):
+                except Exception:  # noqa: BLE001 - die anderen Server laufen weiter
                     logger.exception("Twitch: Prüfung für Guild %s fehlgeschlagen.", cfg["guild_id"])
 
     @poll_streams.before_loop

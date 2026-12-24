@@ -1,12 +1,15 @@
 import { Icon } from "../Icon";
 
 // Sauberer Zahl-Stepper (−/+) ohne native Browser-Pfeile.
+// Nicht in ein <label> setzen: Ein Klick auf dessen Text würde „−“ auslösen.
 export function NumberStepper({
+  label,
   value,
   onChange,
   min = 1,
   max = 9999,
 }: {
+  label: string;
   value: string;
   onChange: (v: string) => void;
   min?: number;
@@ -21,12 +24,14 @@ export function NumberStepper({
       <button
         type="button"
         tabIndex={-1}
+        aria-label="Weniger"
         onClick={() => step(-1)}
         className="grid h-9 w-7 place-items-center text-muted transition-colors hover:bg-surface-2 hover:text-accent"
       >
         <Icon name="minus" size={14} />
       </button>
       <input
+        aria-label={label}
         value={value}
         inputMode="numeric"
         onChange={(e) => onChange(e.target.value.replace(/[^0-9]/g, ""))}
@@ -36,6 +41,7 @@ export function NumberStepper({
       <button
         type="button"
         tabIndex={-1}
+        aria-label="Mehr"
         onClick={() => step(1)}
         className="grid h-9 w-7 place-items-center text-muted transition-colors hover:bg-surface-2 hover:text-accent"
       >

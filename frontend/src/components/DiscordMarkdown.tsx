@@ -1,12 +1,13 @@
 import type { ReactNode } from "react";
+import { splitMarkdown } from "../lib/markdown";
 
-const TOKEN_RE = /(```(?:[^`]|`(?!``))*```|`[^`\n]+`|\|\|[^\n]+?\|\||\*\*[^\n]+?\*\*|__[^\n]+?__|~~[^\n]+?~~|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|<a?:\w+:\d+>|\*[^*\n]+\*|_[^_\n]+_)/g;
 const CUSTOM_EMOJI_RE = /^<(a)?:(\w+):(\d+)>$/;
 const LINK_RE = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/;
 
 function renderTokens(text: string, keyPrefix = "md"): ReactNode[] {
-  return text.split(TOKEN_RE).filter(Boolean).map((part, index) => {
+  return splitMarkdown(text).map(({ text: part, token }, index) => {
     const key = `${keyPrefix}-${index}`;
+    if (!token) return <span key={key}>{part}</span>;
     const emoji = part.match(CUSTOM_EMOJI_RE);
     if (emoji) {
       return (
@@ -20,10 +21,10 @@ function renderTokens(text: string, keyPrefix = "md"): ReactNode[] {
     }
 
     const link = part.match(LINK_RE);
-    if (link) {
+    if (link || /^https?:/.test(part)) {
       return (
-        <a key={key} href={link[2]} target="_blank" rel="noopener noreferrer" className="text-accent underline">
-          {link[1]}
+        <a key={key} href={link?.[2] ?? part} target="_blank" rel="noopener noreferrer" className="text-accent underline">
+          {link?.[1] ?? part}
         </a>
       );
     }

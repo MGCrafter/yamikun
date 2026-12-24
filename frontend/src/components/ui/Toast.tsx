@@ -36,7 +36,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={{ push, update }}>
       {children}
-      <div className="pointer-events-none fixed bottom-5 right-5 z-50 flex flex-col gap-2.5">
+      {/* Über den Album-Dialogen (z-index 100), sonst bleiben Fehler dort unsichtbar. */}
+      <div className="pointer-events-none fixed bottom-5 right-5 z-[110] flex flex-col gap-2.5">
         <AnimatePresence>
           {toasts.map((t) => (
             <motion.div

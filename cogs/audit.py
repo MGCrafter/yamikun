@@ -13,10 +13,13 @@ Benötigt Members- & Message-Content-Intent (in bot.py aktiviert).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import discord
 from discord.ext import commands
+
+from cogs.replies import fit_lines
 
 logger = logging.getLogger("oaken-tower-bot")
 
@@ -30,6 +33,8 @@ CATEGORIES: dict[str, tuple[str, int]] = {
 }
 
 MAX_CONTENT = 900  # Inhalt im Log kürzen
+MAX_BULK_LINE = 150  # je Nachricht in der Übersicht einer Massenlöschung
+UNKNOWN_DELETE_WAIT = 3.0  # Sekunden, um einzelne Löschungen zusammenzufassen
 
 
 def _clip(text: str | None) -> str | None:
@@ -44,11 +49,12 @@ class AuditCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.db = bot.db  # type: ignore[attr-defined]
+        self._unknown_deletes: dict[tuple[int, int], int] = {}
 
     async def _log(
         self, guild: discord.Guild, category: str, event_type: str, summary: str,
         *, actor: discord.abc.User | None = None, target: discord.abc.User | None = None,
-        channel: discord.abc.GuildChannel | None = None, detail: str | None = None,
+        channel: discord.abc.Snowflake | None = None, detail: str | None = None,
     ) -> None:
         if guild is None or not self.db.is_audit_enabled(guild.id, category):
             return
@@ -102,6 +108,50 @@ class AuditCog(commands.Cog):
             message.guild, "messages", "message_delete",
             f"🗑️ Nachricht von **{message.author}** in {message.channel.mention} gelöscht",
             actor=message.author, channel=message.channel, detail=_clip(message.content),
+        )
+
+    @commands.Cog.listener()
+    async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
+        """Nachrichten, die der Bot nicht im Cache hat. Den Rest meldet on_message_delete."""
+        guild = self.bot.get_guild(payload.guild_id) if payload.guild_id else None
+        if guild is None or payload.cached_message is not None:
+            return
+        # /purge löscht Nachrichten älter als 14 Tage einzeln. Damit daraus ein Eintrag
+        # wird, wartet das erste Ereignis ab, bis in dem Channel nichts mehr nachkommt.
+        key = (guild.id, payload.channel_id)
+        self._unknown_deletes[key] = self._unknown_deletes.get(key, 0) + 1
+        if self._unknown_deletes[key] > 1:
+            return
+        count = 0
+        while count != self._unknown_deletes[key]:
+            count = self._unknown_deletes[key]
+            await asyncio.sleep(UNKNOWN_DELETE_WAIT)
+        del self._unknown_deletes[key]
+        what = "Nachricht" if count == 1 else f"{count} Nachrichten"
+        await self._log(
+            guild, "messages", "message_delete", f"🗑️ {what} in <#{payload.channel_id}> gelöscht",
+            channel=discord.Object(payload.channel_id),
+            detail="Autor und Inhalt unbekannt, weil der Bot die Nachricht nicht mehr gespeichert hatte."
+            if count == 1 else
+            "Autoren und Inhalte unbekannt, weil der Bot die Nachrichten nicht mehr gespeichert hatte.",
+        )
+
+    @commands.Cog.listener()
+    async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent) -> None:
+        guild = self.bot.get_guild(payload.guild_id) if payload.guild_id else None
+        if guild is None:
+            return
+        total, known = len(payload.message_ids), payload.cached_messages
+        lines = []
+        if len(known) < total:
+            lines.append(f"Inhalt unbekannt: {total - len(known)}")
+        for message in known:
+            text = f"{message.author}: {message.content or '(kein Text)'}"
+            lines.append(text if len(text) <= MAX_BULK_LINE else text[:MAX_BULK_LINE] + "…")
+        await self._log(
+            guild, "messages", "message_bulk_delete",
+            f"🧹 {total} Nachrichten auf einmal in <#{payload.channel_id}> gelöscht",
+            channel=discord.Object(payload.channel_id), detail=fit_lines(lines, MAX_CONTENT),
         )
 
     @commands.Cog.listener()

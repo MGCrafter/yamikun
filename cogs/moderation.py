@@ -13,11 +13,17 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from cogs.replies import EMBED_TEXT_LIMIT, MESSAGE_LIMIT, mentions_for, split_lines
+
 logger = logging.getLogger("oaken-tower-bot")
 
 MAX_PURGE = 100         # Discord-Limit für komfortables Bulk-Delete
 SCAN_FACTOR = 10        # bei User-Filter so viel mehr Verlauf durchsuchen
 SCAN_CAP = 1000
+
+WARNING_REMOVE_FORBIDDEN = (
+    "⛔ Du kannst nur Verwarnungen von Mitgliedern entfernen, die in der Rollen-Hierarchie unter dir stehen."
+)
 
 AUTO_MOD_DEFAULTS = {
     "new_member_join_minutes": 10,
@@ -34,7 +40,9 @@ _MENTION_REPLACEMENTS = (
     (re.compile(r"<#\d+>"), "#channel"),
 )
 _SPACE_RE = re.compile(r"\s+")
-_MASS_MENTION_RE = re.compile(r"(?<!\S)@(everyone|here)\b", re.IGNORECASE)
+# Satzzeichen und Formatierung drumherum sind erlaubt, E-Mail-Adressen, längere Wörter
+# und `@everyone` als Code nicht.
+_MASS_MENTION_RE = re.compile(r"(?<![^\W_])(?<!`)@(everyone|here)(?!_*[^\W_])", re.IGNORECASE)
 
 
 def normalize_automod_content(content: str) -> str:
@@ -57,6 +65,26 @@ def automod_should_ignore_member(member: discord.Member, exempt_role_ids: list[i
         return True
     exempt = {int(role_id) for role_id in exempt_role_ids}
     return any(getattr(role, "id", None) in exempt for role in getattr(member, "roles", []))
+
+
+def may_manage_warnings(
+    guild: discord.Guild, moderator: discord.Member, target: discord.abc.Snowflake
+) -> bool:
+    """Verwarnen und Verwarnungen löschen darf nur, wer in der Rollen-Hierarchie höher steht."""
+    if moderator.id == guild.owner_id:
+        return True
+    if target.id in (moderator.id, guild.owner_id):
+        return False
+    # Wer den Server verlassen hat, ist kein Member mehr und hat keine Rolle zum Vergleichen.
+    return not isinstance(target, discord.Member) or target.top_role < moderator.top_role
+
+
+def arms_banning_honeypot(before: dict, after: dict) -> bool:
+    """True, wenn durch die Änderung ein Channel hinzukommt, in dem der Bot bannt."""
+    def armed(config: dict) -> set[int]:
+        return set(config["honeypot_channel_ids"]) if config["enabled"] and config["honeypot_ban"] else set()
+
+    return bool(armed(after) - armed(before))
 
 
 def clamp_honeypot_delete_seconds(value: int) -> int:
@@ -177,7 +205,7 @@ class ModerationCog(commands.Cog):
         summary: str,
         *,
         actor: discord.Member,
-        target: discord.Member | None = None,
+        target: discord.abc.User | None = None,
         channel: discord.abc.GuildChannel | None = None,
         detail: str | None = None,
     ) -> None:
@@ -212,6 +240,8 @@ class ModerationCog(commands.Cog):
             return
         if not isinstance(message.author, discord.Member):
             return
+        if message.is_system():
+            return  # z.B. „X ist beigetreten“: Autor ist das neue Mitglied, geschrieben hat es nichts.
 
         config = self.db.get_automod_config(message.guild.id)
         if not config["enabled"]:
@@ -219,12 +249,16 @@ class ModerationCog(commands.Cog):
         if automod_should_ignore_member(message.author, list(config["exempt_role_ids"])):
             return
 
-        if message.channel.id in set(config["honeypot_channel_ids"]):
+        # Threads haben eigene IDs, gehören aber zu ihrem Channel.
+        channel_ids = {message.channel.id, getattr(message.channel, "parent_id", None)}
+        if channel_ids & set(config["honeypot_channel_ids"]):
             await self._handle_honeypot_message(message, config)
             return
 
         reasons: list[str] = []
-        if config["delete_mass_mentions"] and contains_mass_mention(message.content):
+        if config["delete_mass_mentions"] and (
+            message.mention_everyone or contains_mass_mention(message.content)
+        ):
             reasons.append("mass_mention")
 
         is_new = self.automod_state.is_new_member(
@@ -250,18 +284,23 @@ class ModerationCog(commands.Cog):
         channel_id_for_log = getattr(message.channel, "id", None)
         detail = message.content[:900]
 
+        deleted = "gelöscht"
         try:
             await message.delete()
+        except discord.NotFound:
+            pass  # Schon weg, z.B. durch einen anderen Bot.
         except discord.Forbidden:
+            deleted = "konnte nicht gelöscht werden"
             logger.warning(
                 "Honeypot konnte Nachricht %s in Channel %s nicht löschen: Missing Permissions.",
                 message.id, channel_id_for_log,
             )
         except discord.HTTPException as exc:
+            deleted = "konnte nicht gelöscht werden"
             logger.warning("Honeypot-Löschung fehlgeschlagen (%s): %s", message.id, exc)
 
         action = "honeypot_delete"
-        summary = f"Honeypot: Nachricht von {message.author} gelöscht."
+        summary = f"Honeypot: Nachricht von {message.author} {deleted}."
         if config["honeypot_ban"]:
             try:
                 await guild.ban(
@@ -270,16 +309,17 @@ class ModerationCog(commands.Cog):
                     delete_message_seconds=delete_seconds,
                 )
                 action = "honeypot_ban"
-                summary = (
-                    f"Honeypot: {message.author} gebannt; Nachrichten der letzten "
-                    f"{delete_seconds // 3600}h gelöscht."
+                cleaned = (
+                    f"Nachrichten der letzten {delete_seconds // 3600}h gelöscht"
+                    if delete_seconds else f"Nachricht {deleted}"
                 )
+                summary = f"Honeypot: {message.author} gebannt; {cleaned}."
             except discord.Forbidden:
                 logger.warning("Honeypot-Ban fehlgeschlagen: Missing Permissions für User %s.", message.author.id)
-                summary = f"Honeypot: Nachricht von {message.author} gelöscht, Ban fehlgeschlagen."
+                summary = f"Honeypot: Nachricht von {message.author} {deleted}, Ban fehlgeschlagen."
             except discord.HTTPException as exc:
                 logger.warning("Honeypot-Ban fehlgeschlagen (%s): %s", message.author.id, exc)
-                summary = f"Honeypot: Nachricht von {message.author} gelöscht, Ban fehlgeschlagen."
+                summary = f"Honeypot: Nachricht von {message.author} {deleted}, Ban fehlgeschlagen."
 
         self.db.add_audit_log(
             guild.id,
@@ -421,6 +461,17 @@ class ModerationCog(commands.Cog):
             "Purge in Channel %s durch %s: %d Nachricht(en) gelöscht.",
             channel.id, interaction.user.id, len(deleted),
         )
+        if deleted:
+            author = f" von **{user}**" if user else ""
+            self.db.add_audit_log(
+                interaction.guild_id,
+                "messages",
+                "purge",
+                f"🧹 **{interaction.user}** löschte **{len(deleted)}** Nachricht(en){author} in {channel.mention}",
+                actor_id=interaction.user.id,
+                target_id=user.id if user else None,
+                channel_id=channel.id,
+            )
         await interaction.followup.send(
             f"🧹 **{len(deleted)}** Nachricht(en){suffix} gelöscht.", ephemeral=True
         )
@@ -428,7 +479,6 @@ class ModerationCog(commands.Cog):
     @app_commands.command(name="say", description="Lässt den Bot eine Nachricht schreiben.")
     @app_commands.guild_only()
     @app_commands.default_permissions(manage_messages=True)
-    @app_commands.checks.has_permissions(manage_messages=True)
     @app_commands.describe(
         text="Was soll der Bot sagen? Tippe \\n für einen Zeilenumbruch (\\n\\n = Leerzeile).",
         channel="Optional: Zielchannel",
@@ -436,22 +486,46 @@ class ModerationCog(commands.Cog):
     async def say(
         self,
         interaction: discord.Interaction,
-        text: str,
+        text: app_commands.Range[str, 1, MESSAGE_LIMIT],
         channel: discord.TextChannel | None = None,
     ) -> None:
         target = channel or interaction.channel
+        # Entscheidend ist der Zielchannel, nicht der Channel, in dem der Command läuft.
+        permissions = target.permissions_for(interaction.user)
+        may_write = (
+            permissions.send_messages_in_threads
+            if isinstance(target, discord.Thread)
+            else permissions.send_messages
+        )
+        if not (may_write and permissions.manage_messages):
+            await interaction.response.send_message(
+                f"⛔ Du musst in {target.mention} selbst schreiben dürfen und dort "
+                "**Nachrichten verwalten** haben.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
         # Slash-Eingaben sind einzeilig: literales \n (und \r\n) in echte Umbrüche wandeln.
         text = text.replace("\\r\\n", "\n").replace("\\n", "\n")
+        mentions = mentions_for(interaction.user, target, text)
+        # @everyone/@here bewusst sperren (kein Massen-Ping über den Bot).
+        mentions.everyone = False
         try:
-            # @everyone/@here bewusst sperren (kein Massen-Ping über den Bot).
-            await target.send(text, allowed_mentions=discord.AllowedMentions(everyone=False))
+            await target.send(text, allowed_mentions=mentions)
         except discord.Forbidden:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "⚠️ Mir fehlt die Berechtigung, in diesem Channel zu schreiben.", ephemeral=True
             )
             return
+        except discord.HTTPException as exc:
+            logger.warning("Say in Channel %s fehlgeschlagen: %s", target.id, exc)
+            await interaction.followup.send(
+                "⚠️ Discord hat die Nachricht nicht angenommen. Prüfe den Text und versuch es nochmal.",
+                ephemeral=True,
+            )
+            return
         logger.info("Say von %s in Channel %s: %s", interaction.user.id, target.id, text[:120])
-        await interaction.response.send_message(f"✅ Gesendet in {target.mention}.", ephemeral=True)
+        await interaction.followup.send(f"✅ Gesendet in {target.mention}.", ephemeral=True)
 
     @warn.command(name="add", description="Verwarnt ein Mitglied und speichert den Grund.")
     @app_commands.checks.has_permissions(moderate_members=True)
@@ -474,15 +548,15 @@ class ModerationCog(commands.Cog):
                 "⛔ Dieser Befehl funktioniert nur auf einem Server.", ephemeral=True
             )
             return
-        if user.id == guild.owner_id or (
-            moderator.id != guild.owner_id and user.top_role >= moderator.top_role
-        ):
+        if not may_manage_warnings(guild, moderator, user):
             await interaction.response.send_message(
                 "⛔ Dieses Mitglied steht in der Rollen-Hierarchie gleich hoch oder höher als du.",
                 ephemeral=True,
             )
             return
 
+        # Audit-Meldung und DM können länger dauern, als Discord auf eine Antwort wartet.
+        await interaction.response.defer(ephemeral=True)
         warning = self.db.add_warning(
             guild.id, user.id, moderator.id, str(grund), created_at=time.time()
         )
@@ -518,7 +592,7 @@ class ModerationCog(commands.Cog):
             if dm_delivered
             else "Eine DM konnte nicht zugestellt werden."
         )
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"✅ {user.mention} wurde verwarnt. **ID #{warning_id}** · "
             f"Verwarnungen: **{count}**\n{dm_note}",
             ephemeral=True,
@@ -528,7 +602,7 @@ class ModerationCog(commands.Cog):
     @warn.command(name="list", description="Zeigt die Verwarnungen eines Mitglieds.")
     @app_commands.checks.has_permissions(moderate_members=True)
     @app_commands.describe(user="Mitglied, dessen Verwarnungen du sehen möchtest")
-    async def warn_list(self, interaction: discord.Interaction, user: discord.Member) -> None:
+    async def warn_list(self, interaction: discord.Interaction, user: discord.User) -> None:
         rows = self.db.list_warnings(interaction.guild_id, user.id)
         if not rows:
             await interaction.response.send_message(
@@ -540,76 +614,86 @@ class ModerationCog(commands.Cog):
             f"{row['reason']}"
             for row in rows[:10]
         ]
-        embed = discord.Embed(
-            title=f"⚠️ Verwarnungen von {user.display_name}",
-            description="\n\n".join(lines),
-            color=0xF59E0B,
-        )
+        embeds = [
+            discord.Embed(description=text, color=0xF59E0B)
+            for text in split_lines(lines, EMBED_TEXT_LIMIT, "\n\n")
+        ]
+        embeds[0].title = f"⚠️ Verwarnungen von {user.display_name}"
         if len(rows) > 10:
-            embed.set_footer(
+            embeds[-1].set_footer(
                 text=f"Die 10 neuesten von insgesamt {len(rows)} Verwarnungen werden angezeigt."
             )
         else:
-            embed.set_footer(text=f"Insgesamt {len(rows)} Verwarnung(en).")
-        await interaction.response.send_message(
-            embed=embed,
-            ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+            embeds[-1].set_footer(text=f"Insgesamt {len(rows)} Verwarnung(en).")
+        # Alle Embeds einer Nachricht dürfen zusammen nur 6000 Zeichen haben.
+        send = interaction.response.send_message
+        for embed in embeds:
+            await send(
+                embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+            )
+            send = interaction.followup.send
 
     @warn.command(name="remove", description="Entfernt eine Verwarnung anhand ihrer ID.")
     @app_commands.checks.has_permissions(moderate_members=True)
     @app_commands.describe(warn_id="ID aus /warn list")
     async def warn_remove(self, interaction: discord.Interaction, warn_id: int) -> None:
-        row = self.db.remove_warning(interaction.guild_id, warn_id)
+        await interaction.response.defer(ephemeral=True)
+        guild = interaction.guild
+        moderator = interaction.user
+        row = self.db.get_warning(interaction.guild_id, warn_id)
         if row is None:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "⚠️ Auf diesem Server gibt es keine Verwarnung mit dieser ID.", ephemeral=True
             )
             return
-        guild = interaction.guild
-        moderator = interaction.user
-        target = guild.get_member(int(row["user_id"])) if guild else None
-        if guild is not None and isinstance(moderator, discord.Member):
-            await self._log_moderation_action(
-                guild,
-                "warning_remove",
-                f"♻️ **{moderator}** entfernte Verwarnung #{warn_id} für <@{row['user_id']}>",
-                actor=moderator,
-                target=target,
-                channel=(
-                    interaction.channel
-                    if isinstance(interaction.channel, discord.abc.GuildChannel)
-                    else None
-                ),
-                detail=f"Vorheriger Grund: {row['reason']}",
-            )
-        await interaction.response.send_message(
+        user_id = int(row["user_id"])
+        target = guild.get_member(user_id)
+        if not may_manage_warnings(guild, moderator, target or discord.Object(user_id)):
+            await interaction.followup.send(WARNING_REMOVE_FORBIDDEN, ephemeral=True)
+            return
+        self.db.remove_warning(guild.id, warn_id)
+        await self._log_moderation_action(
+            guild,
+            "warning_remove",
+            f"♻️ **{moderator}** entfernte Verwarnung #{warn_id} für <@{row['user_id']}>",
+            actor=moderator,
+            target=target,
+            channel=(
+                interaction.channel
+                if isinstance(interaction.channel, discord.abc.GuildChannel)
+                else None
+            ),
+            detail=f"Vorheriger Grund: {row['reason']}",
+        )
+        await interaction.followup.send(
             f"✅ Verwarnung **#{warn_id}** wurde entfernt.", ephemeral=True
         )
 
     @warn.command(name="clear", description="Entfernt alle Verwarnungen eines Mitglieds.")
     @app_commands.checks.has_permissions(moderate_members=True)
     @app_commands.describe(user="Mitglied, dessen Verwarnungen gelöscht werden sollen")
-    async def warn_clear(self, interaction: discord.Interaction, user: discord.Member) -> None:
+    async def warn_clear(self, interaction: discord.Interaction, user: discord.User) -> None:
+        await interaction.response.defer(ephemeral=True)
+        guild = interaction.guild
+        moderator = interaction.user
+        if not may_manage_warnings(guild, moderator, user):
+            await interaction.followup.send(WARNING_REMOVE_FORBIDDEN, ephemeral=True)
+            return
         removed = self.db.clear_warnings(interaction.guild_id, user.id)
         if removed:
-            guild = interaction.guild
-            moderator = interaction.user
-            if guild is not None and isinstance(moderator, discord.Member):
-                await self._log_moderation_action(
-                    guild,
-                    "warning_clear",
-                    f"🧹 **{moderator}** entfernte alle {removed} Verwarnung(en) von **{user}**",
-                    actor=moderator,
-                    target=user,
-                    channel=(
-                        interaction.channel
-                        if isinstance(interaction.channel, discord.abc.GuildChannel)
-                        else None
-                    ),
-                )
-        await interaction.response.send_message(
+            await self._log_moderation_action(
+                guild,
+                "warning_clear",
+                f"🧹 **{moderator}** entfernte alle {removed} Verwarnung(en) von **{user}**",
+                actor=moderator,
+                target=user,
+                channel=(
+                    interaction.channel
+                    if isinstance(interaction.channel, discord.abc.GuildChannel)
+                    else None
+                ),
+            )
+        await interaction.followup.send(
             f"✅ **{removed}** Verwarnung(en) von {user.mention} entfernt.",
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
@@ -640,9 +724,23 @@ class ModerationCog(commands.Cog):
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
+    async def _may_arm_honeypot(self, interaction: discord.Interaction, **changes) -> bool:
+        """Wer nicht bannen darf, soll auch den Bot nicht für sich bannen lassen."""
+        before = self.db.get_automod_config(interaction.guild_id)
+        if interaction.user.guild_permissions.ban_members or not arms_banning_honeypot(before, {**before, **changes}):
+            return True
+        await interaction.response.send_message(
+            "⛔ Damit würde der Bot Mitglieder bannen. Dafür brauchst du selbst **Mitglieder bannen**. "
+            "Ohne Ban geht es: `/automod honeypot_config ban:False`.",
+            ephemeral=True,
+        )
+        return False
+
     @automod.command(name="enabled", description="Schaltet AutoMod an oder aus.")
     @app_commands.describe(aktiv="An = Spam/Massenpings löschen, Aus = nur normale Moderation")
     async def automod_enabled(self, interaction: discord.Interaction, aktiv: bool) -> None:
+        if not await self._may_arm_honeypot(interaction, enabled=aktiv):
+            return
         self.db.set_automod_enabled(interaction.guild_id, aktiv)
         await interaction.response.send_message(
             f"✅ AutoMod ist jetzt **{'an' if aktiv else 'aus'}**.", ephemeral=True
@@ -689,9 +787,18 @@ class ModerationCog(commands.Cog):
         interaction: discord.Interaction,
         channel: discord.TextChannel,
     ) -> None:
+        current = self.db.get_automod_config(interaction.guild_id)["honeypot_channel_ids"]
+        if not await self._may_arm_honeypot(interaction, honeypot_channel_ids=[*current, channel.id]):
+            return
         channels = self.db.add_automod_honeypot_channel(interaction.guild_id, channel.id)
+        text = f"✅ {channel.mention} ist jetzt ein Honeypot-Channel. Insgesamt: **{len(channels)}** Channel."
+        if not self.db.get_automod_config(interaction.guild_id)["enabled"]:
+            text += (
+                "\n⚠️ AutoMod ist aus, deshalb passiert dort noch nichts. "
+                "Schalte es mit `/automod enabled aktiv:True` ein."
+            )
         await interaction.response.send_message(
-            f"✅ {channel.mention} ist jetzt ein Honeypot-Channel. Insgesamt: **{len(channels)}** Channel.",
+            text,
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
@@ -721,6 +828,8 @@ class ModerationCog(commands.Cog):
         ban: bool,
         delete_days: app_commands.Range[int, 0, 7] = 7,
     ) -> None:
+        if not await self._may_arm_honeypot(interaction, honeypot_ban=ban):
+            return
         config = self.db.get_automod_config(interaction.guild_id)
         delete_seconds = clamp_honeypot_delete_seconds(delete_days * 24 * 60 * 60)
         self.db.set_automod_honeypot(

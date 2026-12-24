@@ -20,6 +20,7 @@ das Panel-Auswahlmenü (custom_id „ticket:open") und die Steuer-Buttons
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -31,10 +32,21 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from cogs.replies import EMBED_TEXT_LIMIT, fit_lines, send_lines
+from cogs.unicode_emoji import normalize_unicode_emoji
+from webpanel import constants
+
 logger = logging.getLogger("oaken-tower-bot")
 
 ACCENT = 0x7C3AED
 MAX_OPEN_PER_USER = 3  # so viele offene Tickets darf ein Mitglied gleichzeitig haben
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # pro Datei im Transcript
+MAX_TRANSCRIPT_BYTES = 50 * 1024 * 1024  # pro Ticket
+ATTACHMENT_SECONDS = 120.0  # Zeitlimit für alle Downloads eines Tickets
+# Nur diese Formate zeigt das Transcript direkt an. Alles andere bekommt die Endung
+# .bin, damit hochgeladenes HTML oder SVG nicht auf der Panel-Domain läuft.
+IMAGE_EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
+_CUSTOM_EMOJI_RE = re.compile(r"<?(?:(a)?:)?([A-Za-z0-9_]{2,32}):([0-9]{13,20})>?")
 
 
 def _slug(text: str) -> str:
@@ -43,14 +55,30 @@ def _slug(text: str) -> str:
     return s or "ticket"
 
 
+def normalize_category_emoji(raw: str) -> str | None:
+    """Gibt ein von Discord nutzbares Emoji zurück (None = keins gewünscht).
+
+    Wirft ValueError, wenn der Text kein Emoji ist, z. B. ``:bug:`` oder ``Bug``.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if custom := _CUSTOM_EMOJI_RE.fullmatch(text):
+        animated, name, emoji_id = custom.groups()
+        return f"<{animated or ''}:{name}:{emoji_id}>"
+    emoji = normalize_unicode_emoji(text)
+    if emoji is None:
+        raise ValueError(f"Kein gültiges Emoji: {text[:50]}")
+    return emoji
+
+
 def _opt_emoji(raw: str | None) -> discord.PartialEmoji | None:
-    """Emoji-String → PartialEmoji für SelectOption (Unicode oder Custom)."""
-    if not raw:
-        return None
+    """Gespeichertes Emoji für SelectOption; ungültige Altwerte entfallen."""
     try:
-        return discord.PartialEmoji.from_str(raw)
-    except Exception:  # noqa: BLE001
+        emoji = normalize_category_emoji(raw or "")
+    except ValueError:
         return None
+    return discord.PartialEmoji.from_str(emoji) if emoji else None
 
 
 # --- Persistente UI-Komponenten ----------------------------------------------
@@ -125,6 +153,7 @@ class TicketCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.db = bot.db  # type: ignore[attr-defined]
+        self._opening: set[tuple[int, int]] = set()  # (Server, Mitglied) mit laufender Erstellung
 
     async def cog_load(self) -> None:
         # Persistente Views registrieren, damit Panel & Buttons nach einem
@@ -145,15 +174,28 @@ class TicketCog(commands.Cog):
     def _panel_embed(self, cfg: dict) -> discord.Embed:
         return discord.Embed(title=cfg["title"], description=cfg["text"], color=ACCENT)
 
-    def _panel_view(self, guild_id: int) -> TicketPanelView:
-        return TicketPanelView(self, self.db.list_ticket_categories(guild_id))
+    async def _publish_panel(self, guild_id: int, cfg: dict, publish) -> discord.Message:
+        """Sendet oder bearbeitet das Panel (``publish`` ist channel.send bzw. message.edit)."""
+        embed = self._panel_embed(cfg)
+        categories = self.db.list_ticket_categories(guild_id)
+        try:
+            return await publish(embed=embed, view=TicketPanelView(self, categories))
+        except discord.HTTPException as exc:
+            if exc.status != 400 or not any(cat["emoji"] for cat in categories):
+                raise
+            # Zum Beispiel ein Emoji von einem Server, auf dem der Bot nicht ist.
+            logger.warning("Ticket-Panel (Guild %s) wird ohne Emojis angezeigt: %s", guild_id, exc)
+            plain = [{**cat, "emoji": None} for cat in categories]
+            return await publish(embed=embed, view=TicketPanelView(self, plain))
 
     async def post_panel(
         self, guild: discord.Guild, channel: discord.TextChannel
     ) -> discord.Message:
-        """Postet das Panel (löscht ein altes), speichert es und aktiviert das System."""
+        """Postet das Panel, aktiviert das System und löscht erst danach das alte Panel."""
         cfg = self.db.get_ticket_config(guild.id)
-        # Altes Panel entfernen, falls vorhanden.
+        msg = await self._publish_panel(guild.id, cfg, channel.send)
+        self.db.set_ticket_panel(guild.id, channel.id, msg.id)
+        self.db.set_ticket_config(guild.id, enabled=True)
         if cfg["panel_channel_id"] and cfg["panel_message_id"]:
             old_ch = guild.get_channel(cfg["panel_channel_id"])
             if isinstance(old_ch, discord.TextChannel):
@@ -162,9 +204,6 @@ class TicketCog(commands.Cog):
                     await old.delete()
                 except discord.HTTPException:
                     pass
-        msg = await channel.send(embed=self._panel_embed(cfg), view=self._panel_view(guild.id))
-        self.db.set_ticket_panel(guild.id, channel.id, msg.id)
-        self.db.set_ticket_config(guild.id, enabled=True)
         return msg
 
     async def refresh_panel(self, guild: discord.Guild) -> None:
@@ -177,9 +216,32 @@ class TicketCog(commands.Cog):
             return
         try:
             msg = await ch.fetch_message(cfg["panel_message_id"])
-            await msg.edit(embed=self._panel_embed(cfg), view=self._panel_view(guild.id))
+            await self._publish_panel(guild.id, cfg, msg.edit)
         except discord.HTTPException:
-            pass
+            logger.warning("Ticket-Panel (Guild %s) wurde nicht aktualisiert.", guild.id, exc_info=True)
+
+    async def _count_open_tickets(self, guild: discord.Guild, user_id: int) -> int:
+        """Zählt offene Tickets und schließt vorher solche, deren Thread gelöscht wurde."""
+        if self.db.count_open_tickets(guild.id, user_id) >= MAX_OPEN_PER_USER:
+            for ticket in self.db.list_open_tickets(guild.id):
+                if ticket["opener_id"] != user_id or guild.get_thread(ticket["thread_id"]):
+                    continue
+                try:
+                    await guild.fetch_channel(ticket["thread_id"])
+                except discord.NotFound:
+                    self.db.close_ticket(ticket["thread_id"])
+                except discord.DiscordException:
+                    pass  # nicht prüfbar, also zählt das Ticket weiter
+        return self.db.count_open_tickets(guild.id, user_id)
+
+    @commands.Cog.listener()
+    async def on_raw_thread_delete(self, payload: discord.RawThreadDeleteEvent) -> None:
+        self.db.close_ticket(payload.thread_id)
+
+    @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
+        # Archivierte Threads meldet discord.py beim Löschen des Channels nicht einzeln.
+        self.db.close_channel_tickets(channel.id)
 
     # --- Kern-Aktionen (von Buttons UND Slash-Commands genutzt) ---------------
 
@@ -199,8 +261,28 @@ class TicketCog(commands.Cog):
                 "⚠️ Hier lassen sich keine Tickets öffnen.", ephemeral=True
             )
             return
-        if self.db.count_open_tickets(guild.id, interaction.user.id) >= MAX_OPEN_PER_USER:
-            await interaction.response.send_message(
+        # Mehrere schnelle Klicks sähen sonst alle noch den alten Ticket-Stand.
+        key = (guild.id, interaction.user.id)
+        if key in self._opening:
+            await interaction.response.send_message("⏳ Dein Ticket wird gerade erstellt.", ephemeral=True)
+            return
+        self._opening.add(key)
+        try:
+            await interaction.response.defer(ephemeral=True)
+            await self._create_ticket(interaction, guild, parent, cfg, value)
+        finally:
+            self._opening.discard(key)
+
+    async def _create_ticket(
+        self,
+        interaction: discord.Interaction,
+        guild: discord.Guild,
+        parent: discord.TextChannel,
+        cfg: dict,
+        value: str,
+    ) -> None:
+        if await self._count_open_tickets(guild, interaction.user.id) >= MAX_OPEN_PER_USER:
+            await interaction.followup.send(
                 f"⚠️ Du hast bereits {MAX_OPEN_PER_USER} offene Tickets. "
                 "Schließe erst eines, bevor du ein neues öffnest.",
                 ephemeral=True,
@@ -214,7 +296,6 @@ class TicketCog(commands.Cog):
             if cat:
                 cat_id, label = cat["id"], cat["label"]
 
-        await interaction.response.defer(ephemeral=True)
         number = self.db.next_ticket_number(guild.id)
         name = f"ticket-{number:04d}-{_slug(interaction.user.display_name)}"[:100]
         try:
@@ -324,40 +405,49 @@ class TicketCog(commands.Cog):
                 hint, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
             )
             return
-        await interaction.response.send_message(
-            f"🔒 Ticket wird von {interaction.user.mention} geschlossen — Transcript wird gesichert…"
-        )
+        # Vor dem ersten await schließen, sonst erzeugt ein Doppelklick zwei Transcripts.
+        self.db.close_ticket(thread.id)
+        try:
+            await interaction.response.send_message(
+                f"🔒 Ticket wird von {interaction.user.mention} geschlossen — Transcript wird gesichert…"
+            )
+        except discord.HTTPException:
+            logger.warning("Ticket %s: Antwort nicht möglich, wird trotzdem geschlossen.", thread.id)
         await self._finalize_close(thread, ticket, cfg, interaction.user)
 
     async def _finalize_close(
         self, thread: discord.Thread, ticket: dict, cfg: dict, closed_by: discord.abc.User
     ) -> None:
-        self.db.close_ticket(thread.id)
         guild = thread.guild
 
         # Nachrichten strukturiert sammeln und als Transcript (für die Web-Ansicht)
         # speichern — unabhängig davon, ob ein Log-Channel gesetzt ist.
+        token = secrets.token_urlsafe(16)
         try:
-            messages = await self._collect_messages(thread)
+            messages, attachments = await self._collect_messages(thread)
         except discord.HTTPException:
             logger.exception("Ticket-Verlauf konnte nicht gelesen werden.")
-            messages = []
-        token = secrets.token_urlsafe(16)
+            messages, attachments = [], []
         opener = guild.get_member(ticket["opener_id"])
-        self.db.save_ticket_transcript(
-            token=token,
-            thread_id=thread.id,
-            guild_id=guild.id,
-            number=ticket["number"],
-            category_label=ticket["category_label"],
-            opener_id=ticket["opener_id"],
-            opener_name=opener.display_name if opener else str(ticket["opener_id"]),
-            closed_by_id=closed_by.id,
-            closed_by_name=getattr(closed_by, "display_name", str(closed_by)),
-            closed_at=time.time(),
-            message_count=len(messages),
-            data=json.dumps(messages, ensure_ascii=False),
-        )
+        closed_at = time.time()
+
+        def save_transcript() -> None:
+            self.db.save_ticket_transcript(
+                token=token,
+                thread_id=thread.id,
+                guild_id=guild.id,
+                number=ticket["number"],
+                category_label=ticket["category_label"],
+                opener_id=ticket["opener_id"],
+                opener_name=opener.display_name if opener else str(ticket["opener_id"]),
+                closed_by_id=closed_by.id,
+                closed_by_name=getattr(closed_by, "display_name", str(closed_by)),
+                closed_at=closed_at,
+                message_count=len(messages),
+                data=json.dumps(messages, ensure_ascii=False),
+            )
+
+        save_transcript()
         base = os.environ.get("WEB_BASE_URL", "").rstrip("/")
         url = f"{base}/t/{token}" if base else None
 
@@ -401,10 +491,61 @@ class TicketCog(commands.Cog):
         except discord.HTTPException:
             pass
 
-    async def _collect_messages(self, thread: discord.Thread) -> list[dict]:
-        """Liest den Thread-Verlauf in eine serialisierbare Nachrichtenliste."""
+        # Erst jetzt kopieren: Schließen und Transcript hängen nicht an den Downloads.
+        if await self._copy_attachments(token, attachments):
+            save_transcript()
+
+    async def _copy_attachments(
+        self, token: str, attachments: list[tuple[dict, discord.Attachment]]
+    ) -> bool:
+        """Sichert Anhänge, denn Discord-Links laufen nach etwa einem Tag ab.
+
+        Aktualisiert die Transcript-Einträge direkt. Zu große oder fehlgeschlagene
+        Dateien behalten den Discord-Link. True, wenn etwas kopiert wurde.
+        """
+        folder = constants.STATIC_DIR / "transcripts" / token
+        free, copied = MAX_TRANSCRIPT_BYTES, False
+        deadline = time.monotonic() + ATTACHMENT_SECONDS
+        for entry, attachment in attachments:
+            seconds = deadline - time.monotonic()
+            if seconds <= 0:
+                logger.warning("Ticket-Anhänge: Zeitlimit erreicht, Rest behält den Discord-Link.")
+                break
+            if attachment.size > min(MAX_ATTACHMENT_BYTES, free):
+                continue
+            kind = (attachment.content_type or "").split(";")[0].strip().lower()
+            extension = IMAGE_EXTENSIONS.get(kind, ".bin")
+            name = f"{secrets.token_hex(8)}{extension}"
+            try:
+                data = await asyncio.wait_for(attachment.read(), seconds)
+                await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
+                await asyncio.to_thread((folder / name).write_bytes, data)
+            except Exception:  # noqa: BLE001 - ein Anhang darf den Rest nicht verhindern
+                logger.warning("Ticket-Anhang konnte nicht gesichert werden.", exc_info=True)
+                continue
+            free, copied = free - len(data), True
+            entry.update(url=f"/static/transcripts/{token}/{name}", is_image=extension != ".bin")
+        return copied
+
+    async def _collect_messages(
+        self, thread: discord.Thread
+    ) -> tuple[list[dict], list[tuple[dict, discord.Attachment]]]:
+        """Liest den Verlauf als serialisierbare Liste, dazu die Anhänge mit ihrem Eintrag."""
         out: list[dict] = []
+        attachments: list[tuple[dict, discord.Attachment]] = []
         async for m in thread.history(limit=None, oldest_first=True):
+            entries = [
+                (
+                    {
+                        "url": a.url,
+                        "name": a.filename,
+                        "is_image": bool((a.content_type or "").startswith("image/")),
+                    },
+                    a,
+                )
+                for a in m.attachments
+            ]
+            attachments += entries
             out.append({
                 "author_id": str(m.author.id),
                 "author_name": m.author.display_name,
@@ -412,18 +553,11 @@ class TicketCog(commands.Cog):
                 "bot": bool(m.author.bot),
                 "ts": m.created_at.timestamp(),
                 "content": (m.clean_content or "")[:4000],
-                "attachments": [
-                    {
-                        "url": a.url,
-                        "name": a.filename,
-                        "is_image": bool((a.content_type or "").startswith("image/")),
-                    }
-                    for a in m.attachments
-                ],
+                "attachments": [entry for entry, _attachment in entries],
             })
             if len(out) >= 2000:  # Schutz vor extrem langen Tickets
                 break
-        return out
+        return out, attachments
 
     # --- Slash-Commands -------------------------------------------------------
 
@@ -455,14 +589,22 @@ class TicketCog(commands.Cog):
                 "⚠️ Bitte einen normalen Text-Channel wählen.", ephemeral=True
             )
             return
+        await interaction.response.defer(ephemeral=True)
         try:
             await self.post_panel(interaction.guild, target)  # type: ignore[arg-type]
         except discord.Forbidden:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"⚠️ Ich darf in {target.mention} nicht schreiben.", ephemeral=True
             )
             return
-        await interaction.response.send_message(
+        except discord.HTTPException:
+            logger.exception("Ticket-Panel konnte nicht gepostet werden (Guild %s).", interaction.guild_id)
+            await interaction.followup.send(
+                "⚠️ Discord hat das Panel abgelehnt. Das bisherige Panel bleibt bestehen.",
+                ephemeral=True,
+            )
+            return
+        await interaction.followup.send(
             f"✅ Ticket-Panel in {target.mention} gepostet. Das System ist aktiv.", ephemeral=True
         )
 
@@ -537,7 +679,7 @@ class TicketCog(commands.Cog):
             ]
         else:
             lines.append("— keine (Standard-Thema »Support«)")
-        embed = discord.Embed(title="🎫 Ticket-Konfiguration", description="\n".join(lines), color=ACCENT)
+        embed = discord.Embed(title="🎫 Ticket-Konfiguration", description=fit_lines(lines, EMBED_TEXT_LIMIT), color=ACCENT)
         await interaction.response.send_message(
             embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
         )
@@ -585,9 +727,9 @@ class TicketCog(commands.Cog):
     async def category_add(
         self,
         interaction: discord.Interaction,
-        label: str,
+        label: app_commands.Range[str, 1, 100],
         emoji: str | None = None,
-        description: str | None = None,
+        description: app_commands.Range[str, 1, 100] | None = None,
     ) -> None:
         if not await self._require_manage(interaction):
             return
@@ -597,9 +739,20 @@ class TicketCog(commands.Cog):
                 "⚠️ Mehr als 25 Themen unterstützt das Auswahlmenü nicht.", ephemeral=True
             )
             return
+        label = label.strip()
+        if not label:
+            await interaction.response.send_message("⚠️ Das Thema braucht einen Namen.", ephemeral=True)
+            return
+        try:
+            emoji = normalize_category_emoji(emoji or "")
+        except ValueError:
+            await interaction.response.send_message(
+                "⚠️ Das ist kein gültiges Emoji. Wähle eins aus der Emoji-Auswahl oder lass das Feld leer.",
+                ephemeral=True,
+            )
+            return
         cid = self.db.add_ticket_category(
-            interaction.guild_id, label.strip()[:100],
-            (emoji or "").strip() or None, (description or "").strip()[:100] or None,
+            interaction.guild_id, label, emoji, (description or "").strip() or None
         )
         await self.refresh_panel(interaction.guild)  # type: ignore[arg-type]
         await interaction.response.send_message(
@@ -635,7 +788,7 @@ class TicketCog(commands.Cog):
             + (f" — {c['description']}" if c["description"] else "")
             for c in cats
         ]
-        await interaction.response.send_message("\n".join(lines), ephemeral=True)
+        await send_lines(interaction, lines)
 
 
 async def setup(bot: commands.Bot) -> None:

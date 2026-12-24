@@ -2,14 +2,10 @@ import { motion } from "motion/react";
 import { Link, Navigate } from "react-router-dom";
 import { Icon } from "../components/Icon";
 import { useAuth } from "../lib/auth";
-import { Spinner } from "../components/common";
 
 export default function GuildPicker() {
-  const { me, loading } = useAuth();
-  if (loading) return <Spinner />;
-  if (!me?.authenticated) return <Navigate to="/" replace />;
-
-  const guilds = me.guilds ?? [];
+  const { me } = useAuth();
+  const guilds = me?.guilds ?? [];
   // Keine Admin-Rechte? -> persönliches Dashboard.
   if (guilds.length === 0) return <Navigate to="/me" replace />;
   // Nur ein Admin-Server? Direkt rein.
@@ -21,7 +17,7 @@ export default function GuildPicker() {
         <img src="/assets/YamiKun.webp" alt="" className="h-11 w-11 rounded-xl object-cover" />
         <div>
           <h1 className="font-display text-2xl font-bold">Server wählen</h1>
-          <p className="text-sm text-muted">Angemeldet als {me.username}</p>
+          <p className="text-sm text-muted">Angemeldet als {me?.username}</p>
         </div>
       </div>
 

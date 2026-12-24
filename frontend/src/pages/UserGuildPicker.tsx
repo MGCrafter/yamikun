@@ -2,15 +2,11 @@ import { motion } from "motion/react";
 import { Link, Navigate } from "react-router-dom";
 import { Icon } from "../components/Icon";
 import { useAuth } from "../lib/auth";
-import { Spinner } from "../components/common";
 
 // Server-Auswahl für das persönliche Dashboard (alle Server, in denen man Mitglied ist).
 export default function UserGuildPicker() {
-  const { me, loading } = useAuth();
-  if (loading) return <Spinner />;
-  if (!me?.authenticated) return <Navigate to="/" replace />;
-
-  const guilds = me.member_guilds ?? [];
+  const { me } = useAuth();
+  const guilds = me?.member_guilds ?? [];
   if (guilds.length === 0) return <Navigate to="/?error=no_access" replace />;
   if (guilds.length === 1) return <Navigate to={`/u/${guilds[0].id}`} replace />;
 
@@ -20,7 +16,7 @@ export default function UserGuildPicker() {
         <img src="/assets/YamiKun.webp" alt="" className="h-11 w-11 rounded-xl object-cover" />
         <div>
           <h1 className="font-display text-2xl font-bold">Mein Dashboard</h1>
-          <p className="text-sm text-muted">Wähle einen Server, {me.username}</p>
+          <p className="text-sm text-muted">Wähle einen Server, {me?.username}</p>
         </div>
       </div>
       <div className="grid gap-3">

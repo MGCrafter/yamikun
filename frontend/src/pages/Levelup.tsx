@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { motion } from "motion/react";
 import { useApiData } from "../lib/useApiData";
 import { api, errText } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useToast } from "../components/ui/Toast";
-import { PageHeader, Panel, InfoBanner, Spinner } from "../components/common";
+import { PageHeader, Panel, InfoBanner } from "../components/common";
+import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
+import { knownId, useServerForm } from "../lib/useServerForm";
 import { useValidation } from "../lib/useValidation";
 import { DiscordMarkdown } from "../components/DiscordMarkdown";
 import { maxLen, DISCORD } from "../lib/validators";
@@ -27,28 +29,25 @@ const PLACEHOLDER_HELP: Record<string, string> = {
   "{server}": "Servername",
 };
 
+const read = (d: LevelupData | null) => ({
+  channelId: knownId(d?.channels, d?.channel_id),
+  message: d?.message ?? "",
+  ping: d?.ping ?? true,
+});
+
 export default function Levelup() {
   const { gid } = useParams();
   const { me } = useAuth();
   const { push } = useToast();
-  const { data, loading } = useApiData<LevelupData>(`/api/g/${gid}/levelup`);
+  const { data, error, reload, patch } = useApiData<LevelupData>(`/api/g/${gid}/levelup`);
 
-  const [channelId, setChannelId] = useState("");
-  const [message, setMessage] = useState("");
-  const [ping, setPing] = useState(true);
+  const form = useServerForm(data, read);
+  const { channelId, message, ping } = form.values;
   const [busy, setBusy] = useState(false);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const v = useValidation({ message }, { message: [maxLen(DISCORD.MESSAGE)] });
 
-  useEffect(() => {
-    if (data) {
-      setChannelId(data.channel_id ?? "");
-      setMessage(data.message);
-      setPing(data.ping);
-    }
-  }, [data]);
-
-  if (loading || !data) return <Spinner />;
+  if (!data) return <LoadState error={error} onRetry={reload} />;
 
   const serverName = me?.guilds?.find((g) => g.id === gid)?.name ?? "Dein Server";
   const preview = message
@@ -61,12 +60,12 @@ export default function Levelup() {
   function insert(token: string) {
     const ta = taRef.current;
     if (!ta) {
-      setMessage((m) => m + token);
+      form.set((v) => ({ message: v.message + token }));
       return;
     }
     const start = ta.selectionStart;
     const end = ta.selectionEnd;
-    setMessage((m) => m.slice(0, start) + token + m.slice(end));
+    form.set((v) => ({ message: v.message.slice(0, start) + token + v.message.slice(end) }));
     requestAnimationFrame(() => {
       ta.focus();
       ta.selectionStart = ta.selectionEnd = start + token.length;
@@ -78,6 +77,8 @@ export default function Levelup() {
     setBusy(true);
     try {
       await api.post(`/api/g/${gid}/levelup`, { channel_id: channelId, message, ping });
+      form.saved(form.values);
+      patch({ channel_id: channelId || null, message, ping });
       push("ok", "Level-Up-Einstellungen gespeichert.");
     } catch (err) {
       push("err", errText(err));
@@ -97,7 +98,7 @@ export default function Levelup() {
         <Panel title="Einstellungen">
           <label className="mb-5 flex flex-col gap-2 label">
             Channel
-            <select className="field" value={channelId} onChange={(e) => setChannelId(e.target.value)}>
+            <select className="field" value={channelId} onChange={(e) => form.set({ channelId: e.target.value })}>
               <option value="">— kein Channel —</option>
               {data.channels.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -115,7 +116,7 @@ export default function Levelup() {
               </span>
             </span>
             <label className="switch">
-              <input type="checkbox" checked={ping} onChange={() => setPing((v) => !v)} />
+              <input type="checkbox" checked={ping} onChange={() => form.set({ ping: !ping })} />
               <span className="track" />
               <span className="thumb" />
             </label>
@@ -134,14 +135,14 @@ export default function Levelup() {
               ref={taRef}
               className="field min-h-[110px] resize-y font-sans"
               value={message}
-              onChange={(e) => setMessage(e.target.value)}
+              onChange={(e) => form.set({ message: e.target.value })}
               onBlur={v.blur("message")}
               placeholder="Leer lassen → schönes Standard-Embed mit Level, Belohnung & Kontostand."
             />
           </Field>
 
-          <div className="mt-4 flex items-center justify-between gap-3">
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setMessage("")}>
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => form.set({ message: "" })}>
               Auf Standard zurücksetzen
             </button>
             <button className="btn-primary" onClick={save} disabled={busy || !v.isValid}>

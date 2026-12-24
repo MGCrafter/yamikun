@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { motion } from "motion/react";
 import { useApiData } from "../lib/useApiData";
-import { api, errText } from "../lib/api";
+import { api, ApiError, errText } from "../lib/api";
 import { useToast } from "../components/ui/Toast";
 import { ImageDropzone } from "../components/ui/ImageDropzone";
 import { Icon } from "../components/Icon";
-import { PageHeader, Panel, InfoBanner, EmptyState, Spinner } from "../components/common";
+import { PageHeader, Panel, InfoBanner, EmptyState } from "../components/common";
+import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
 import { useValidation } from "../lib/useValidation";
 import { required, maxLen, DISCORD } from "../lib/validators";
@@ -39,7 +40,7 @@ const COMMON_EMOJIS = ["🎉", "🔥", "✅", "❗", "⚠️", "📢", "🎁", "
 export default function Announce() {
   const { gid } = useParams();
   const { push } = useToast();
-  const { data, loading, reload } = useApiData<AnnounceData>(`/api/g/${gid}/announce`);
+  const { data, error, reload } = useApiData<AnnounceData>(`/api/g/${gid}/announce`);
 
   const [channelId, setChannelId] = useState("");
   const [content, setContent] = useState("");
@@ -56,6 +57,8 @@ export default function Announce() {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [listFilter, setListFilter] = useState("");
   const [busy, setBusy] = useState(false);
+  // Angefangener Text, während eine gesendete Nachricht bearbeitet wird.
+  const draft = useRef<(() => void) | null>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const topRef = useRef<HTMLDivElement>(null);
 
@@ -79,7 +82,7 @@ export default function Announce() {
     return () => URL.revokeObjectURL(url);
   }, [imageFile]);
 
-  if (loading || !data) return <Spinner />;
+  if (!data) return <LoadState error={error} onRetry={reload} />;
 
   const preview = filePreview ?? (existingImage && !removeImage ? existingImage : null);
   const hasBody =
@@ -109,8 +112,7 @@ export default function Announce() {
     setPingRoles((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   }
 
-  function resetComposer() {
-    setEditingId(null);
+  function clearComposer() {
     setContent("");
     setTitle("");
     setImageFile(null);
@@ -119,7 +121,25 @@ export default function Announce() {
     setPingRoles([]);
   }
 
+  /** Beendet das Bearbeiten und holt den vorherigen Entwurf samt Channel zurück. */
+  function leaveEdit() {
+    setEditingId(null);
+    clearComposer();
+    draft.current?.();
+    draft.current = null;
+  }
+
   function startEdit(m: SentMessage) {
+    // Beim Wechsel zwischen zwei Nachrichten bleibt der ursprüngliche Entwurf erhalten.
+    draft.current ??= () => {
+      setChannelId(channelId);
+      setContent(content);
+      setAsEmbed(asEmbed);
+      setTitle(title);
+      setColor(color);
+      setPingRoles(pingRoles);
+      setImageFile(imageFile);
+    };
     setEditingId(m.id);
     setChannelId(m.channel_id);
     setContent(m.content);
@@ -152,15 +172,23 @@ export default function Announce() {
         if (removeImage && !imageFile) form.append("remove_image", "1");
         await api.upload(`/api/g/${gid}/announce/edit`, form);
         push("ok", "Nachricht aktualisiert.");
+        leaveEdit();
       } else {
         form.append("channel_id", channelId);
         await api.upload(`/api/g/${gid}/announce/send`, form);
         push("ok", "Nachricht gesendet.");
+        clearComposer();
       }
-      resetComposer();
-      reload();
+      void reload();
     } catch (err) {
       push("err", errText(err));
+      if (editingId !== null && err instanceof ApiError && ["msg_gone", "not_found"].includes(err.code)) {
+        // Die Nachricht gibt es nicht mehr: Der Text bleibt als neuer Entwurf stehen.
+        setEditingId(null);
+        setExistingImage(null);
+        draft.current = null;
+        void reload();
+      }
     } finally {
       setBusy(false);
     }
@@ -171,8 +199,8 @@ export default function Announce() {
     try {
       await api.post(`/api/g/${gid}/announce/delete`, { id: m.id, delete_message: true });
       push("ok", "Nachricht gelöscht.");
-      if (editingId === m.id) resetComposer();
-      reload();
+      if (editingId === m.id) leaveEdit();
+      void reload();
     } catch (err) {
       push("err", errText(err));
     }
@@ -363,12 +391,13 @@ export default function Announce() {
                 if (existingImage) setRemoveImage(true);
               }}
               label="Bild"
+              limit={asEmbed ? undefined : "max. 10 MB (ab Boost-Level 2: 50 MB)"}
             />
           </div>
 
           <div className="mt-4 flex items-center justify-end gap-2">
             {editing && (
-              <button type="button" className="btn-ghost" onClick={resetComposer}>
+              <button type="button" className="btn-ghost" onClick={leaveEdit}>
                 Abbrechen
               </button>
             )}

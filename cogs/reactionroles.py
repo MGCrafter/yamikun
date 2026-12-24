@@ -6,19 +6,26 @@
 - Beim Reagieren/Entreagieren vergibt bzw. entfernt der Bot die Rolle.
 
 Emoji-Speicherung: Unicode-Emoji direkt ("🎮"); Server-Emojis als "name:id".
+Der Name dient nur der Anzeige, verglichen wird die ID (Emojis sind umbenennbar).
 """
 
 from __future__ import annotations
 
 import logging
+import time
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from cogs.permissions import ROLE_ERRORS, role_grant_error
+from cogs.permissions import ROLE_ERRORS, is_elevated_role, role_grant_error
+from cogs.replies import send_lines
 
 logger = logging.getLogger("oaken-tower-bot")
+
+# So lange darf das Ereignis zu einer vom Bot entfernten Reaktion auf sich warten lassen.
+OWN_REMOVAL_SECONDS = 60
+ARCHIVED_THREAD = 50083  # Discord-Fehlercode
 
 
 def emoji_key(emoji: discord.PartialEmoji | discord.Emoji | str) -> str:
@@ -30,12 +37,32 @@ def emoji_key(emoji: discord.PartialEmoji | discord.Emoji | str) -> str:
     return emoji.name or ""
 
 
+async def message_channel(
+    guild: discord.Guild, channel_id: int
+) -> discord.abc.GuildChannel | discord.Thread:
+    """Channel oder Thread mit Nachrichten, sonst ValueError.
+
+    Archivierte Threads fehlen im Cache und werden bei Discord abgefragt.
+    """
+    channel = guild.get_channel_or_thread(channel_id)
+    if channel is None:
+        try:
+            channel = await guild.fetch_channel(channel_id)
+        except discord.InvalidData as exc:  # z.B. Channel eines anderen Servers
+            raise ValueError("channel") from exc
+    if not isinstance(channel, discord.abc.Messageable):
+        raise ValueError("channel")
+    return channel
+
+
 class ReactionRolesCog(commands.Cog):
     """Selbstvergabe von Rollen per Reaktion."""
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.db = bot.db  # type: ignore[attr-defined]
+        # (Nachricht, Mitglied, Emoji) -> Ablaufzeit, siehe _remove_member_reaction.
+        self._own_removals: dict[tuple[int, int, int | str | None], float] = {}
 
     # --- Gemeinsame Logik (auch vom Webpanel genutzt) -------------------------
 
@@ -58,16 +85,37 @@ class ReactionRolesCog(commands.Cog):
         """
         pe = discord.PartialEmoji.from_str(emoji)
         key = emoji_key(pe)
-        channel = guild.get_channel(channel_id)
-        if not isinstance(channel, (discord.TextChannel, discord.Thread, discord.VoiceChannel)):
-            raise ValueError("channel")
+        channel = await message_channel(guild, channel_id)
         message = await channel.fetch_message(message_id)
         await message.add_reaction(pe)
         self.db.add_reaction_role(guild.id, channel_id, message_id, key, role_id, required_role_id)
+        for stored in self._stored_keys(guild.id, message_id, pe):
+            if stored != key:  # dieselbe Bindung unter dem früheren Emoji-Namen
+                self.db.remove_reaction_role(guild.id, message_id, stored)
         return key
 
     def unbind(self, guild_id: int, message_id: int, emoji: str) -> bool:
-        return self.db.remove_reaction_role(guild_id, message_id, emoji_key(emoji))
+        keys = self._stored_keys(guild_id, message_id, emoji)
+        removed = [self.db.remove_reaction_role(guild_id, message_id, key) for key in keys]
+        return any(removed)
+
+    def _stored_keys(
+        self, guild_id: int, message_id: int, emoji: discord.PartialEmoji | str
+    ) -> list[str]:
+        """DB-Schlüssel zu diesem Emoji, bester Treffer zuerst."""
+        if isinstance(emoji, str):
+            emoji = discord.PartialEmoji.from_str(emoji)
+        key = emoji_key(emoji)
+        if not emoji.id:
+            return [key]
+        # Ältere Datenbanken können nach einer Umbenennung zwei Zeilen enthalten.
+        return sorted(self.db.reaction_role_keys(guild_id, message_id, emoji.id), key=lambda stored: stored != key)
+
+    def _find_binding(
+        self, payload: discord.RawReactionActionEvent
+    ) -> tuple[int, int | None] | None:
+        keys = self._stored_keys(payload.guild_id, payload.message_id, payload.emoji)  # type: ignore[arg-type]
+        return self.db.get_reaction_role(payload.guild_id, payload.message_id, keys[0]) if keys else None
 
     # --- Listener -------------------------------------------------------------
 
@@ -75,9 +123,7 @@ class ReactionRolesCog(commands.Cog):
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
         if payload.guild_id is None or (self.bot.user and payload.user_id == self.bot.user.id):
             return
-        binding = self.db.get_reaction_role(
-            payload.guild_id, payload.message_id, emoji_key(payload.emoji)
-        )
+        binding = self._find_binding(payload)
         if not binding:
             return
         role_id, required_role_id = binding
@@ -87,6 +133,10 @@ class ReactionRolesCog(commands.Cog):
         role = guild.get_role(role_id)
         member = payload.member or guild.get_member(payload.user_id)
         if role is None or member is None or member.bot:
+            return
+        if is_elevated_role(role):
+            # Bindungen aus älteren Versionen wurden ohne Prüfung der Rechte angelegt.
+            logger.warning("Reaction Role: Rolle %s in %s hat Verwaltungsrechte und wird nicht vergeben.", role.id, guild.id)
             return
         # Optionale Voraussetzungs-Rolle: fehlt sie, vergeben wir nichts und
         # nehmen die Reaktion des Mitglieds wieder weg (klares Feedback).
@@ -107,26 +157,36 @@ class ReactionRolesCog(commands.Cog):
         member: discord.Member,
     ) -> None:
         """Entfernt die Reaktion eines Mitglieds (z.B. wenn die Voraussetzung fehlt)."""
-        channel = guild.get_channel(payload.channel_id)
-        if not isinstance(channel, (discord.TextChannel, discord.Thread, discord.VoiceChannel)):
-            return
+        # Discord meldet auch diese Entfernung und nennt nicht, wer sie ausgelöst hat.
+        # Ohne Merker verlöre das Mitglied eine Rolle, die es von Hand bekommen hat.
+        now = time.monotonic()
+        self._own_removals = {key: end for key, end in self._own_removals.items() if end > now}
+        removal = (payload.message_id, member.id, payload.emoji.id or payload.emoji.name)
+        expires = 0.0
         try:
+            channel = await message_channel(guild, payload.channel_id)
             message = await channel.fetch_message(payload.message_id)
+            self._own_removals[removal] = float("inf")  # das Ereignis kann vor der Antwort kommen
             await message.remove_reaction(payload.emoji, member)
+            expires = time.monotonic() + OWN_REMOVAL_SECONDS
         except discord.Forbidden:
             logger.warning(
                 "Reaction Role: keine Berechtigung, Reaktion in %s zu entfernen.", guild.id
             )
-        except discord.HTTPException:
+        except (ValueError, discord.HTTPException):
             logger.debug("Reaction Role: Reaktion entfernen fehlgeschlagen.", exc_info=True)
+        finally:
+            if self._own_removals.pop(removal, None) and expires:
+                self._own_removals[removal] = expires
 
     @commands.Cog.listener()
     async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent) -> None:
         if payload.guild_id is None:
             return
-        binding = self.db.get_reaction_role(
-            payload.guild_id, payload.message_id, emoji_key(payload.emoji)
-        )
+        removal = (payload.message_id, payload.user_id, payload.emoji.id or payload.emoji.name)
+        if self._own_removals.pop(removal, 0) > time.monotonic():
+            return
+        binding = self._find_binding(payload)
         if not binding:
             return
         role_id, _ = binding
@@ -172,7 +232,8 @@ class ReactionRolesCog(commands.Cog):
         message_id: str,
         emoji: str,
         role: discord.Role,
-        channel: discord.TextChannel | None = None,
+        # Threads ungelöst übernehmen: discord.py kennt archivierte nicht und bräche ab.
+        channel: discord.TextChannel | discord.VoiceChannel | app_commands.AppCommandThread | None = None,
         required_role: discord.Role | None = None,
     ) -> None:
         await interaction.response.defer(ephemeral=True)
@@ -203,8 +264,10 @@ class ReactionRolesCog(commands.Cog):
                 "⚠️ Ich darf in dem Channel keine Reaktion hinzufügen.", ephemeral=True
             )
             return
-        except discord.HTTPException:
+        except discord.HTTPException as exc:
             await interaction.followup.send(
+                "⚠️ Der Thread ist archiviert. Öffne ihn wieder und versuche es dann nochmal."
+                if exc.code == ARCHIVED_THREAD else
                 "⚠️ Das sieht nicht nach einem gültigen Emoji aus (oder ich kann dieses Server-Emoji nicht nutzen).",
                 ephemeral=True,
             )
@@ -237,7 +300,7 @@ class ReactionRolesCog(commands.Cog):
             disp = emoji if ":" not in emoji else f"<:{emoji}>"
             req = f" · nur <@&{required_role_id}>" if required_role_id else ""
             lines.append(f"• {disp} → <@&{role_id}>  (Nachricht `{message_id}`{req})")
-        await interaction.response.send_message("\n".join(lines), ephemeral=True)
+        await send_lines(interaction, lines)
 
 
 async def setup(bot: commands.Bot) -> None:

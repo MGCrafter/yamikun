@@ -1434,3 +1434,66 @@ async def test_custom_edit_while_selected_cancels_delivery(store, configured, mo
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+def link_discord(store, uid, discord_id, coins, last_daily=1000):
+    store.conn.execute("INSERT INTO twitch_chat_links VALUES(?,?,'Discord')", (uid, discord_id))
+    store.conn.execute("INSERT INTO levels(guild_id,user_id,coins) VALUES(0,?,?)", (discord_id, coins))
+    store.conn.execute("INSERT INTO daily VALUES(0,?,?,1)", (discord_id, last_daily))
+    store.conn.commit()
+
+
+def test_credits_work_with_a_negative_balance_but_spending_does_not(store):
+    engine = Engine(store, "999")
+    link_discord(store, "10", 42, -400, last_daily=0)
+    # Die erste Nachricht schreibt das fällige Daily gut und darf nicht scheitern.
+    assert run(engine, "hallo") == {}
+    assert engine.balance("100", "10") == -390
+    engine.money("100", "10", 0)
+    with pytest.raises(ValueError):
+        engine.money("100", "10", -1)
+    assert engine.balance("100", "10") == -390
+
+
+def test_one_broken_game_or_duel_does_not_block_the_others(store, caplog):
+    engine = Engine(store, "999")
+    for uid, name in (("10", "luna"), ("11", "mika"), ("12", "nova"), ("13", "ori")):
+        engine.touch("100", uid, name)
+    hand = {"cards": [["10", "♠"], ["K", "♥"]], "bet": 100, "stood": True}
+    game = {"dealer": [["10", "♦"], ["7", "♦"]], "deck": [], "hands": [hand], "active": 0}
+    for uid, state in (("10", "kaputt"), ("11", json.dumps(game))):
+        store.conn.execute("INSERT INTO twitch_chat_games VALUES('100',?,?,1100)", (uid, state))
+    for challenger, state in (("12", "kaputt"), ("13", None)):
+        store.conn.execute("INSERT INTO twitch_chat_duels(channel_id,challenger,target,bet,expires,state) "
+                           "VALUES('100',?,'11',50,1100,?)", (challenger, state))
+    store.conn.commit()
+
+    engine.expire_games(now=2000)
+
+    assert not store.conn.in_transaction
+    assert engine.balance("100", "11") == 200  # 20 gegen 17 gewinnt
+    assert engine.balance("100", "13") == 50   # offene Einladung wird erstattet
+    assert [r[0] for r in store.conn.execute("SELECT user_id FROM twitch_chat_games")] == ["10"]
+    assert [r[0] for r in store.conn.execute("SELECT challenger FROM twitch_chat_duels")] == ["12"]
+    assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 2
+
+
+def test_failed_payout_is_rolled_back_with_its_game(store, monkeypatch):
+    engine = Engine(store, "999")
+    for uid, name in (("10", "luna"), ("11", "mika")):
+        engine.touch("100", uid, name)
+    store.conn.execute("INSERT INTO twitch_chat_duels(channel_id,challenger,target,bet,expires,state) VALUES('100','10','11',50,1100,?)",
+                       (json.dumps({"deck": [], "players": {uid: {"cards": [["9", "♠"]], "stood": True} for uid in ("10", "11")}}),))
+    store.conn.commit()
+    money = engine.money
+
+    def fail_second(cid, uid, delta):
+        if uid == "11":
+            raise RuntimeError("kaputt")
+        money(cid, uid, delta)
+
+    monkeypatch.setattr(engine, "money", fail_second)
+    engine.expire_games(now=2000)
+    # Gleichstand: Ohne Rollback hätte nur der Herausforderer Coins, bei jedem Lauf erneut.
+    assert engine.balance("100", "10") == 0
+    assert store.conn.execute("SELECT COUNT(*) FROM twitch_chat_duels").fetchone()[0] == 1

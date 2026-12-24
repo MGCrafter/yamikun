@@ -21,17 +21,19 @@ COIN_EMOJI_NAME = "YamiToken"
 COIN_FALLBACK = "🪙"
 SPINNER = "🎰"
 REEL_DELAY = 0.8  # Sekunden zwischen den stoppenden Walzen
-LUCK_COPY = 0.40  # mit Glücksbringer: Chance, dass Walze 2/3 die erste kopiert
-BASE_COPY = 0.05  # immer aktiv: leichter Kopier-Bias → Gewinnchance ~2,8 % → ~4,3 %
+# Chance, dass Walze 2/3 die erste kopiert. Zusammen mit PAYOUTS ergibt das die Rückzahlung.
+# Sie muss auch mit Glücksbringer unter 100 % bleiben, sonst erzeugt jeder Spin Coins.
+BASE_COPY = 0.05    # normal: Gewinnchance ~4,3 %, Rückzahlung ~90 %
+LUCK_COPY = 0.0625  # mit Glücksbringer: Gewinnchance ~4,8 %, Rückzahlung ~99 %
 
 # Symbol-Key → Auszahlungs-Multiplikator (nur bei drei Gleichen).
 PAYOUTS: dict[str, int] = {
-    "token": 100,  # Jackpot (:YamiToken:)
-    "diamond": 35,
-    "star": 25,
-    "bell": 15,
-    "lemon": 10,
-    "cherry": 10,
+    "token": 60,  # Jackpot (:YamiToken:)
+    "diamond": 25,
+    "star": 15,
+    "bell": 10,
+    "lemon": 7,
+    "cherry": 7,
 }
 # Anzeige der Nicht-Jackpot-Symbole (token wird zur Laufzeit aufgelöst).
 DISPLAY: dict[str, str] = {

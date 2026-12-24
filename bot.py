@@ -13,15 +13,16 @@ Siehe docs/archive/oaken-tower-bot-spec.md und README.md für Details.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+import signal
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from db import Database, DB_FILE
-
+# Vor allen eigenen Modulen: db.py und andere lesen DATA_DIR schon beim Import.
 try:
     from dotenv import load_dotenv
 
@@ -29,9 +30,13 @@ try:
 except ImportError:
     pass
 
+from db import Database, DB_FILE  # noqa: E402
+
 # --- Konstanten ---------------------------------------------------------------
 TOKEN_ENV: str = "DISCORD_TOKEN"
 GUILD_ENV: str = "GUILD_ID"
+# Docker schickt 10 s nach SIGTERM ein SIGKILL. Bis dahin muss die Datenbank zu sein.
+SHUTDOWN_TIMEOUT: float = 8.0
 COGS: tuple[str, ...] = (
     "cogs.oaken",
     "cogs.leveling",
@@ -89,7 +94,11 @@ class OakenTowerBot(commands.Bot):
         # privilegierter Intent, daher hinter einem Schalter.
         if os.environ.get("PRESENCE_INTENT") == "1":
             intents.presences = True
-        super().__init__(command_prefix="!", intents=intents)
+        super().__init__(
+            command_prefix="!", intents=intents,
+            # Rollen und @everyone pingt nur, wer es beim Senden ausdrücklich erlaubt.
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False),
+        )
         self.db = Database(DB_FILE)
 
     async def setup_hook(self) -> None:
@@ -128,9 +137,43 @@ class OakenTowerBot(commands.Bot):
         synced = await self.tree.sync()
         logger.info("%d Command(s) global gesynct (Verteilung bis ~1h).", len(synced))
 
+    async def start(self, token: str, *, reconnect: bool = True) -> None:
+        """Wie ``Client.start``, beendet sich bei SIGTERM (``docker stop``) aber sauber.
+
+        discord.py behandelt nur Strg+C. Im Container ist der Bot PID 1, und dort
+        ignoriert Linux SIGTERM ohne eigenen Handler: Der Bot liefe bis zum SIGKILL
+        weiter. ``signal.signal`` statt ``add_signal_handler``, weil es das unter
+        Windows nicht gibt.
+        """
+        loop, task = asyncio.get_running_loop(), asyncio.current_task()
+        assert task is not None
+        stopping = False
+
+        def on_sigterm(signum: int, _frame: object) -> None:
+            nonlocal stopping
+            if stopping:  # Zweites Signal: nicht weiter auf das Aufräumen warten.
+                os._exit(128 + signum)
+            stopping = True
+            loop.call_soon_threadsafe(task.cancel)
+
+        signal.signal(signal.SIGTERM, on_sigterm)
+        try:
+            await super().start(token, reconnect=reconnect)
+        except asyncio.CancelledError:
+            if not stopping:
+                raise
+            task.uncancel()
+            logger.info("SIGTERM erhalten, der Bot wird beendet.")
+
     async def close(self) -> None:
-        self.db.close()
-        await super().close()
+        # Erst die Cogs entladen (Webserver, Twitch, Loops), dann die Datenbank
+        # schließen: Beim Entladen wird sie noch gebraucht.
+        try:
+            await asyncio.wait_for(super().close(), SHUTDOWN_TIMEOUT)
+        except asyncio.TimeoutError:
+            logger.warning("Herunterfahren dauert zu lange, offene Aufgaben werden abgebrochen.")
+        finally:
+            self.db.close()
 
 
 bot = OakenTowerBot()
@@ -141,13 +184,31 @@ async def on_ready() -> None:
     logger.info("Eingeloggt als %s (ID: %s).", bot.user, bot.user.id if bot.user else "?")
 
 
+# Discords deutsche Namen der Rechte, die unsere Commands verlangen.
+PERMISSION_NAMES: dict[str, str] = {
+    "manage_channels": "Kanäle verwalten",
+    "manage_guild": "Server verwalten",
+    "manage_messages": "Nachrichten verwalten",
+    "manage_roles": "Rollen verwalten",
+    "moderate_members": "Mitglieder im Timeout",
+}
+
+
+def missing_permissions_text(missing: list[str]) -> str:
+    """Nennt die fehlenden Rechte; neutral, sobald eines keinen bekannten Namen hat."""
+    if not missing or any(name not in PERMISSION_NAMES for name in missing):
+        return "⛔ Dafür fehlt dir eine Berechtigung."
+    names = " und ".join(f"**{PERMISSION_NAMES[name]}**" for name in missing)
+    return f"⛔ Dafür brauchst du die Berechtigung{'en' if len(missing) > 1 else ''} {names}."
+
+
 @bot.tree.error
 async def on_app_command_error(
     interaction: discord.Interaction, error: app_commands.AppCommandError
 ) -> None:
     """Antwortet auf Command-Fehler dezent (ephemeral), statt zu crashen."""
     if isinstance(error, app_commands.MissingPermissions):
-        message = "⛔ Dafür brauchst du die Berechtigung **Kanäle verwalten**."
+        message = missing_permissions_text(error.missing_permissions)
     elif isinstance(error, app_commands.CommandOnCooldown):
         message = f"⏳ Zu schnell! Versuch's in {error.retry_after:.0f} s nochmal."
     else:

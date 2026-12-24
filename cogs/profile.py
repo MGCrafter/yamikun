@@ -46,11 +46,12 @@ def _owned_by_game(db, guild_id: int, user_id: int) -> dict[str, list[tuple[str,
 
 
 def _build_favs(db, guild_id: int, user_id: int) -> list[tuple[str, str, str, str, str | None]]:
-    """Lieblingskarten als [(spiel, card_id, name, rarity, url)] — nur noch existierende."""
+    """Lieblingskarten als [(spiel, card_id, name, rarity, url)], nur wenn der User sie noch hat."""
     cat = _game_catalog(db, guild_id)
+    owned = db.get_collection(guild_id, user_id)
     out: list[tuple[str, str, str, str, str | None]] = []
     for game, cid in db.get_fav_game_cards(guild_id, user_id).items():
-        if cid in cat:
+        if cid in cat and cid in owned:
             name, rarity, url, _g = cat[cid]
             out.append((game, cid, name, rarity, url))
     return out
@@ -330,7 +331,7 @@ class ProfileCog(commands.Cog):
     @app_commands.command(name="setbio", description="Setzt deine Profil-Bio.")
     @app_commands.guild_only()
     @app_commands.describe(text=f"Dein Bio-Text (max. {BIO_MAX_LEN} Zeichen, leer = löschen)")
-    async def setbio(self, interaction: discord.Interaction, text: str) -> None:
+    async def setbio(self, interaction: discord.Interaction, text: str = "") -> None:
         text = text.strip()
         if len(text) > BIO_MAX_LEN:
             await interaction.response.send_message(

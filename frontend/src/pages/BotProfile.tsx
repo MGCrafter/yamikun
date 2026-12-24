@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { useApiData } from "../lib/useApiData";
 import { api, errText } from "../lib/api";
 import { useToast } from "../components/ui/Toast";
 import { ImageDropzone } from "../components/ui/ImageDropzone";
-import { PageHeader, Panel, InfoBanner, Spinner } from "../components/common";
+import { PageHeader, Panel, InfoBanner } from "../components/common";
+import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
+import { useServerForm } from "../lib/useServerForm";
 import { useValidation } from "../lib/useValidation";
 import { maxLen, DISCORD } from "../lib/validators";
 
@@ -17,33 +19,30 @@ type BotProfileData = {
   can_change_nick: boolean;
 };
 
+const read = (d: BotProfileData | null) => ({ nick: d?.nick ?? "" });
+
 export default function BotProfile() {
   const { gid } = useParams();
   const { push } = useToast();
-  const { data, loading, reload } = useApiData<BotProfileData>(`/api/g/${gid}/botprofile`);
+  const { data, error, reload, patch } = useApiData<BotProfileData>(`/api/g/${gid}/botprofile`);
 
-  const [nick, setNick] = useState("");
-  const [avatar, setAvatar] = useState<string | null>(null);
+  const form = useServerForm(data, read);
+  const { nick } = form.values;
   const [busy, setBusy] = useState(false);
   const [imgBusy, setImgBusy] = useState(false);
   const v = useValidation({ nick }, { nick: [maxLen(DISCORD.NICK)] });
 
-  useEffect(() => {
-    if (data) {
-      setNick(data.nick);
-      setAvatar(data.avatar);
-    }
-  }, [data]);
-
-  if (loading || !data) return <Spinner />;
+  if (!data) return <LoadState error={error} onRetry={reload} />;
+  const avatar = data.avatar;
 
   async function saveNick() {
-    if (!v.validateAll()) return;
+    if (busy || !v.validateAll()) return;
     setBusy(true);
     try {
-      await api.post(`/api/g/${gid}/botprofile/nick`, { nick });
+      const r = await api.post(`/api/g/${gid}/botprofile/nick`, { nick });
+      form.saved(form.values);
+      patch({ nick: r.nick });
       push("ok", nick.trim() ? "Server-Nickname gesetzt." : "Nickname zurückgesetzt.");
-      reload();
     } catch (err) {
       push("err", errText(err));
     } finally {
@@ -57,7 +56,7 @@ export default function BotProfile() {
     setImgBusy(true);
     try {
       const r = await api.upload(`/api/g/${gid}/botprofile/avatar`, form);
-      setAvatar(r.url);
+      patch({ avatar: r.url });
       push("ok", "Server-Avatar gesetzt.");
     } catch (err) {
       push("err", errText(err));
@@ -70,7 +69,7 @@ export default function BotProfile() {
     setImgBusy(true);
     try {
       await api.post(`/api/g/${gid}/botprofile/avatar/remove`, {});
-      setAvatar(null);
+      patch({ avatar: null });
       push("ok", "Server-Avatar entfernt.");
     } catch (err) {
       push("err", errText(err));
@@ -97,7 +96,7 @@ export default function BotProfile() {
             <input
               className="field"
               value={nick}
-              onChange={(e) => setNick(e.target.value)}
+              onChange={(e) => form.set({ nick: e.target.value })}
               onBlur={v.blur("nick")}
               maxLength={32}
               placeholder={data.bot_name}
@@ -105,7 +104,7 @@ export default function BotProfile() {
             />
           </Field>
           <div className="flex items-center justify-between gap-3">
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setNick("")}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => form.set({ nick: "" })}>
               Zurücksetzen
             </button>
             <button className="btn-primary" onClick={saveNick} disabled={busy || !v.isValid}>

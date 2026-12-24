@@ -4,7 +4,8 @@ import { useApiData } from "../lib/useApiData";
 import { api, errText } from "../lib/api";
 import { useToast } from "../components/ui/Toast";
 import { Icon } from "../components/Icon";
-import { PageHeader, Panel, EmptyState, InfoBanner, Spinner } from "../components/common";
+import { PageHeader, Panel, EmptyState, InfoBanner } from "../components/common";
+import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
 import { useValidation } from "../lib/useValidation";
 import { required, snowflake } from "../lib/validators";
@@ -30,6 +31,7 @@ type RRData = {
 };
 
 type Row = { emoji: string; roleId: string; reqRoleId: string };
+const EMPTY_ROW: Row = { emoji: "", roleId: "", reqRoleId: "" };
 const isCustom = (s: string) => /:\d{13,20}$/.test(s);
 
 // Kuratierte Standard-Discord-Emojis zum Anklicken (für Reaction Roles).
@@ -71,11 +73,11 @@ function EmojiSwatch({ value }: { value: string }) {
 export default function ReactionRoles() {
   const { gid } = useParams();
   const { push } = useToast();
-  const { data, loading, reload } = useApiData<RRData>(`/api/g/${gid}/reactionroles`);
+  const { data, error, reload } = useApiData<RRData>(`/api/g/${gid}/reactionroles`);
 
   const [channelId, setChannelId] = useState("");
   const [messageId, setMessageId] = useState("");
-  const [rows, setRows] = useState<Row[]>([{ emoji: "", roleId: "", reqRoleId: "" }]);
+  const [rows, setRows] = useState<Row[]>([EMPTY_ROW]);
   const [activeRow, setActiveRow] = useState(0);
   const [busy, setBusy] = useState(false);
   const v = useValidation(
@@ -89,35 +91,36 @@ export default function ReactionRoles() {
     },
   );
 
-  if (loading || !data) return <Spinner />;
+  if (!data) return <LoadState error={error} onRetry={reload} />;
 
   const validCount = rows.filter((r) => r.emoji && r.roleId).length;
 
   const updateRow = (i: number, patch: Partial<Row>) =>
     setRows((rs) => rs.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
   const addRow = () => {
-    setRows((rs) => [...rs, { emoji: "", roleId: "", reqRoleId: "" }]);
+    setRows((rs) => [...rs, EMPTY_ROW]);
     setActiveRow(rows.length);
   };
-  const removeRow = (i: number) =>
-    setRows((rs) => (rs.length === 1 ? [{ emoji: "", roleId: "", reqRoleId: "" }] : rs.filter((_, idx) => idx !== i)));
+  const removeRow = (i: number) => {
+    setRows((rs) => (rs.length === 1 ? [EMPTY_ROW] : rs.filter((_, idx) => idx !== i)));
+    setActiveRow(Math.max(0, Math.min(i, rows.length - 2)));
+  };
 
   async function createAll() {
     if (!v.validateAll()) return;
     // Leerzeichen trimmen und offensichtlich ungültige Emoji-Strings ablehnen.
-    const trimmed = rows.map((r) => ({ ...r, emoji: r.emoji.trim() }));
-    const tooLong = trimmed.some((r) => r.emoji.length > 64);
+    const tooLong = rows.some((r) => r.emoji.trim().length > 64);
     if (tooLong) {
       push("err", "Emoji-Feld ist zu lang — bitte einen gültigen Emoji eingeben (max. 64 Zeichen).");
       return;
     }
-    const valid = trimmed.filter((r) => r.emoji && r.roleId);
+    const valid = rows.filter((r) => r.emoji.trim() && r.roleId);
     if (valid.length === 0) {
       push("err", "Mindestens eine Zeile mit Emoji + Rolle ausfüllen.");
       return;
     }
     setBusy(true);
-    let ok = 0;
+    const done: Row[] = [];
     let fail = 0;
     let lastErr = "";
     for (const r of valid) {
@@ -125,11 +128,11 @@ export default function ReactionRoles() {
         await api.post(`/api/g/${gid}/reactionroles/add`, {
           channel_id: channelId,
           message_id: messageId,
-          emoji: r.emoji,
+          emoji: r.emoji.trim(),
           role_id: r.roleId,
           required_role_id: r.reqRoleId || "",
         });
-        ok++;
+        done.push(r);
       } catch (e) {
         fail++;
         lastErr = errText(e);
@@ -138,11 +141,18 @@ export default function ReactionRoles() {
     // Bei Fehlern den konkreten Grund mitgeben statt nur "X fehlgeschlagen".
     push(
       fail ? "err" : "ok",
-      `${ok} Bindung(en) angelegt${fail ? `, ${fail} fehlgeschlagen${lastErr ? `: ${lastErr}` : ""}` : ""}.`,
+      fail
+        ? `${done.length} Bindung(en) angelegt, ${fail} fehlgeschlagen: ${lastErr}`
+        : `${done.length} Bindung(en) angelegt.`,
     );
-    setRows([{ emoji: "", roleId: "", reqRoleId: "" }]); // Channel + Nachricht bleiben für weitere Bindungen
+    // Nur angelegte Zeilen verschwinden. Der Rest bleibt zum Korrigieren stehen,
+    // Channel + Nachricht für weitere Bindungen.
+    setRows((rs) => {
+      const rest = rs.filter((r) => !done.includes(r));
+      return rest.length ? rest : [EMPTY_ROW];
+    });
     setActiveRow(0);
-    reload();
+    void reload();
     setBusy(false);
   }
 

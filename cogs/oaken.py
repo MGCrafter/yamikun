@@ -10,10 +10,12 @@ config.json.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import re
+from collections import defaultdict
 from typing import Optional
 
 import discord
@@ -196,6 +198,9 @@ class OakenCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.config = ConfigStore()
+        # (channel_id, user_id) → Lock: schnell nacheinander gepostete Codes müssen der
+        # Reihe nach laufen, sonst kennt der zweite den ersten noch nicht und lässt ihn stehen.
+        self._locks: defaultdict[tuple[int, int], asyncio.Lock] = defaultdict(asyncio.Lock)
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
@@ -206,11 +211,16 @@ class OakenCog(commands.Cog):
             return
         if not message.content or not DEFAULT_PATTERN.search(message.content):
             return
+        async with self._locks[(message.channel.id, message.author.id)]:
+            await self._handle_code(message)
 
+    async def _handle_code(self, message: discord.Message) -> None:
         channel_id = message.channel.id
         author_id = message.author.id
 
         old_message_id = self.config.get_last_code(channel_id, author_id)
+        # Sofort merken: Scheitert unten etwas, bleibt der neue Code trotzdem bekannt.
+        self.config.set_last_code(channel_id, author_id, message.id)
         if old_message_id is not None and old_message_id != message.id:
             try:
                 old_message = await message.channel.fetch_message(old_message_id)
@@ -267,8 +277,6 @@ class OakenCog(commands.Cog):
                 self.config.set_last_reply(channel_id, author_id, reply.id)
             except discord.HTTPException:
                 pass
-
-        self.config.set_last_code(channel_id, author_id, message.id)
 
     # --- /oaken-Befehlsgruppe -------------------------------------------------
 
