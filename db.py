@@ -575,6 +575,9 @@ class Database:
             (g, g),
         )
         self.conn.execute("DELETE FROM levels WHERE guild_id != ?", (g,))
+        # Frühere Abzüge konnten Konten ins Minus bringen. Erst nach dem Zusammenlegen
+        # anheben, damit Schulden und Guthaben verschiedener Server verrechnet sind.
+        self.conn.execute("UPDATE levels SET coins = 0 WHERE coins < 0")
 
         # Auch bereits global migrierte Datensätze mit veraltetem Level reparieren.
         # Dieselbe XP-Kurve wie leveling.level_from_total, ohne Discord-Abhängigkeit.
@@ -856,11 +859,15 @@ class Database:
         self.conn.commit()
 
     def add_coins(self, guild_id: int, user_id: int, amount: int) -> int:
-        """Schreibt Coins gut und gibt den neuen Kontostand zurück."""
+        """Schreibt Coins gut und gibt den neuen Kontostand zurück.
+
+        Negative Beträge (Abzug durch Owner) enden bei 0 statt in Schulden.
+        Zum Bezahlen immer ``spend_coins`` nehmen: Das prüft, ob es reicht.
+        """
         guild_id = GLOBAL_GID
         self.get_user(guild_id, user_id)
         self.conn.execute(
-            "UPDATE levels SET coins = coins + ? WHERE guild_id = ? AND user_id = ?",
+            "UPDATE levels SET coins = MAX(0, coins + ?) WHERE guild_id = ? AND user_id = ?",
             (amount, guild_id, user_id),
         )
         self.conn.commit()

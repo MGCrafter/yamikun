@@ -194,3 +194,14 @@ def test_new_card_ids_never_replace_a_different_card(tmp_path):
         assert db.new_server_card_id("yami", "Yämi") == "yami_2"
     finally:
         db.close()
+
+
+def test_add_coins_never_goes_below_zero(tmp_path):
+    db = Database(str(tmp_path / "bot.db"))
+    try:
+        assert db.add_coins(1, 42, 100) == 100
+        assert db.add_coins(1, 42, -500) == 0
+        assert db.add_coins(1, 42, 30) == 30
+        assert db.add_coins(1, 42, -10) == 20
+    finally:
+        db.close()
