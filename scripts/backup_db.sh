@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Kein cd nach ROOT: Relative Pfade gelten für das Verzeichnis des Aufrufers.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$ROOT"
 
 DB_PATH="${1:-$ROOT/bot.db}"
 BACKUP_ROOT="${2:-$ROOT/backups}"
@@ -20,31 +20,47 @@ WORK_DIR="$(mktemp -d)"
 OUT="$OUT_DIR/bot-db_${STAMP}.tar.gz"
 
 cleanup() {
-  rm -rf "$WORK_DIR"
+  rm -rf "$WORK_DIR" "$OUT.tmp"
 }
 trap cleanup EXIT
-
-mkdir -p "$OUT_DIR"
 
 DB_PATH="$DB_PATH" WORK_DIR="$WORK_DIR" python3 - <<'PY'
 import os
 import sqlite3
+import sys
+from contextlib import closing
 from pathlib import Path
 
 source = Path(os.environ["DB_PATH"])
 target = Path(os.environ["WORK_DIR"]) / "bot.db"
 
-with sqlite3.connect(source) as src, sqlite3.connect(target) as dst:
-    src.backup(dst)
+# Die Backup-API kopiert beschädigte Seiten unbemerkt mit, daher die Kopie prüfen.
+try:
+    with closing(sqlite3.connect(source)) as src, closing(sqlite3.connect(target)) as dst:
+        src.backup(dst)
+        problems = [row[0] for row in dst.execute("PRAGMA integrity_check(5)") if row[0] != "ok"]
+except sqlite3.Error as exc:
+    problems = [str(exc)]
+if problems:
+    sys.exit("Fehler: Die Datenbank ist beschädigt oder nicht lesbar. Es wurde kein Backup erstellt.\n"
+             + "\n".join(problems))
 PY
 
 cat > "$WORK_DIR/MANIFEST.txt" <<EOF
-Yumikun SQLite Backup
-Created: $STAMP
-Source: $DB_PATH
-Content: bot.db created via sqlite3 backup API
-Restore: stop the bot, replace bot.db with this backup, then start the bot again
+Yumikun SQLite-Backup
+Erstellt: $STAMP
+Quelle: $DB_PATH
+Inhalt: bot.db (mit PRAGMA integrity_check geprüft)
+
+Wiederherstellen:
+1. Bot stoppen.
+2. bot.db, bot.db-wal und bot.db-shm im Datenordner an einen anderen Ort verschieben.
+   Bleibt die alte bot.db-wal liegen, schreibt SQLite deren Stand über das Backup.
+3. Die bot.db aus diesem Archiv in den Datenordner kopieren.
+4. Bot starten und prüfen.
 EOF
 
-tar -C "$WORK_DIR" -czf "$OUT" bot.db MANIFEST.txt
+mkdir -p "$OUT_DIR"
+tar -C "$WORK_DIR" -czf "$OUT.tmp" bot.db MANIFEST.txt
+mv "$OUT.tmp" "$OUT"
 printf 'Backup erstellt:\n%s\n' "$OUT"
