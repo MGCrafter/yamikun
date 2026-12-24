@@ -11,9 +11,10 @@ import { PageHeader, Panel, InfoBanner } from "../components/common";
 import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
 import { knownId, useServerForm } from "../lib/useServerForm";
+import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { useValidation } from "../lib/useValidation";
 import { DiscordMarkdown } from "../components/DiscordMarkdown";
-import { required, maxLen, httpUrl, DISCORD } from "../lib/validators";
+import { required, maxLen, httpUrl, isBlank, DISCORD } from "../lib/validators";
 
 type WelcomeData = {
   enabled: boolean;
@@ -42,7 +43,7 @@ export default function Welcome() {
   const { gid } = useParams();
   const { me } = useAuth();
   const { push } = useToast();
-  const { data, error, reload, patch } = useApiData<WelcomeData>(`/api/g/${gid}/welcome`);
+  const { data, error, reload, fresh, patch } = useApiData<WelcomeData>(`/api/g/${gid}/welcome`);
 
   const form = useServerForm(data, read);
   const { enabled, channelId, message } = form.values;
@@ -59,10 +60,9 @@ export default function Welcome() {
       message: [maxLen(DISCORD.MESSAGE)],
     },
   );
-  const uv = useValidation(
-    { url: urlInput },
-    { url: [required("Bitte eine Bild-URL angeben."), httpUrl()] },
-  );
+  // Das Bild ist freiwillig: Ein leeres URL-Feld ist kein Fehler, nur der Knopf bleibt aus.
+  const uv = useValidation({ url: urlInput }, { url: [httpUrl()] });
+  useUnsavedWarning(form.dirty || !isBlank(urlInput));
 
   if (!data) return <LoadState error={error} onRetry={reload} />;
   const image = data.image;
@@ -93,8 +93,10 @@ export default function Welcome() {
     if (!v.validateAll()) return;
     setBusy(true);
     try {
+      const values = form.merged(await fresh());
+      const { enabled, channelId, message } = values;
       await api.post(`/api/g/${gid}/welcome`, { enabled, channel_id: channelId, message });
-      form.saved(form.values);
+      form.saved(values);
       patch({ enabled, channel_id: channelId || null, message });
       push("ok", "Willkommensnachricht gespeichert.");
     } catch (err) {
@@ -120,13 +122,14 @@ export default function Welcome() {
   }
 
   async function applyUrl() {
-    if (imgBusy || !uv.validateAll()) return;
+    if (imgBusy || isBlank(urlInput) || !uv.validateAll()) return;
     const u = urlInput.trim();
     setImgBusy(true);
     try {
       await api.post(`/api/g/${gid}/welcome/image`, { url: u });
       patch({ image: u });
       setUrlInput("");
+      uv.reset();
       push("ok", "Bild über URL gesetzt.");
     } catch (err) {
       push("err", errText(err));
@@ -155,7 +158,7 @@ export default function Welcome() {
         <InfoBanner>Bitte einen Channel wählen — sonst wird nichts gepostet.</InfoBanner>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* Einstellungen */}
         <Panel title="Einstellungen">
           <div className="toggle-card mb-5">
@@ -164,7 +167,7 @@ export default function Welcome() {
               <span className="block text-sm text-muted">Neue Mitglieder im gewählten Channel begrüßen.</span>
             </span>
             <label className="switch">
-              <input type="checkbox" checked={enabled} onChange={() => form.set({ enabled: !enabled })} />
+              <input type="checkbox" aria-label="Aktiviert" checked={enabled} onChange={() => form.set({ enabled: !enabled })} />
               <span className="track" />
               <span className="thumb" />
             </label>
@@ -197,6 +200,7 @@ export default function Welcome() {
           <Field error={v.showError("message")}>
             <textarea
               ref={taRef}
+              aria-label="Nachricht"
               className="field min-h-[110px] resize-y font-sans"
               value={message}
               onChange={(e) => form.set({ message: e.target.value })}
@@ -205,7 +209,7 @@ export default function Welcome() {
             />
           </Field>
 
-          <div className="mt-4 flex items-center justify-between gap-3">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => form.set({ message: data.default_message })}>
               Standardtext einsetzen
             </button>
@@ -220,7 +224,7 @@ export default function Welcome() {
           <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="dc-preview">
             <div className="dc-banner" style={image ? { backgroundImage: `url(${JSON.stringify(image)})` } : undefined} />
             <div className="dc-body">
-              <div className="grid h-[54px] w-[54px] place-items-center rounded-2xl bg-gradient-to-br from-accent to-violet text-xl font-bold text-accent-ink dc-av">
+              <div className="grid h-[54px] w-[54px] place-items-center rounded-2xl bg-accent-fill text-xl font-bold text-accent-ink dc-av">
                 N
               </div>
               <div className="dc-name">
@@ -248,6 +252,7 @@ export default function Welcome() {
           <Field error={uv.showError("url")} className="flex-1">
             <input
               className="field"
+              aria-label="Bild-URL"
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
               onBlur={uv.blur("url")}
@@ -255,7 +260,7 @@ export default function Welcome() {
               onKeyDown={(e) => e.key === "Enter" && applyUrl()}
             />
           </Field>
-          <button className="btn-ghost" onClick={applyUrl} disabled={imgBusy || !uv.isValid}>
+          <button className="btn-ghost" onClick={applyUrl} disabled={imgBusy || isBlank(urlInput) || !uv.isValid}>
             <Icon name="check" size={16} /> URL übernehmen
           </button>
         </div>

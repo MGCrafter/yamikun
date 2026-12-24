@@ -1,6 +1,8 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { api, errText } from "../lib/api";
+import { useUnsavedWarning } from "../lib/useUnsavedWarning";
+import { ThemeToggle } from "../components/ui/ThemeToggle";
 import { useToast } from "../components/ui/Toast";
 import { Icon } from "../components/Icon";
 import { PageHeader, Panel } from "../components/common";
@@ -16,6 +18,7 @@ export default function Support() {
   const [details, setDetails] = useState("");
   const [busy, setBusy] = useState(false);
   const [sentKind, setSentKind] = useState<Kind | null>(null);
+  useUnsavedWarning(title.trim() !== "" || details.trim() !== "");
   const isAdminPanel = location.pathname.startsWith("/g/");
   const backTarget = isAdminPanel ? `/g/${gid}/overview` : `/u/${gid}`;
   const backLabel = isAdminPanel ? "Zurück zum Admin-Menü" : "Zurück zum Menü";
@@ -38,7 +41,7 @@ export default function Support() {
 
   if (sentKind) {
     return (
-      <>
+      <Frame backTo={isAdminPanel ? null : backTarget}>
         <PageHeader title="Nachricht gesendet" subtitle="Danke dir — deine Meldung ist beim Yamikun-Team angekommen" />
 
         <Panel className="support-success-panel">
@@ -67,12 +70,12 @@ export default function Support() {
             </div>
           </div>
         </Panel>
-      </>
+      </Frame>
     );
   }
 
   return (
-    <>
+    <Frame backTo={isAdminPanel ? null : backTarget}>
       <PageHeader title="Support & Wünsche" subtitle="Bugs melden oder neue Ideen für Yamikun vorschlagen" />
 
       <Panel title="💜 Nachricht ans Yamikun-Team">
@@ -95,6 +98,7 @@ export default function Support() {
             <button
               type="button"
               onClick={() => setKind("bug")}
+              aria-pressed={kind === "bug"}
               className={`support-choice ${kind === "bug" ? "active" : ""}`}
             >
               <Icon name="alert" size={20} />
@@ -106,6 +110,7 @@ export default function Support() {
             <button
               type="button"
               onClick={() => setKind("feature")}
+              aria-pressed={kind === "feature"}
               className={`support-choice ${kind === "feature" ? "active" : ""}`}
             >
               <Icon name="sparkle" size={20} />
@@ -170,6 +175,24 @@ export default function Support() {
           </div>
         </form>
       </Panel>
-    </>
+    </Frame>
+  );
+}
+
+/** Im Profilbereich gibt es keine Seitenleiste: Dort bringt die Seite Ränder und Rückweg selbst mit. */
+function Frame({ backTo, children }: { backTo: string | null; children: ReactNode }) {
+  if (!backTo) return <>{children}</>;
+  return (
+    <div className="mx-auto min-h-screen max-w-[1120px] px-5 py-6 md:px-8">
+      <header className="mb-8 flex flex-wrap items-center gap-3">
+        <Link to={backTo} className="btn btn-ghost btn-sm">
+          <Icon name="arrow" size={15} className="rotate-180" /> Zum Profil
+        </Link>
+        <div className="ml-auto">
+          <ThemeToggle />
+        </div>
+      </header>
+      {children}
+    </div>
   );
 }

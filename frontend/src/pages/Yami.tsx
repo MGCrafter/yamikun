@@ -9,6 +9,7 @@ import { FileUpload } from "../components/ui/file-upload";
 import { PageHeader, Panel, EmptyState, InfoBanner } from "../components/common";
 import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
+import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { useValidation } from "../lib/useValidation";
 import { required, maxLen } from "../lib/validators";
 
@@ -32,6 +33,8 @@ export default function Yami() {
       image: [required("Bitte ein Bild auswählen.")],
     },
   );
+
+  useUnsavedWarning(!!file || name.trim() !== "");
 
   const rarities = me?.rarities ?? [];
   if (!data) return <LoadState error={error} onRetry={reload} />;

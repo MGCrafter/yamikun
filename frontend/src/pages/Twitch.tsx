@@ -7,6 +7,7 @@ import { Field } from "../components/ui/Field";
 import { PageHeader, Panel, InfoBanner } from "../components/common";
 import { LoadState } from "../components/LoadState";
 import { knownId, useServerForm } from "../lib/useServerForm";
+import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { useValidation } from "../lib/useValidation";
 import { maxLen, required, DISCORD } from "../lib/validators";
 
@@ -40,7 +41,7 @@ const read = (d: TwitchData | null) => ({
 export default function Twitch() {
   const { gid } = useParams();
   const { push } = useToast();
-  const { data, error, reload, patch } = useApiData<TwitchData>(`/api/g/${gid}/twitch`);
+  const { data, error, reload, fresh, patch } = useApiData<TwitchData>(`/api/g/${gid}/twitch`);
   const form = useServerForm(data, read);
   const { enabled, login, channelId, message, mentionRoleId } = form.values;
   const [busy, setBusy] = useState(false);
@@ -53,6 +54,8 @@ export default function Twitch() {
       message: [maxLen(DISCORD.MESSAGE)],
     },
   );
+
+  useUnsavedWarning(form.dirty);
 
   if (!data) return <LoadState error={error} onRetry={reload} />;
 
@@ -72,6 +75,8 @@ export default function Twitch() {
     if (!v.validateAll()) return;
     setBusy(true);
     try {
+      const values = form.merged(await fresh());
+      const { enabled, login, channelId, message, mentionRoleId } = values;
       await api.post(`/api/g/${gid}/twitch`, {
         enabled,
         login,
@@ -79,7 +84,7 @@ export default function Twitch() {
         message,
         mention_role_id: mentionRoleId,
       });
-      form.saved(form.values);
+      form.saved(values);
       patch({ enabled, login, channel_id: channelId || null, message, mention_role_id: mentionRoleId || null });
       void reload(); // zeigt den vom Server gekürzten Kanalnamen
       push("ok", "Twitch-Live-Benachrichtigung gespeichert.");
@@ -102,7 +107,7 @@ export default function Twitch() {
       {enabled && (!login || !channelId) && (
         <InfoBanner>Bitte Twitch-Kanal und Ziel-Channel wählen — erst dann kann Yami posten.</InfoBanner>
       )}
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Panel title="Live-Benachrichtigung">
           <div className="toggle-card mb-5">
             <span>
@@ -110,7 +115,7 @@ export default function Twitch() {
               <span className="block text-sm text-muted">Yami prüft den Twitch-Kanal etwa jede Minute.</span>
             </span>
             <label className="switch">
-              <input type="checkbox" checked={enabled} onChange={() => form.set({ enabled: !enabled })} />
+              <input type="checkbox" aria-label="Aktiviert" checked={enabled} onChange={() => form.set({ enabled: !enabled })} />
               <span className="track" /><span className="thumb" />
             </label>
           </div>

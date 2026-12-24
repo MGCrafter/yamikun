@@ -7,6 +7,7 @@ import { Icon } from "../components/Icon";
 import { PageHeader, Panel, EmptyState, InfoBanner } from "../components/common";
 import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
+import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { useValidation } from "../lib/useValidation";
 import { required, snowflake } from "../lib/validators";
 
@@ -91,6 +92,12 @@ export default function ReactionRoles() {
     },
   );
 
+  // Nachrichten-ID der zuletzt angelegten Bindungen: Sie bleibt für weitere stehen.
+  const [doneMessage, setDoneMessage] = useState("");
+  useUnsavedWarning(
+    rows.some((r) => r.emoji || r.roleId || r.reqRoleId) || !["", doneMessage].includes(messageId.trim()),
+  );
+
   if (!data) return <LoadState error={error} onRetry={reload} />;
 
   const validCount = rows.filter((r) => r.emoji && r.roleId).length;
@@ -152,6 +159,7 @@ export default function ReactionRoles() {
       return rest.length ? rest : [EMPTY_ROW];
     });
     setActiveRow(0);
+    if (done.length) setDoneMessage(messageId.trim());
     void reload();
     setBusy(false);
   }
@@ -231,6 +239,7 @@ export default function ReactionRoles() {
                     <EmojiSwatch value={row.emoji} />
                     <input
                       className="field flex-1"
+                      aria-label={`Emoji, Zeile ${i + 1}`}
                       value={row.emoji}
                       onFocus={() => setActiveRow(i)}
                       onChange={(e) => updateRow(i, { emoji: e.target.value })}
@@ -243,6 +252,7 @@ export default function ReactionRoles() {
                 </div>
                 <select
                   className="field sm:w-1/2"
+                  aria-label={`Rolle, Zeile ${i + 1}`}
                   value={row.roleId}
                   onChange={(e) => updateRow(i, { roleId: e.target.value })}
                 >
@@ -258,6 +268,7 @@ export default function ReactionRoles() {
                   type="button"
                   onClick={() => removeRow(i)}
                   title="Zeile entfernen"
+                  aria-label={`Zeile ${i + 1} entfernen`}
                   className="grid h-9 w-9 flex-none place-items-center self-end rounded-lg text-faint transition hover:bg-danger/10 hover:text-danger sm:self-auto"
                 >
                   <Icon name="x" size={16} />
@@ -268,7 +279,8 @@ export default function ReactionRoles() {
                 <Icon name="users" size={14} className="flex-none text-faint" />
                 <span className="flex-none text-xs text-faint">nur für</span>
                 <select
-                  className="field flex-1"
+                  className="field min-w-0 flex-1"
+                  aria-label={`Nur für Mitglieder mit dieser Rolle, Zeile ${i + 1}`}
                   value={row.reqRoleId}
                   onChange={(e) => updateRow(i, { reqRoleId: e.target.value })}
                 >
@@ -292,12 +304,12 @@ export default function ReactionRoles() {
         {/* Standard-Emoji-Picker (Unicode) → füllt die aktive Zeile */}
         <div className="emoji-box mt-2">
           <div className="eyebrow mb-3">
-            Standard-Emojis <span className="normal-case text-faint/70">— füllt die markierte Zeile</span>
+            Standard-Emojis <span className="normal-case text-faint">— füllt die markierte Zeile</span>
           </div>
           <div className="max-h-56 overflow-y-auto pr-1">
             {UNICODE_EMOJIS.map((grp) => (
               <div key={grp.label} className="mb-3 last:mb-0">
-                <div className="mb-1.5 text-[0.7rem] uppercase tracking-wide text-faint/70">{grp.label}</div>
+                <div className="mb-1.5 text-[0.7rem] uppercase tracking-wide text-faint">{grp.label}</div>
                 <div className="emoji-grid">
                   {grp.items.map((em) => (
                     <button
@@ -320,7 +332,7 @@ export default function ReactionRoles() {
         {data.emojis.length > 0 && (
           <div className="emoji-box mt-2">
             <div className="eyebrow mb-3">
-              Server-Emojis <span className="normal-case text-faint/70">— füllt die markierte Zeile</span>
+              Server-Emojis <span className="normal-case text-faint">— füllt die markierte Zeile</span>
             </div>
             <div className="emoji-grid">
               {data.emojis.map((e) => (
@@ -355,29 +367,26 @@ export default function ReactionRoles() {
                 key={`${b.message_id}-${b.emoji.raw}`}
                 className="flex items-center justify-between gap-3 rounded-md border border-border bg-surface-2 px-4 py-3 transition-colors hover:border-border-strong"
               >
-                <div className="flex min-w-0 items-center gap-3">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
                   <EmojiView emoji={b.emoji} />
                   <Icon name="arrow" size={15} className="text-faint" />
                   <span
-                    className="truncate rounded-md px-2 py-0.5 text-sm font-semibold"
-                    style={{
-                      color: b.role_color ?? undefined,
-                      background: b.role_color ? `${b.role_color}22` : "transparent",
-                    }}
+                    className="max-w-full truncate rounded-md px-2 py-0.5 text-sm font-semibold"
+                    style={{ background: b.role_color ? `${b.role_color}33` : "transparent" }}
                   >
                     {b.role_name ? `@${b.role_name}` : `Rolle ${b.role_id}`}
                   </span>
                   {b.required_role_id && (
-                    <span className="hidden items-center gap-1 rounded-md bg-surface-3 px-2 py-0.5 text-[0.72rem] text-faint sm:inline-flex">
+                    <span className="inline-flex min-w-0 items-center gap-1 rounded-md bg-surface-3 px-2 py-0.5 text-[0.72rem] text-faint">
                       <Icon name="users" size={12} />
-                      nur @{b.required_role_name ?? b.required_role_id}
+                      <span className="truncate">nur @{b.required_role_name ?? b.required_role_id}</span>
                     </span>
                   )}
                   <a
                     href={b.message_link}
                     target="_blank"
                     rel="noreferrer"
-                    className="hidden text-[0.8rem] text-faint hover:text-accent sm:inline"
+                    className="text-[0.8rem] text-faint hover:text-accent"
                   >
                     #{b.channel_name ?? "?"} · Nachricht ↗
                   </a>
@@ -385,6 +394,7 @@ export default function ReactionRoles() {
                 <button
                   onClick={() => del(b)}
                   title="Entfernen"
+                  aria-label={`Bindung ${b.emoji.label} → ${b.role_name ?? b.role_id} entfernen`}
                   className="grid h-8 w-8 flex-none place-items-center rounded-lg text-faint transition hover:bg-danger/10 hover:text-danger"
                 >
                   <Icon name="x" size={16} />

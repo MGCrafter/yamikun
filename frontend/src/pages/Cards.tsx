@@ -10,6 +10,7 @@ import { Icon } from "../components/Icon";
 import { PageHeader, Panel, EmptyState, InfoBanner } from "../components/common";
 import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
+import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { useValidation } from "../lib/useValidation";
 import { required, maxLen } from "../lib/validators";
 
@@ -49,6 +50,8 @@ export default function Cards() {
     { game: reqGame },
     { game: [required("Bitte den Namen des gewünschten Spiels angeben."), maxLen(80)] },
   );
+
+  useUnsavedWarning(!!file || [name, reqGame, reqNote].some((text) => text.trim() !== ""));
 
   const rarities = me?.rarities ?? [];
   const rarIndex = useMemo(
@@ -123,6 +126,7 @@ export default function Cards() {
       push("ok", "Anfrage gesendet — die WebOwner wurden benachrichtigt.");
       setReqGame("");
       setReqNote("");
+      rv.reset();
       setReqSent(true);
     } catch (err) {
       push("err", errText(err));
@@ -283,11 +287,11 @@ export default function Cards() {
       )}
 
       {/* Sortier-Umschalter */}
-      <div className="mb-4 mt-1 flex items-center gap-3">
+      <div className="mb-4 mt-1 flex flex-wrap items-center gap-3">
         <span className="eyebrow">Sortierung</span>
         <div className="seg">
           {(["game", "rarity"] as const).map((k) => (
-            <button key={k} data-on={sort === k} onClick={() => setSort(k)}>
+            <button key={k} data-on={sort === k} aria-pressed={sort === k} onClick={() => setSort(k)}>
               {k === "game" ? "Nach Spiel" : "Nach Seltenheit"}
             </button>
           ))}
