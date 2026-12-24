@@ -61,6 +61,7 @@ from webpanel.constants import (
     IMAGE_MIME as _IMAGE_MIME,
     MAX_UPLOAD,
     MSG_MAX,
+    NAME_MAX,
     NICK_MAX,
     PLACEHOLDER_HTML,
     SCOPE,
@@ -81,8 +82,10 @@ from webpanel.helpers import (
     rarity_label as _rarity_label,
 )
 from webpanel.images import (
+    ImageRejected,
     card_image_needs_optimization,
     optimize_existing_card_image,
+    run_image_job,
     save_card_upload,
 )
 from webpanel.middleware import (
@@ -168,6 +171,30 @@ class WebPanelCog(commands.Cog):
         if all(self._local_card_image_path(card[3]) != path for card in cards):
             path.unlink(missing_ok=True)
 
+    def _card_upload(self, data) -> web.FileField:
+        """Bildfeld eines Karten-Uploads oder ein Fehler, falls es fehlt."""
+        field = data.get("image")
+        if not isinstance(field, web.FileField):
+            raise self._err(web.HTTPBadRequest, "noimg")
+        if Path(field.filename or "").suffix.lower() not in ALLOWED_EXT:
+            raise self._err(web.HTTPBadRequest, "type")
+        return field
+
+    async def _save_card_image(self, field: web.FileField, folder: str, card_id: str) -> str:
+        """Speichert ein neues Kartenbild und liefert seine URL.
+
+        Jedes Bild bekommt einen eigenen Dateinamen. So bleibt das alte Bild erhalten, bis
+        die Datenbank umgestellt ist, und Browser und Discord zeigen kein altes aus dem Cache.
+        """
+        stem = f"{card_id[:150]}-{secrets.token_hex(4)}"
+        try:
+            dest = await run_image_job(
+                lambda: save_card_upload(field.file.read(), "", STATIC_DIR / folder, stem)
+            )
+        except ImageRejected as exc:
+            raise self._err(web.HTTPBadRequest, exc.code)
+        return f"{self.base_url}/static/{folder}/{dest.name}"
+
     async def _optimize_existing_card_images(self) -> int:
         """Migriert alte lokale PNG/JPEG/GIF-Karten einmalig zu kleinen WebPs."""
         optimized: dict[Path, str] = {}
@@ -176,16 +203,18 @@ class WebPanelCog(commands.Cog):
         async def optimized_url(url: str | None) -> str | None:
             nonlocal changed
             path = self._local_card_image_path(url)
-            if path is None or not path.is_file():
-                return url
+            # Zuerst nachsehen: Nach der Umwandlung gibt es die alte Datei nicht mehr,
+            # weitere Karten mit demselben Bild brauchen trotzdem die neue URL.
             if path in optimized:
                 return optimized[path]
+            if path is None or not path.is_file():
+                return url
             try:
-                needs_optimization = await asyncio.to_thread(card_image_needs_optimization, path)
+                needs_optimization = await run_image_job(card_image_needs_optimization, path)
                 if not needs_optimization:
                     return url
-                dest = await asyncio.to_thread(optimize_existing_card_image, path)
-            except (OSError, ValueError) as exc:
+                dest = await run_image_job(optimize_existing_card_image, path)
+            except Exception as exc:  # noqa: BLE001 - ein defektes Bild darf die übrigen nicht aufhalten
                 logger.warning("Kartenbild konnte nicht optimiert werden (%s): %s", path, exc)
                 return url
             relative = dest.relative_to(STATIC_DIR.resolve()).as_posix()
@@ -194,14 +223,17 @@ class WebPanelCog(commands.Cog):
             changed += 1
             return new_url
 
-        for card_id, name, rarity, url, game in self.db.list_custom_cards(0):
+        # Nur das Bild tauschen: Karten können währenddessen umbenannt oder gelöscht werden.
+        for card_id, _name, _rarity, url, _game in self.db.list_custom_cards(0):
             new_url = await optimized_url(url)
             if new_url != url:
-                self.db.add_custom_card(0, card_id, name, rarity, new_url, game or "")
-        for card_id, name, rarity, url in self.db.list_server_cards(0):
+                self.db.set_custom_card_image(card_id, url, new_url)
+        for card_id, _name, _rarity, url in self.db.list_server_cards(0):
             new_url = await optimized_url(url)
             if new_url != url:
-                self.db.add_server_card(0, card_id, name, rarity, new_url)
+                self.db.set_server_card_image(card_id, url, new_url)
+        for new_url in optimized.values():
+            self._remove_card_image(new_url)  # greift nur, wenn keine Karte es mehr nutzt
         return changed
 
     # --- Lifecycle ------------------------------------------------------------
@@ -707,26 +739,22 @@ class WebPanelCog(commands.Cog):
         game = self._field(data, "game")
         name = self._field(data, "name")
         rarity = str(data.get("rarity", "common"))
-        field = data.get("image")
         if not game or not name or rarity not in RARITIES:
             raise self._err(web.HTTPBadRequest, "fields")
-        if not isinstance(field, web.FileField):
-            raise self._err(web.HTTPBadRequest, "noimg")
-        ext = Path(field.filename or "").suffix.lower()
-        if ext not in ALLOWED_EXT:
-            raise self._err(web.HTTPBadRequest, "type")
-        card_id = _slug(game, name)
-        if card_id is None:
+        self._require_len(game, NAME_MAX)
+        self._require_len(name, NAME_MAX)
+        field = self._card_upload(data)
+        base_id = _slug(game, name)
+        if base_id is None:
             raise self._err(web.HTTPBadRequest, "name")
-
-        guild_dir = STATIC_DIR / "cards" / str(gid)
-        guild_dir.mkdir(parents=True, exist_ok=True)
-        for old in guild_dir.glob(f"{card_id}.*"):
-            old.unlink(missing_ok=True)
-        dest = save_card_upload(field.file.read(), ext, guild_dir, card_id)
-        ext = dest.suffix.lower()
-
-        url = f"{self.base_url}/static/cards/{gid}/{card_id}{ext}"
+        if self.db.new_custom_card_id(base_id, name, game) is None:
+            raise self._err(web.HTTPConflict, "card_exists")
+        url = await self._save_card_image(field, f"cards/{gid}", base_id)
+        # Erst jetzt festlegen: Während der Umwandlung kann eine gleiche Karte entstanden sein.
+        card_id = self.db.new_custom_card_id(base_id, name, game)
+        if card_id is None:
+            self._remove_card_image(url)
+            raise self._err(web.HTTPConflict, "card_exists")
         self.db.add_custom_card(gid, card_id, name, rarity, url, game)
         return web.json_response({"ok": True, "id": card_id})
 
@@ -766,25 +794,16 @@ class WebPanelCog(commands.Cog):
         self._check_csrf(sess, request, data)
         self._require_card_editor(sess)
         card_id = self._field(data, "card_id")
-        existing = next((c for c in self.db.list_custom_cards(gid) if c[0] == card_id), None)
-        if existing is None:
+        find = lambda: next((c for c in self.db.list_custom_cards(gid) if c[0] == card_id), None)
+        if find() is None:
             raise self._err(web.HTTPBadRequest, "not_found")
-        _cid, name, rarity, _url, game = existing
-        field = data.get("image")
-        if not isinstance(field, web.FileField):
-            raise self._err(web.HTTPBadRequest, "noimg")
-        ext = Path(field.filename or "").suffix.lower()
-        if ext not in ALLOWED_EXT:
-            raise self._err(web.HTTPBadRequest, "type")
-        guild_dir = STATIC_DIR / "cards" / str(gid)
-        guild_dir.mkdir(parents=True, exist_ok=True)
-        for old in guild_dir.glob(f"{card_id}.*"):
-            old.unlink(missing_ok=True)
-        dest = save_card_upload(field.file.read(), ext, guild_dir, card_id)
-        ext = dest.suffix.lower()
-        # ?v=… als Cache-Buster, damit das neue Bild sofort geladen wird.
-        url = f"{self.base_url}/static/cards/{gid}/{card_id}{ext}?v={int(time.time())}"
-        self.db.add_custom_card(gid, card_id, name, rarity, url, game)
+        url = await self._save_card_image(self._card_upload(data), f"cards/{gid}", card_id)
+        # Neu lesen: Die Karte kann während der Umwandlung geändert oder gelöscht worden sein.
+        card = find()
+        if card is None or not self.db.set_custom_card_image(card_id, card[3], url):
+            self._remove_card_image(url)
+            raise self._err(web.HTTPBadRequest, "not_found")
+        self._remove_card_image(card[3])
         return web.json_response({"ok": True, "url": url})
 
     # --- API: Spiele & Channel ------------------------------------------------
@@ -826,6 +845,7 @@ class WebPanelCog(commands.Cog):
         game = self._field(data, "game")
         # Leerer Spielname ist ein echter Fehler, kein stilles "ok".
         self._require_fields(data, "game")
+        self._require_len(game, NAME_MAX)
 
         def _intval(key: str, default: int, lo: int, hi: int) -> int:
             try:
@@ -1028,25 +1048,20 @@ class WebPanelCog(commands.Cog):
         self._require_card_editor(sess)
         name = self._field(data, "name")
         rarity = str(data.get("rarity", "common"))
-        field = data.get("image")
         if not name or rarity not in RARITIES:
             raise self._err(web.HTTPBadRequest, "fields")
-        if not isinstance(field, web.FileField):
-            raise self._err(web.HTTPBadRequest, "noimg")
-        ext = Path(field.filename or "").suffix.lower()
-        if ext not in ALLOWED_EXT:
-            raise self._err(web.HTTPBadRequest, "type")
-        card_id = _yami_slug(name)
-        if card_id is None:
+        self._require_len(name, NAME_MAX)
+        field = self._card_upload(data)
+        base_id = _yami_slug(name)
+        if base_id is None:
             raise self._err(web.HTTPBadRequest, "name")
-
-        yami_dir = STATIC_DIR / "yami"
-        yami_dir.mkdir(parents=True, exist_ok=True)
-        for old in yami_dir.glob(f"{card_id}.*"):
-            old.unlink(missing_ok=True)
-        dest = save_card_upload(field.file.read(), ext, yami_dir, card_id)
-        ext = dest.suffix.lower()
-        url = f"{self.base_url}/static/yami/{card_id}{ext}"
+        if self.db.new_server_card_id(base_id, name) is None:
+            raise self._err(web.HTTPConflict, "card_exists")
+        url = await self._save_card_image(field, "yami", base_id)
+        card_id = self.db.new_server_card_id(base_id, name)
+        if card_id is None:
+            self._remove_card_image(url)
+            raise self._err(web.HTTPConflict, "card_exists")
         self.db.add_server_card(gid, card_id, name, rarity, url)
         return web.json_response({"ok": True, "id": card_id})
 
@@ -1073,24 +1088,15 @@ class WebPanelCog(commands.Cog):
         self._check_csrf(sess, request, data)
         self._require_card_editor(sess)
         card_id = self._field(data, "card_id")
-        existing = next((c for c in self.db.list_server_cards(gid) if c[0] == card_id), None)
-        if existing is None:
+        find = lambda: next((c for c in self.db.list_server_cards(gid) if c[0] == card_id), None)
+        if find() is None:
             raise self._err(web.HTTPBadRequest, "not_found")
-        _cid, name, rarity, _url = existing
-        field = data.get("image")
-        if not isinstance(field, web.FileField):
-            raise self._err(web.HTTPBadRequest, "noimg")
-        ext = Path(field.filename or "").suffix.lower()
-        if ext not in ALLOWED_EXT:
-            raise self._err(web.HTTPBadRequest, "type")
-        yami_dir = STATIC_DIR / "yami"
-        yami_dir.mkdir(parents=True, exist_ok=True)
-        for old in yami_dir.glob(f"{card_id}.*"):
-            old.unlink(missing_ok=True)
-        dest = save_card_upload(field.file.read(), ext, yami_dir, card_id)
-        ext = dest.suffix.lower()
-        url = f"{self.base_url}/static/yami/{card_id}{ext}?v={int(time.time())}"
-        self.db.add_server_card(gid, card_id, name, rarity, url)
+        url = await self._save_card_image(self._card_upload(data), "yami", card_id)
+        card = find()
+        if card is None or not self.db.set_server_card_image(card_id, card[3], url):
+            self._remove_card_image(url)
+            raise self._err(web.HTTPBadRequest, "not_found")
+        self._remove_card_image(card[3])
         return web.json_response({"ok": True, "url": url})
 
     # --- API: Economy ---------------------------------------------------------

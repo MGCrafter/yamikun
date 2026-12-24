@@ -2079,6 +2079,15 @@ class Database:
         self.conn.commit()
         return cur.rowcount > 0
 
+    def set_custom_card_image(self, card_id: str, old_url: str | None, new_url: str) -> bool:
+        """Tauscht nur das Bild. False, wenn es die Karte mit ``old_url`` nicht mehr gibt."""
+        cur = self.conn.execute(
+            "UPDATE custom_cards SET image_url = ? WHERE guild_id = ? AND card_id = ? AND image_url IS ?",
+            (new_url, GLOBAL_GID, card_id, old_url),
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
     def list_custom_cards(self, guild_id: int) -> list[tuple[str, str, str, str | None, str | None]]:
         guild_id = GLOBAL_GID
         rows = self.conn.execute(
@@ -2112,6 +2121,15 @@ class Database:
         guild_id = GLOBAL_GID
         cur = self.conn.execute(
             "DELETE FROM server_cards WHERE guild_id = ? AND card_id = ?", (guild_id, card_id)
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def set_server_card_image(self, card_id: str, old_url: str | None, new_url: str) -> bool:
+        """Wie set_custom_card_image, aber für Yami-Karten."""
+        cur = self.conn.execute(
+            "UPDATE server_cards SET image_url = ? WHERE guild_id = ? AND card_id = ? AND image_url IS ?",
+            (new_url, GLOBAL_GID, card_id, old_url),
         )
         self.conn.commit()
         return cur.rowcount > 0
