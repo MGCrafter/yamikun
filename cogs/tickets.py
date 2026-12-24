@@ -364,7 +364,7 @@ class TicketCog(commands.Cog):
         if await self._count_open_tickets(guild, interaction.user.id) >= MAX_OPEN_PER_USER:
             await interaction.followup.send(
                 f"⚠️ Du hast bereits {MAX_OPEN_PER_USER} offene Tickets. "
-                "Schließe erst eines, bevor du ein neues öffnest.",
+                "Schließe erst eines, bevor du ein neues öffnest. Fehlt darin der Button, hilft `/ticket close`.",
                 ephemeral=True,
             )
             return
