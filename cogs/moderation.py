@@ -507,11 +507,8 @@ class ModerationCog(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         # Slash-Eingaben sind einzeilig: literales \n (und \r\n) in echte Umbrüche wandeln.
         text = text.replace("\\r\\n", "\n").replace("\\n", "\n")
-        mentions = mentions_for(interaction.user, target, text)
-        # @everyone/@here bewusst sperren (kein Massen-Ping über den Bot).
-        mentions.everyone = False
         try:
-            await target.send(text, allowed_mentions=mentions)
+            await target.send(text, allowed_mentions=mentions_for(interaction.user, target, text))
         except discord.Forbidden:
             await interaction.followup.send(
                 "⚠️ Mir fehlt die Berechtigung, in diesem Channel zu schreiben.", ephemeral=True

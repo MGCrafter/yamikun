@@ -12,6 +12,8 @@ from __future__ import annotations
 import logging
 import re
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Optional
 
 import aiohttp
@@ -19,6 +21,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from cogs.permissions import guild_permissions_required
 from cogs.public_fetch import fetch_public, public_session
 from cogs.replies import MESSAGE_LIMIT, mentions_for, send_lines
 
@@ -28,6 +31,7 @@ POLL_MINUTES: float = 5.0
 MAX_POSTS_PER_POLL: int = 5  # gegen Spam, falls viele neue Einträge auf einmal
 FEED_WINDOW: int = 100  # nur die neuesten Einträge eines Feeds betrachten
 MAX_KNOWN_IDS: int = 300  # gemerkte Einträge je Feed, muss größer als FEED_WINDOW sein
+FEED_ROOTS = {"rss", "feed", "rdf"}  # RSS 2.0, Atom und RSS 1.0
 HTTP_HEADERS = {"User-Agent": "Mozilla/5.0 (OakenTowerBot)"}
 
 _YT_CHANNEL_ID = re.compile(r"UC[\w-]{22}")
@@ -39,17 +43,26 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def parse_feed(content: bytes) -> list[dict]:
-    """Parst Atom- (YouTube) und RSS-Feeds zu einer Liste {id, title, link}.
+class NotAFeed(ValueError):
+    """Unter der Adresse liegt kein RSS- oder Atom-Feed, z.B. eine normale Webseite."""
 
-    Reihenfolge bleibt wie im Feed (i.d.R. neueste zuerst).
+
+def parse_feed(content: bytes) -> list[dict]:
+    """Parst Atom- (YouTube) und RSS-Feeds zu einer Liste {id, title, link, date}.
+
+    Reihenfolge bleibt wie im Feed (i.d.R. neueste zuerst). ``date`` ist der Text aus dem Feed.
     """
-    root = ET.fromstring(content)
+    try:
+        root = ET.fromstring(content)
+    except ET.ParseError as exc:
+        raise NotAFeed("Kein gültiges XML") from exc
+    if _local(root.tag).lower() not in FEED_ROOTS:
+        raise NotAFeed(f"Kein Feed, sondern <{_local(root.tag)[:50]}>")
     entries: list[dict] = []
     for node in root.iter():
         if _local(node.tag) not in ("entry", "item"):
             continue
-        title = link = video_id = atom_id = guid = None
+        title = link = video_id = atom_id = guid = published = updated = None
         for child in node:
             name = _local(child.tag)
             text = (child.text or "").strip() if child.text else ""
@@ -61,6 +74,10 @@ def parse_feed(content: bytes) -> list[dict]:
                 atom_id = text
             elif name == "guid" and guid is None:
                 guid = text
+            elif name in ("pubDate", "published", "date"):
+                published = text
+            elif name == "updated":
+                updated = text
             elif name == "link":
                 href = child.get("href")
                 if href:
@@ -70,13 +87,48 @@ def parse_feed(content: bytes) -> list[dict]:
                     link = text
         entry_id = video_id or guid or atom_id or link
         if entry_id:
-            entries.append({"id": entry_id, "title": title or "(ohne Titel)", "link": link})
+            entries.append({
+                "id": entry_id, "title": title or "(ohne Titel)", "link": link, "date": published or updated,
+            })
     return entries
 
 
-def newest_entries(content: bytes) -> list[dict]:
-    """Die neuesten Einträge eines Feeds, jede ID nur einmal."""
-    return list({entry["id"]: entry for entry in parse_feed(content)}.values())[:FEED_WINDOW]
+def _timestamp(text: Optional[str]) -> Optional[float]:
+    """Zeitpunkt aus einem Atom- (ISO) oder RSS-Datum (RFC 822), None wenn unlesbar."""
+    for parse in (datetime.fromisoformat, parsedate_to_datetime):
+        try:
+            date = parse((text or "")[:100])
+            return (date if date.tzinfo else date.replace(tzinfo=timezone.utc)).timestamp()
+        except (ValueError, TypeError, OverflowError, IndexError):
+            continue
+    return None
+
+
+def _is_oldest_first(entries: list[dict]) -> bool:
+    """Manche Feeds hängen neue Einträge hinten an. Das verrät nur das Datum.
+
+    Dafür müssen fast alle Schritte aufwärts gehen und der oberste Eintrag darf nicht der neuere
+    sein. Sonst ginge in Feeds, die nach letzter Aktivität sortiert sind, der neueste verloren.
+    """
+    dates = [date for entry in entries[:FEED_WINDOW] if (date := _timestamp(entry["date"])) is not None]
+    pairs = list(zip(dates, dates[1:]))
+    rising, falling = sum(a < b for a, b in pairs), sum(a > b for a, b in pairs)
+    return rising > 9 * falling and dates[0] < dates[-1]
+
+
+def read_feed(content: bytes) -> tuple[list[dict], bool]:
+    """Alle Einträge, neueste zuerst und jede ID nur einmal, und ob der Feed umgekehrt sortiert war."""
+    entries = parse_feed(content)
+    oldest_first = _is_oldest_first(entries)
+    if oldest_first:
+        entries.reverse()
+    return list({entry["id"]: entry for entry in entries}.values()), oldest_first
+
+
+def may_write(member: discord.Member, channel: discord.abc.GuildChannel) -> bool:
+    """True, wenn das Mitglied den Channel selbst sieht und dort schreiben darf."""
+    permissions = channel.permissions_for(member)
+    return permissions.view_channel and permissions.send_messages
 
 
 class AnnouncerCog(commands.Cog):
@@ -166,16 +218,30 @@ class AnnouncerCog(commands.Cog):
         await self.bot.wait_until_ready()
 
     async def _check_feed(self, feed) -> None:
-        entries = newest_entries(await self._fetch(feed["feed_url"]))
-        if not entries:
+        every, oldest_first = read_feed(await self._fetch(feed["feed_url"]))
+        known, last_id = self.db.get_feed_known_ids(feed["id"]), feed["last_entry_id"]
+        if not every:
+            if known is None and last_id is None:
+                # Ältere Versionen haben nicht gespeichert, dass die Quelle von Anfang an leer
+                # war. Ohne diesen Vermerk gälte auch ihr erster Beitrag als alt.
+                self.db.set_feed_known_ids(feed["id"], [])
             return
+        entries = every[:FEED_WINDOW]
         ids = [entry["id"] for entry in entries]
-        known = self.db.get_feed_known_ids(feed["id"])
+        # Ist nicht erkennbar, was neu ist, merkt sich der Bot nur den Stand (known = ids).
         if known is None:
-            # Quellen aus älteren Versionen kennen nur den letzten Eintrag. Fehlt er
-            # im Feed, ist nicht erkennbar, was neu ist: dann nur merken, nicht posten.
-            last_id = feed["last_entry_id"]
-            known = ids[ids.index(last_id) if last_id in ids else 0:]
+            # Quellen aus älteren Versionen kennen nur den obersten Eintrag. Beim ältesten
+            # Beitrag zuerst war das nicht der neueste.
+            known = ids[ids.index(last_id) if last_id in ids and not oldest_first else 0:]
+        elif not known and len(ids) > MAX_POSTS_PER_POLL:
+            known = ids  # die Quelle war nur durch eine Störung leer, das sind ihre alten Beiträge
+        elif oldest_first and len(every) > FEED_WINDOW:
+            # Ältere Versionen sahen hier nur die ältesten Beiträge und haben sie in der
+            # Reihenfolge des Feeds gemerkt, also den neuesten zuletzt.
+            place = {entry["id"]: index for index, entry in enumerate(every)}
+            places = [place[entry_id] for entry_id in known if entry_id in place]
+            if not places or places[0] >= places[-1]:
+                known = ids
 
         # Unbekanntes hinter dem letzten bekannten Eintrag ist nur nachgerückt (Video
         # gelöscht oder ältere Kopie des Feeds) und deshalb nicht neu.
@@ -246,11 +312,21 @@ class AnnouncerCog(commands.Cog):
         default_permissions=discord.Permissions(manage_channels=True),
     )
 
+    async def _refuse(self, interaction: discord.Interaction, channel: discord.abc.GuildChannel) -> None:
+        await interaction.response.send_message(
+            f"⛔ In {channel.mention} darfst du selbst nicht schreiben, deshalb schreibe ich dort auch nicht für dich.",
+            ephemeral=True,
+        )
+
     @announce.command(name="channel", description="Setzt den Announce-Channel.")
     @app_commands.describe(channel="Channel, in den neue Beiträge gepostet werden")
+    @guild_permissions_required(manage_channels=True)
     async def announce_channel(
         self, interaction: discord.Interaction, channel: discord.TextChannel
     ) -> None:
+        if not may_write(interaction.user, channel):  # type: ignore[arg-type]
+            await self._refuse(interaction, channel)
+            return
         self.db.set_announce_channel(interaction.guild_id, channel.id)
         await interaction.response.send_message(
             f"✅ Announce-Channel ist jetzt {channel.mention}.", ephemeral=True
@@ -261,9 +337,15 @@ class AnnouncerCog(commands.Cog):
         quelle="YouTube-URL/Kanal-ID/@Handle oder beliebige RSS-Feed-URL",
         label="Optionaler Anzeigename (z.B. der Name der Person)",
     )
+    @guild_permissions_required(manage_channels=True)
     async def announce_add(
         self, interaction: discord.Interaction, quelle: str, label: Optional[str] = None
     ) -> None:
+        # Wer eine Quelle einträgt, bestimmt damit, was der Bot im Announce-Channel schreibt.
+        channel = self._announce_channel(interaction.guild_id)
+        if channel is not None and not may_write(interaction.user, channel):  # type: ignore[arg-type]
+            await self._refuse(interaction, channel)
+            return
         await interaction.response.defer(ephemeral=True)
         try:
             feed_url, kind, _ = await self._resolve(quelle)
@@ -273,7 +355,14 @@ class AnnouncerCog(commands.Cog):
 
         # Aktuellen Stand merken, damit beim ersten Poll keine alten Beiträge kommen.
         try:
-            entries = newest_entries(await self._fetch(feed_url))
+            entries, _ = read_feed(await self._fetch(feed_url))
+        except NotAFeed:
+            await interaction.followup.send(
+                "⚠️ Unter dieser Adresse liegt kein RSS- oder Atom-Feed. Eine normale Webseite kann ich nicht "
+                "überwachen, viele Seiten haben aber zusätzlich einen Feed.",
+                ephemeral=True,
+            )
+            return
         except Exception:  # noqa: BLE001
             # Details nur ins Log: Sie könnten etwas über das interne Netz verraten.
             logger.warning("Feed %s konnte nicht geladen werden.", feed_url, exc_info=True)
@@ -284,8 +373,7 @@ class AnnouncerCog(commands.Cog):
             return
 
         feed_id = self.db.add_feed(interaction.guild_id, feed_url, label, kind, None)
-        if entries:
-            self.db.set_feed_known_ids(feed_id, [entry["id"] for entry in entries])
+        self.db.set_feed_known_ids(feed_id, [entry["id"] for entry in entries[:FEED_WINDOW]])
         await interaction.followup.send(
             f"✅ Quelle hinzugefügt (#{feed_id}, Typ `{kind}`"
             f"{f', Label „{label}"' if label else ''}).\n`{feed_url}`",
@@ -293,6 +381,7 @@ class AnnouncerCog(commands.Cog):
         )
 
     @announce.command(name="list", description="Zeigt alle überwachten Quellen.")
+    @guild_permissions_required(manage_channels=True)
     async def announce_list(self, interaction: discord.Interaction) -> None:
         feeds = self.db.list_feeds(interaction.guild_id)
         if not feeds:
@@ -308,6 +397,7 @@ class AnnouncerCog(commands.Cog):
 
     @announce.command(name="remove", description="Entfernt eine Quelle anhand ihrer ID.")
     @app_commands.describe(id="Die ID aus /announce list")
+    @guild_permissions_required(manage_channels=True)
     async def announce_remove(self, interaction: discord.Interaction, id: int) -> None:
         ok = self.db.remove_feed(interaction.guild_id, id)
         if ok:
@@ -319,6 +409,7 @@ class AnnouncerCog(commands.Cog):
 
     @announce.command(name="post", description="Postet einen Link manuell in den Announce-Channel.")
     @app_commands.describe(link="Der zu postende Link", text="Optionaler Begleittext")
+    @guild_permissions_required(manage_channels=True)
     async def announce_post(
         self, interaction: discord.Interaction, link: str, text: Optional[str] = None
     ) -> None:
@@ -328,6 +419,10 @@ class AnnouncerCog(commands.Cog):
                 "⚠️ Es ist noch kein Announce-Channel gesetzt (`/announce channel`).",
                 ephemeral=True,
             )
+            return
+        # Der Channel kann von jemand anderem gesetzt oder erst später gesperrt worden sein.
+        if not may_write(interaction.user, channel):  # type: ignore[arg-type]
+            await self._refuse(interaction, channel)
             return
         message = f"📢 {text}\n{link}" if text else f"📢 {link}"
         try:

@@ -1513,17 +1513,20 @@ class Database:
         self.conn.commit()
 
     def get_feed_known_ids(self, feed_id: int) -> Optional[list[str]]:
-        """IDs der bekannten Beiträge, neueste zuerst (None = noch nie gespeichert)."""
+        """IDs der bekannten Beiträge, neueste zuerst.
+
+        None = noch nie gespeichert, [] = die Quelle hatte bisher keinen Beitrag.
+        """
         row = self.conn.execute(
             "SELECT known_entry_ids FROM feeds WHERE id = ?", (feed_id,)
         ).fetchone()
         return json.loads(row["known_entry_ids"]) if row and row["known_entry_ids"] else None
 
     def set_feed_known_ids(self, feed_id: int, entry_ids: list[str]) -> None:
-        """Merkt sich die bekannten Beiträge (mindestens einer, neueste zuerst)."""
+        """Merkt sich die bekannten Beiträge, neueste zuerst."""
         self.conn.execute(
             "UPDATE feeds SET known_entry_ids = ?, last_entry_id = ? WHERE id = ?",
-            (json.dumps(entry_ids), entry_ids[0], feed_id),
+            (json.dumps(entry_ids), entry_ids[0] if entry_ids else None, feed_id),
         )
         self.conn.commit()
 

@@ -47,11 +47,14 @@ async def send_lines(interaction: discord.Interaction, lines: list[str]) -> None
 def mentions_for(
     member: discord.Member, channel: discord.abc.GuildChannel | discord.Thread, text: str
 ) -> discord.AllowedMentions:
-    """Erlaubt nur Erwähnungen, die ``member`` in diesem Channel selbst auslösen dürfte."""
+    """Erlaubt nur Erwähnungen, die ``member`` in diesem Channel selbst auslösen dürfte.
+
+    @everyone und @here pingt über den Bot niemand, auch nicht mit dem Recht dazu.
+    """
     unrestricted = channel.permissions_for(member).mention_everyone
     roles = [member.guild.get_role(int(rid)) for rid in dict.fromkeys(_ROLE_MENTION_RE.findall(text))]
     return discord.AllowedMentions(
-        everyone=unrestricted,
+        everyone=False,
         users=True,
         roles=[role for role in roles if role is not None and (unrestricted or role.mentionable)],
         replied_user=False,
