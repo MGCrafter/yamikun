@@ -1275,7 +1275,11 @@
     background-position: center;
   }
   .dc-body {
-    padding: 0 18px 18px;
+    padding: 18px;
+  }
+  /* Das Profilbild ragt ins Banner. Ohne Banner verschwände so die erste Zeile. */
+  .dc-banner + .dc-body {
+    padding-top: 0;
     margin-top: -26px;
   }
   .dc-av {
