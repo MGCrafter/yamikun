@@ -482,6 +482,11 @@ class Database:
             self.conn.execute("ALTER TABLE reaction_roles ADD COLUMN required_role_id INTEGER")
         except sqlite3.OperationalError:
             pass
+        # Bekannte Beiträge je Feed nachrüsten (JSON-Liste, NULL = nur last_entry_id bekannt).
+        try:
+            self.conn.execute("ALTER TABLE feeds ADD COLUMN known_entry_ids TEXT")
+        except sqlite3.OperationalError:
+            pass
         # Playtime auf Pro-Spiel-Tracking umstellen (game-Spalte + neuer PK).
         # Die Tabelle hält nur transiente Tages-Zähler, daher gefahrlos neu aufbaubar.
         cols = [r[1] for r in self.conn.execute("PRAGMA table_info(playtime)").fetchall()]
@@ -1482,6 +1487,21 @@ class Database:
     def update_feed_last_id(self, feed_id: int, last_entry_id: str) -> None:
         self.conn.execute(
             "UPDATE feeds SET last_entry_id = ? WHERE id = ?", (last_entry_id, feed_id)
+        )
+        self.conn.commit()
+
+    def get_feed_known_ids(self, feed_id: int) -> Optional[list[str]]:
+        """IDs der bekannten Beiträge, neueste zuerst (None = noch nie gespeichert)."""
+        row = self.conn.execute(
+            "SELECT known_entry_ids FROM feeds WHERE id = ?", (feed_id,)
+        ).fetchone()
+        return json.loads(row["known_entry_ids"]) if row and row["known_entry_ids"] else None
+
+    def set_feed_known_ids(self, feed_id: int, entry_ids: list[str]) -> None:
+        """Merkt sich die bekannten Beiträge (mindestens einer, neueste zuerst)."""
+        self.conn.execute(
+            "UPDATE feeds SET known_entry_ids = ?, last_entry_id = ? WHERE id = ?",
+            (json.dumps(entry_ids), entry_ids[0], feed_id),
         )
         self.conn.commit()
 
