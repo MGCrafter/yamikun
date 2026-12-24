@@ -2330,7 +2330,7 @@ class WebPanelCog(commands.Cog):
                 else:
                     nm = html.escape(str(a.get("name", "Datei")))
                     atts.append(f'<a class="att-file" href="{url}" target="_blank" '
-                                f'rel="noreferrer noopener">📎 {nm}</a>')
+                                f'rel="noreferrer noopener" download="{nm}">📎 {nm}</a>')
             atts_html = f'<div class="atts">{"".join(atts)}</div>' if atts else ""
             body_html = f'<div class="content">{body}</div>' if body else ""
             rows_html.append(

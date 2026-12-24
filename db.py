@@ -2968,6 +2968,14 @@ class Database:
         )
         self.conn.commit()
 
+    def close_channel_tickets(self, channel_id: int) -> None:
+        """Schließt alle Tickets, deren Panel-Channel gelöscht wurde."""
+        self.conn.execute(
+            "UPDATE tickets SET status = 'closed' WHERE channel_id = ? AND status = 'open'",
+            (channel_id,),
+        )
+        self.conn.commit()
+
     def count_open_tickets(self, guild_id: int, opener_id: int) -> int:
         row = self.conn.execute(
             "SELECT COUNT(*) AS n FROM tickets "

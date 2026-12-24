@@ -22,7 +22,7 @@ Pro Server gespeichert werden:
 - Rollen
 - WebPanel-/Feature-Einstellungen
 - getrackte Spiele
-- Ticket-Konfiguration
+- Ticket-Konfiguration und Transcripts (kopierte Anhänge liegen unter `static/transcripts/`)
 - Audit-/Welcome-/Boost-/ReactionRole-Einstellungen
 
 ## Voraussetzungen lokal
@@ -62,12 +62,14 @@ npm run build
 6. Unter OAuth2 → URL Generator:
    - Scopes: `bot`, `applications.commands`
    - Bot Permissions mindestens:
-     - Send Messages
+     - View Channels, Send Messages, Embed Links und Read Message History
      - Manage Messages
      - Use Application Commands
-     - Manage Roles, falls Reaction Roles/Auto-Rollen genutzt werden
-     - Manage Channels und Move Members für das Join-to-Create-Voice-System
-     - Manage Threads/Create Private Threads für Tickets
+     - Manage Roles und Add Reactions, falls Reaction Roles/Auto-Rollen genutzt werden
+     - Connect, Manage Channels, Move Members und Manage Roles für das Join-to-Create-Voice-System
+       (ohne Manage Roles entstehen Channels, aber Sperren, Verstecken und Freigeben schlagen fehl)
+     - Create Private Threads, Send Messages in Threads und Manage Threads für Tickets
+     - Ban Members, falls der Honeypot bannen soll
 
 ## Konfiguration
 
