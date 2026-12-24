@@ -373,6 +373,12 @@ class Database:
             CREATE INDEX IF NOT EXISTS idx_web_sessions_exp
                 ON web_sessions (exp);
 
+            -- Einzelne Merkposten des Bots, z. B. wo GUILD_ID Commands angelegt hat.
+            CREATE TABLE IF NOT EXISTS bot_state (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
             -- Globale Steam-artige Achievements. Definitionen leben im Cog;
             -- SQLite speichert nur Freischaltungen und den Backfill-Status.
             CREATE TABLE IF NOT EXISTS achievements (
@@ -2661,6 +2667,16 @@ class Database:
             )
             for r in rows
         ]
+
+    # --- Merkposten des Bots --------------------------------------------------
+
+    def get_bot_state(self, key: str) -> Optional[str]:
+        row = self.conn.execute("SELECT value FROM bot_state WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def set_bot_state(self, key: str, value: str) -> None:
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO bot_state (key, value) VALUES (?, ?)", (key, value))
 
     # --- Join-to-Create Voice -------------------------------------------------
 
