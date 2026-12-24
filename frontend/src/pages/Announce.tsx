@@ -41,10 +41,8 @@ const COMMON_EMOJIS = ["🎉", "🔥", "✅", "❗", "⚠️", "📢", "🎁", "
 const DEFAULT_COLOR = "#7C3AED";
 const colorOf = (m: SentMessage) => (m.color?.startsWith("#") ? m.color : DEFAULT_COLOR);
 
-/** Vergleichbarer Inhalt des Formulars. Embed-Schalter und Farbe zählen nur beim Bearbeiten, allein sind sie kein Entwurf. */
-const contentKey = (content: string, title: string, roles: string[], style?: { asEmbed: boolean; color: string }) =>
-  JSON.stringify([content, title, [...roles].sort(), style?.asEmbed, style?.color]);
-const EMPTY_KEY = contentKey("", "", []);
+type Content = Pick<SentMessage, "content" | "as_embed" | "title" | "color" | "ping_roles">;
+const EMPTY: Content = { content: "", as_embed: false, title: "", color: "", ping_roles: [] };
 
 export default function Announce() {
   const { gid } = useParams();
@@ -60,7 +58,7 @@ export default function Announce() {
   const [filePreview, setFilePreview] = useState<string | null>(null);
   const [existingImage, setExistingImage] = useState<string | null>(null);
   const [removeImage, setRemoveImage] = useState(false);
-  const [pingRoles, setPingRoles] = useState<string[]>([]);
+  const [chosenRoles, setChosenRoles] = useState<string[]>([]);
   const [showRoles, setShowRoles] = useState(false);
   const [showEmojis, setShowEmojis] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -68,7 +66,7 @@ export default function Announce() {
   const [busy, setBusy] = useState(false);
   // Angefangener Text, während eine gesendete Nachricht bearbeitet wird.
   const draft = useRef<{ dirty: boolean; restore: () => void } | null>(null);
-  const editedMessage = useRef(EMPTY_KEY); // Stand der Nachricht beim Klick auf „Bearbeiten“
+  const editedMessage = useRef(EMPTY); // Stand der Nachricht beim Klick auf „Bearbeiten“
   const taRef = useRef<HTMLTextAreaElement>(null);
   const topRef = useRef<HTMLDivElement>(null);
 
@@ -82,12 +80,22 @@ export default function Announce() {
     },
   );
 
+  // Eine inzwischen gelöschte Rolle steht nicht mehr zur Auswahl, ließe sich also auch nicht mehr abwählen.
+  const existing = (ids: string[]) => ids.filter((id) => data?.roles.some((r) => r.id === id));
+  const pingRoles = existing(chosenRoles);
+
   const editing = editingId !== null;
+  /** Vergleichbarer Inhalt. Titel und Farbe zählen nur beim Embed: Sonst sind sie ausgeblendet und werden nicht gesendet. */
+  const contentKey = (c: Content) =>
+    JSON.stringify([
+      c.content, existing(c.ping_roles).sort(), c.as_embed ? c.title : "",
+      editing && c.as_embed && c.color, // Embed-Schalter und Farbe sind allein noch kein Entwurf.
+    ]);
   const dirty =
     !!imageFile ||
     removeImage ||
-    contentKey(content, title, pingRoles, editing ? { asEmbed, color } : undefined) !==
-      (editing ? editedMessage.current : EMPTY_KEY);
+    contentKey({ content, as_embed: asEmbed, title, color, ping_roles: chosenRoles }) !==
+      contentKey(editing ? editedMessage.current : EMPTY);
   useUnsavedWarning(dirty || !!draft.current?.dirty);
 
   useEffect(() => {
@@ -127,7 +135,7 @@ export default function Announce() {
   }
 
   function toggleRole(id: string) {
-    setPingRoles((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+    setChosenRoles((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   }
 
   function clearComposer() {
@@ -136,7 +144,7 @@ export default function Announce() {
     setImageFile(null);
     setExistingImage(null);
     setRemoveImage(false);
-    setPingRoles([]);
+    setChosenRoles([]);
   }
 
   /** Beendet das Bearbeiten und holt den vorherigen Entwurf samt Channel zurück. */
@@ -166,18 +174,18 @@ export default function Announce() {
         setAsEmbed(asEmbed);
         setTitle(title);
         setColor(color);
-        setPingRoles(pingRoles);
+        setChosenRoles(chosenRoles);
         setImageFile(imageFile);
       },
     };
-    editedMessage.current = contentKey(m.content, m.title, m.ping_roles, { asEmbed: m.as_embed, color: colorOf(m) });
+    editedMessage.current = { ...m, color: colorOf(m) };
     setEditingId(m.id);
     setChannelId(m.channel_id);
     setContent(m.content);
     setAsEmbed(m.as_embed);
     setTitle(m.title);
     setColor(colorOf(m));
-    setPingRoles(m.ping_roles);
+    setChosenRoles(m.ping_roles);
     setShowRoles(m.ping_roles.length > 0);
     setImageFile(null);
     setExistingImage(m.image);
