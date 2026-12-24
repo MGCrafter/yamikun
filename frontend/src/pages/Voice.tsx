@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, ApiError, errText } from "../lib/api";
 import { useApiData } from "../lib/useApiData";
-import { knownId, useServerForm } from "../lib/useServerForm";
+import { knownId, same, useServerForm } from "../lib/useServerForm";
 import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { useToast } from "../components/ui/Toast";
 import { InfoBanner, PageHeader, Panel } from "../components/common";
@@ -26,23 +26,37 @@ type VoiceData = {
 
 const DEFAULT_LOBBY = "➕ Eigenen Channel erstellen";
 
-const read = (d: VoiceData | null) => ({
-  enabled: d?.enabled ?? false,
-  lobbyId: knownId(d?.voice_channels, d?.lobby_id),
-  categoryId: knownId(d?.categories, d?.category_id),
-  lobbyName: d?.lobby_name ?? DEFAULT_LOBBY,
-  deleteLobby: false,
-});
+const read = (d: VoiceData | null) => {
+  const lobbyId = knownId(d?.voice_channels, d?.lobby_id);
+  return {
+    enabled: d?.enabled ?? false,
+    lobbyId,
+    // Mit ihrer Lobby zusammen, sonst landet eine hier gewählte Lobby in der Kategorie,
+    // die inzwischen jemand anders für die bisherige eingestellt hat.
+    category: { id: knownId(d?.categories, d?.category_id), lobbyId },
+    lobbyName: d?.lobby_name ?? DEFAULT_LOBBY,
+    deleteLobby: "", // ID der Lobby, für die der Haken gesetzt wurde
+  };
+};
+type Values = ReturnType<typeof read>;
+
+/** Der Haken gilt nur für die Lobby, die beim Setzen eingestellt war. */
+const deleteTicked = (v: Values, d: VoiceData | null) => v.deleteLobby !== "" && v.deleteLobby === d?.lobby_id;
+
+/** Was gerade zu sehen ist und beim Speichern zählt. */
+const shown = (v: Values, d: VoiceData | null) =>
+  v.enabled ? [v.lobbyId, v.category.id, v.lobbyId ? "" : v.lobbyName] : [deleteTicked(v, d)];
 
 export default function Voice() {
   const { gid } = useParams();
   const { push } = useToast();
   const { data, error, reload, fresh, patch } = useApiData<VoiceData>(`/api/g/${gid}/voice`);
   const form = useServerForm(data, read);
-  const { enabled, lobbyId, categoryId, lobbyName, deleteLobby } = form.values;
+  const { enabled, lobbyId, category: { id: categoryId }, lobbyName } = form.values;
   const [busy, setBusy] = useState(false);
 
-  useUnsavedWarning(form.dirty);
+  // Ausgeblendete Eingaben bleiben erhalten, aber gefragt wird nur nach dem, was man auch findet.
+  useUnsavedWarning(form.dirty && !same(shown(form.values, data), shown(read(data), data)));
 
   if (!data) return <LoadState error={error} onRetry={reload} />;
 
@@ -51,7 +65,9 @@ export default function Voice() {
     try {
       const data = await fresh();
       const values = form.merged(data);
-      const { enabled, lobbyId, categoryId, deleteLobby } = values;
+      const { enabled, lobbyId, category: { id: categoryId } } = values;
+      const wantsDelete = !enabled && values.deleteLobby !== "" && data.lobby_id !== null;
+      const deleteLobby = wantsDelete && deleteTicked(values, data);
       const newName = values.lobbyName.trim() || DEFAULT_LOBBY;
       const r = await api.post(`/api/g/${gid}/voice`, {
         enabled,
@@ -59,7 +75,7 @@ export default function Voice() {
         category_id: categoryId || null,
         lobby_name: lobbyId ? null : newName,
         ...(enabled && !lobbyId ? { create_lobby: true } : {}),
-        delete_lobby: !enabled && deleteLobby,
+        delete_lobby: deleteLobby,
       });
       form.saved(values);
       if (enabled) {
@@ -75,6 +91,8 @@ export default function Voice() {
       }
       if (r.lobby_error) {
         push("err", `Voice ist aus, aber die Lobby ist noch da. ${errText(new ApiError(200, r.lobby_error))}`);
+      } else if (wantsDelete && !deleteLobby) {
+        push("ok", "Voice-System wurde deaktiviert. Die Lobby bleibt, weil inzwischen eine andere eingestellt ist.");
       } else push("ok", enabled ? "Join-to-Create wurde eingerichtet." : "Voice-System wurde deaktiviert.");
       void reload();
     } catch (err) {
@@ -86,7 +104,10 @@ export default function Voice() {
 
   function selectLobby(nextLobbyId: string) {
     const selected = data?.voice_channels.find((channel) => channel.id === nextLobbyId);
-    form.set({ lobbyId: nextLobbyId, ...(selected ? { categoryId: selected.category_id ?? "" } : {}) });
+    form.set({
+      lobbyId: nextLobbyId,
+      category: { id: selected ? selected.category_id ?? "" : categoryId, lobbyId: nextLobbyId },
+    });
   }
 
   const missingPermissions = !data.can_manage_channels || !data.can_move_members;
@@ -134,7 +155,7 @@ export default function Voice() {
             </span>
           </span>
           <label className="switch">
-            <input type="checkbox" aria-label="Voice-System aktiviert" checked={enabled} onChange={() => form.set({ enabled: !enabled })} />
+            <input type="checkbox" aria-label="Voice-System aktiviert" checked={enabled} onChange={() => form.set({ enabled: !enabled, deleteLobby: "" })} />
             <span className="track" />
             <span className="thumb" />
           </label>
@@ -158,7 +179,7 @@ export default function Voice() {
             <div className="grid gap-4 md:grid-cols-2">
               <label className="label flex flex-col gap-2">
                 Voice-Kategorie
-                <select className="field" value={categoryId} onChange={(event) => form.set({ categoryId: event.target.value })}>
+                <select className="field" value={categoryId} onChange={(event) => form.set({ category: { id: event.target.value, lobbyId } })}>
                   <option value="">— Kategorie der Lobby verwenden / automatisch —</option>
                   {data.categories.map((category) => (
                     <option key={category.id} value={category.id}>{category.name}</option>
@@ -192,8 +213,8 @@ export default function Voice() {
             <input
               type="checkbox"
               className="mt-1 accent-danger"
-              checked={deleteLobby}
-              onChange={() => form.set({ deleteLobby: !deleteLobby })}
+              checked={deleteTicked(form.values, data)}
+              onChange={(event) => form.set({ deleteLobby: (event.target.checked && data.lobby_id) || "" })}
               disabled={!data.lobby_id}
             />
             <span>

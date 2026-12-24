@@ -18,6 +18,7 @@ const changedIn = <V extends object>(form: State<V>) => (key: keyof V) => !same(
 /**
  * Formularwerte, die vom Server kommen. Neue Serverdaten ersetzen alle Felder, die
  * hier niemand geändert hat; eigene Eingaben überschreibt eine Aktualisierung nie.
+ * Jedes Feld zählt dabei für sich: Was nur zusammen gilt, gehört in ein gemeinsames Feld.
  *
  * `read` übersetzt die Serverdaten in Formularwerte und liefert für null die
  * Startwerte. Speichern geht so, damit ein alter Tab keine fremden Änderungen zurücksetzt:
@@ -33,8 +34,11 @@ export function useServerForm<D, V extends object>(data: D | null, read: (data: 
   });
 
   if (data && data !== form.source) {
-    const base = read(data);
-    setForm({ values: merge(base, form.values, changedIn(form)), base, source: data });
+    const fresh = read(data);
+    // Was inzwischen genau so auf dem Server steht, ist gespeichert. Jede andere Eingabe zählt weiter
+    // ab dem Stand, auf dem sie beruht: Wer sie zurücknimmt, hat nichts geändert.
+    const open = (key: keyof V) => changedIn(form)(key) && !same(form.values[key], fresh[key]);
+    setForm({ values: merge(fresh, form.values, open), base: merge(fresh, form.base, open), source: data });
   }
 
   return {
