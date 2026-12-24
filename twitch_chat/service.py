@@ -374,7 +374,7 @@ class Service:
         callback = self.base_url + "/twitch/eventsub"
         overlay_desired, overlay_status = self.overlay_plan(bot_ready)
         managed = overlay_desired | {(cid, CHAT_MESSAGE) for cid in desired}
-        found, obsolete = set(), []
+        found, failed, obsolete = set(), [], []
 
         async def remove(sub):
             try:
@@ -398,7 +398,7 @@ class Service:
                 obsolete.append(sub)
                 continue
             if current not in {"enabled", "webhook_callback_verification_pending"}:
-                await remove(sub)
+                failed.append((key, sub))
                 continue
             found.add(key)
             state = "connected" if current == "enabled" else "connecting"
@@ -406,8 +406,8 @@ class Service:
                 self.store.status(cid, state)
             if key in overlay_desired:
                 overlay_status[key] = state
-        # Preserve priority for the chatbot when Twitch applies a request or subscription limit.
-        for cid, event_type in sorted(managed - found, key=lambda key: (key[1] != CHAT_MESSAGE, key)):
+
+        async def create(cid, event_type):
             try:
                 await self.create_subscription(cid, event_type, callback)
                 state = "connecting"
@@ -419,6 +419,18 @@ class Service:
                 self.store.status(cid, state, "Twitch konnte den Chat nicht verbinden. Freigaben und Botkonto prüfen." if state == "error" else "")
             if (cid, event_type) in overlay_desired:
                 overlay_status[(cid, event_type)] = state
+
+        # Preserve priority for the chatbot when Twitch applies a request or subscription limit.
+        # New chats come first: replacing failed subscriptions takes a while when Twitch does not answer.
+        replaced = {key for key, _ in failed}
+        missing = sorted(managed - found, key=lambda key: (key[1] != CHAT_MESSAGE, key in replaced, key))
+        fresh = sum(key[1] == CHAT_MESSAGE and key not in replaced for key in missing)
+        for key in missing[:fresh]:
+            await create(*key)
+        for start in range(0, len(failed), 20):
+            await asyncio.gather(*(remove(sub) for _, sub in failed[start:start + 20]))
+        for key in missing[fresh:]:
+            await create(*key)
         self.overlay_status = overlay_status
         if not bot_ready:
             for channel in self.store.channels():

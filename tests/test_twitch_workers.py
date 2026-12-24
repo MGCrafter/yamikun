@@ -523,6 +523,60 @@ async def test_failing_cleanup_does_not_keep_new_channels_waiting(service, store
 
 
 @pytest.mark.asyncio
+async def test_hanging_removal_of_failed_subscriptions_does_not_keep_new_channels_waiting(service, store):
+    login(service, "999", "bot")
+    failed = [str(300 + number) for number in range(30)]
+    for cid in ["100", *failed]:
+        login(service, cid)
+        store.configure(cid, True, dict(DEFAULTS))
+    store.configure("200", False, dict(DEFAULTS))
+    release, created, removing = asyncio.Event(), [], set()
+
+    async def api(method, path, **kwargs):
+        if method == "GET":
+            return {"data": [subscription(cid, "dead-" + cid, "notification_failures_exceeded") for cid in failed]}
+        if method == "DELETE":
+            removing.add(kwargs["params"]["id"])
+            await release.wait()
+            removing.remove(kwargs["params"]["id"])
+            raise asyncio.TimeoutError
+        cid = kwargs["json"]["condition"]["broadcaster_user_id"]
+        # Erst entfernen, dann neu anlegen: Twitch lässt jede Anmeldung nur einmal zu.
+        assert "dead-" + cid not in removing
+        created.append(cid)
+        return {}
+    service.api = api
+    task = asyncio.create_task(service.reconcile())
+    try:
+        await until(lambda: len(removing) > 1, 1)
+        # Der neue Channel ist schon verbunden, die hängenden Aufräumarbeiten laufen nebeneinander.
+        assert created == ["100"] and store.channel("100")["status"] == "connecting"
+        release.set()
+        await asyncio.wait_for(task, 2)
+    finally:
+        task.cancel()
+    assert created == ["100", *failed]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_duplicate_is_removed_without_touching_the_working_subscription(service, store):
+    login(service, "999", "bot")
+    login(service, "100")
+    calls = []
+
+    async def api(method, path, **kwargs):
+        if method == "GET":
+            return {"data": [subscription("100", "dead"), subscription("100", "fine", "enabled"), subscription("100", "dead2")]}
+        calls.append((method, (kwargs.get("params") or {}).get("id")))
+        return {}
+    store.configure("200", False, dict(DEFAULTS))
+    service.api = api
+    await service.reconcile()
+    assert sorted(calls) == [("DELETE", "dead"), ("DELETE", "dead2")]
+    assert store.channel("100")["status"] == "connected"
+
+
+@pytest.mark.asyncio
 async def test_hanging_cleanup_does_not_delay_the_status(service, store):
     login(service, "999", "bot")
     login(service, "100")
