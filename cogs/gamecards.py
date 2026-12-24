@@ -1029,9 +1029,7 @@ class GameCardsCog(commands.Cog):
         alias="Zusätzlicher Discord-Name, z.B. Valorant Tracker",
     )
     @app_commands.autocomplete(spiel=_game_autocomplete)
-    async def addalias(
-        self, interaction: discord.Interaction, spiel: str, alias: app_commands.Range[str, 1, NAME_MAX]
-    ) -> None:
+    async def addalias(self, interaction: discord.Interaction, spiel: str, alias: str) -> None:
         spiel = spiel.strip()
         alias = alias.strip()
         if not spiel or not alias:

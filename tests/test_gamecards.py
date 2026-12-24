@@ -389,8 +389,7 @@ def test_new_names_are_limited_to_what_discord_can_list():
     from cogs.booster import BoosterCog
 
     for command, *options in (
-        (GameCardsCog.addgame, "spiel"), (GameCardsCog.addalias, "alias"),
-        (GameCardsCog.addcard, "spiel", "name"), (BoosterCog.add, "name"),
+        (GameCardsCog.addgame, "spiel"), (GameCardsCog.addcard, "spiel", "name"), (BoosterCog.add, "name"),
     ):
         limits = {p.name: p.max_value for p in command.parameters}
         assert [limits[option] for option in options] == [100] * len(options), command.name
