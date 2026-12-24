@@ -153,6 +153,10 @@ export default function Announce() {
   }
 
   function startEdit(m: SentMessage) {
+    if (
+      editing && dirty &&
+      !confirm("Du hast ungespeicherte Änderungen an der Nachricht, die du gerade bearbeitest. Verwerfen?")
+    ) return;
     // Beim Wechsel zwischen zwei Nachrichten bleibt der ursprüngliche Entwurf erhalten.
     draft.current ??= {
       dirty,
