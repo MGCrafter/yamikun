@@ -32,7 +32,7 @@ export function Avatar({
       ) : (
         <span
           className={cn(
-            "grid h-full w-full place-items-center rounded-full bg-gradient-to-br from-accent to-violet font-bold text-accent-ink",
+            "grid h-full w-full place-items-center rounded-full bg-accent-fill font-bold text-accent-ink",
             ring,
             className,
           )}

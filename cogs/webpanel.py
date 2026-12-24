@@ -124,6 +124,9 @@ CARD_SHARD_REWARDS: dict[str, int] = {
 }
 GAME_BOOSTER_SHARD_COST = 400
 
+LEADERBOARD_LIMIT = 50
+COIN_USER_LIMIT = 100  # so viele Personen stehen auf einmal in der Auswahl, der Rest geht über die Suche
+
 # Was discord.py wirft, wenn Discord ablehnt oder gerade nicht erreichbar ist.
 _DISCORD_ERRORS = (discord.HTTPException, aiohttp.ClientError, asyncio.TimeoutError)
 _OAUTH_TIMEOUT = aiohttp.ClientTimeout(total=15)
@@ -862,6 +865,7 @@ class WebPanelCog(commands.Cog):
                 self._store_access(sess, guild, member)
         return web.json_response({
             "authenticated": True,
+            "user_id": str(sess["user_id"]),
             "username": sess["username"],
             "avatar": sess.get("avatar"),
             "can_edit_cards": self._can_edit_cards(sess),
@@ -1312,29 +1316,61 @@ class WebPanelCog(commands.Cog):
         # Coins/XP/Level sind global. scope=guild → nur Mitglieder dieses Servers,
         # scope=all → serverübergreifend alle.
         scope = request.query.get("scope", "guild")
-        guild = self.bot.get_guild(gid)
-        if scope == "all" or guild is None:
-            board = self.db.leaderboard(gid, 50)  # rows: user_id, xp, level, coins
+        guild = None if scope == "all" else self.bot.get_guild(gid)
+        search = request.query.get("search", "").strip()
+        if search:
+            self._require_global_owner(sess)
+        # Die Liste aller Personen bekommt nur, wer Coins auch ändern darf.
+        users, users_more = self._coin_users(guild, search) if sess["user_id"] in self.owner_ids else ([], False)
+        if search:
+            return web.json_response({"users": users, "users_more": users_more})
+        if guild is None:
+            board = self.db.leaderboard(gid, LEADERBOARD_LIMIT + 1)  # rows: user_id, xp, level, coins
         else:
             # Nur Mitglieder dieses Servers – direkt in SQL gefiltert statt
             # 1000 Zeilen zu laden und in Python zu durchsuchen.
-            board = self.db.leaderboard_members([m.id for m in guild.members], 50)
+            board = self.db.leaderboard_members([m.id for m in guild.members], LEADERBOARD_LIMIT + 1)
         leaderboard = []
-        users = []
-        for i, r in enumerate(board):
+        for i, r in enumerate(board[:LEADERBOARD_LIMIT]):
             uid = int(r["user_id"])
-            name = self._uname(uid)
-            users.append({"id": str(uid), "name": name})
             leaderboard.append({
                 "rank": i + 1,
                 "user_id": str(uid),
-                "name": name,
+                "name": self._uname(uid),
                 "avatar": self._avatar(uid),
                 "level": int(r["level"]),
                 "xp": int(r["xp"]),
                 "coins": int(r["coins"]),
             })
-        return web.json_response({"users": users, "leaderboard": leaderboard, "scope": scope})
+        return web.json_response({
+            "users": users, "users_more": users_more,
+            "leaderboard": leaderboard, "more": len(board) > LEADERBOARD_LIMIT, "scope": scope,
+        })
+
+    def _coin_users(self, guild: discord.Guild | None, search: str) -> tuple[list[dict], bool]:
+        """Personen, deren Coins sich ändern lassen, alphabetisch, und ob es mehr als die gelieferten gibt.
+
+        Auch Mitglieder, die noch nie Coins hatten. Ohne ``guild`` zählen alle Server, dazu
+        Leute mit Guthaben, die auf keinem mehr sind.
+        """
+        people = {m.id: m for g in ([guild] if guild else self.bot.guilds) for m in g.members}
+        if guild is None:
+            for row in self.db.leaderboard(0, -1):
+                people.setdefault(int(row["user_id"]), None)
+        term = search.strip("<@!>").casefold()
+        found = []
+        for uid, person in people.items():
+            if getattr(person, "bot", False):
+                continue
+            label = getattr(person, "display_name", None) or self._uname(uid)
+            username = getattr(person, "name", None) or label
+            if username.casefold() != label.casefold():
+                label = f"{label} (@{username})"  # unterscheidet gleiche Anzeigenamen
+            names = f"{label} {getattr(person, 'global_name', None) or ''}".casefold()
+            if term in names or str(uid).startswith(term):
+                found.append((not names.startswith(term), names, uid, label))
+        found.sort()
+        return [{"id": str(uid), "name": label} for *_, uid, label in found[:COIN_USER_LIMIT]], len(found) > COIN_USER_LIMIT
 
     async def api_economy_coins(self, request: web.Request) -> web.Response:
         sess, gid = self._require_guild_api(request)

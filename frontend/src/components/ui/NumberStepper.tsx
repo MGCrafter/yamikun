@@ -20,7 +20,7 @@ export function NumberStepper({
   const step = (delta: number) => onChange(clamp((isNaN(num) ? min : num) + delta));
 
   return (
-    <span className="inline-flex items-center overflow-hidden rounded-[var(--r-xs)] border border-border bg-inset">
+    <span className="inline-flex items-center overflow-hidden rounded-[var(--r-xs)] border border-border bg-inset focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft">
       <button
         type="button"
         tabIndex={-1}

@@ -10,6 +10,7 @@ import { Icon } from "../components/Icon";
 import { PageHeader, Panel, EmptyState, InfoBanner } from "../components/common";
 import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
+import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { useValidation } from "../lib/useValidation";
 import { required, maxLen } from "../lib/validators";
 
@@ -49,6 +50,8 @@ export default function Cards() {
     { game: reqGame },
     { game: [required("Bitte den Namen des gewünschten Spiels angeben."), maxLen(80)] },
   );
+
+  useUnsavedWarning(!!file || [name, reqGame, reqNote].some((text) => text.trim() !== ""));
 
   const rarities = me?.rarities ?? [];
   const rarIndex = useMemo(
@@ -123,6 +126,7 @@ export default function Cards() {
       push("ok", "Anfrage gesendet — die WebOwner wurden benachrichtigt.");
       setReqGame("");
       setReqNote("");
+      rv.reset();
       setReqSent(true);
     } catch (err) {
       push("err", errText(err));
@@ -187,32 +191,34 @@ export default function Cards() {
                 </button>
               </p>
             ) : (
-              <form onSubmit={submitRequest} className="grid gap-4">
-                <Field label="Gewünschtes Spiel" required error={rv.showError("game")}>
-                  <input
-                    className="field"
-                    value={reqGame}
-                    onChange={(e) => setReqGame(e.target.value)}
-                    onBlur={rv.blur("game")}
-                    maxLength={80}
-                    placeholder="z. B. Valorant"
-                  />
-                </Field>
-                <Field label="Notiz (optional)">
-                  <textarea
-                    className="field"
-                    value={reqNote}
-                    onChange={(e) => setReqNote(e.target.value)}
-                    maxLength={300}
-                    rows={3}
-                    placeholder="Warum dieses Spiel? Welche Karten wünschst du dir?"
-                  />
-                </Field>
-                <div className="flex justify-end">
-                  <button className="btn-primary" disabled={reqBusy || !rv.isValid}>
-                    {reqBusy ? "Sendet…" : "Anfrage senden"}
-                  </button>
-                </div>
+              <form onSubmit={submitRequest}>
+                <fieldset disabled={reqBusy} className="grid min-w-0 gap-4">
+                  <Field label="Gewünschtes Spiel" required error={rv.showError("game")}>
+                    <input
+                      className="field"
+                      value={reqGame}
+                      onChange={(e) => setReqGame(e.target.value)}
+                      onBlur={rv.blur("game")}
+                      maxLength={80}
+                      placeholder="z. B. Valorant"
+                    />
+                  </Field>
+                  <Field label="Notiz (optional)">
+                    <textarea
+                      className="field"
+                      value={reqNote}
+                      onChange={(e) => setReqNote(e.target.value)}
+                      maxLength={300}
+                      rows={3}
+                      placeholder="Warum dieses Spiel? Welche Karten wünschst du dir?"
+                    />
+                  </Field>
+                  <div className="flex justify-end">
+                    <button className="btn-primary" disabled={!rv.isValid}>
+                      {reqBusy ? "Sendet…" : "Anfrage senden"}
+                    </button>
+                  </div>
+                </fieldset>
               </form>
             )}
           </Panel>
@@ -229,65 +235,67 @@ export default function Cards() {
 
       {canEdit && data.games.length > 0 && (
         <Panel title="Neue Karte hochladen">
-          <form onSubmit={submitUpload} className="grid gap-4 sm:grid-cols-2">
-            <Field label="Spiel" required error={v.showError("game")}>
-              <select
-                className="field"
-                value={game}
-                onChange={(e) => setGame(e.target.value)}
-                onBlur={v.blur("game")}
-              >
-                <option value="">— wählen —</option>
-                {data.games.map((g) => (
-                  <option key={g} value={g}>
-                    {g}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Kartenname" required error={v.showError("name")}>
-              <input
-                className="field"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                onBlur={v.blur("name")}
-                maxLength={100}
-                placeholder="z. B. Goblin Späher"
-              />
-            </Field>
-            <Field label="Seltenheit" required error={v.showError("rarity")} className="sm:col-span-2">
-              <select
-                className="field"
-                value={rarity}
-                onChange={(e) => setRarity(e.target.value)}
-                onBlur={v.blur("rarity")}
-              >
-                <option value="">— wählen —</option>
-                {rarities.map((r) => (
-                  <option key={r.key} value={r.key}>
-                    {r.label}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field error={v.showError("image")} className="sm:col-span-2">
-              <FileUpload key={uploadKey} onChange={(files) => setFile(files[files.length - 1] ?? null)} />
-            </Field>
-            <div className="flex justify-end sm:col-span-2">
-              <button className="btn-primary" disabled={busy || !v.isValid}>
-                {busy ? "Lädt…" : "Karte anlegen"}
-              </button>
-            </div>
+          <form onSubmit={submitUpload}>
+            <fieldset disabled={busy} className="grid min-w-0 gap-4 sm:grid-cols-2">
+              <Field label="Spiel" required error={v.showError("game")}>
+                <select
+                  className="field"
+                  value={game}
+                  onChange={(e) => setGame(e.target.value)}
+                  onBlur={v.blur("game")}
+                >
+                  <option value="">— wählen —</option>
+                  {data.games.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Kartenname" required error={v.showError("name")}>
+                <input
+                  className="field"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  onBlur={v.blur("name")}
+                  maxLength={100}
+                  placeholder="z. B. Goblin Späher"
+                />
+              </Field>
+              <Field label="Seltenheit" required error={v.showError("rarity")} className="sm:col-span-2">
+                <select
+                  className="field"
+                  value={rarity}
+                  onChange={(e) => setRarity(e.target.value)}
+                  onBlur={v.blur("rarity")}
+                >
+                  <option value="">— wählen —</option>
+                  {rarities.map((r) => (
+                    <option key={r.key} value={r.key}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field error={v.showError("image")} className="sm:col-span-2">
+                <FileUpload key={uploadKey} disabled={busy} onChange={(files) => setFile(files[files.length - 1] ?? null)} />
+              </Field>
+              <div className="flex justify-end sm:col-span-2">
+                <button className="btn-primary" disabled={!v.isValid}>
+                  {busy ? "Lädt…" : "Karte anlegen"}
+                </button>
+              </div>
+            </fieldset>
           </form>
         </Panel>
       )}
 
       {/* Sortier-Umschalter */}
-      <div className="mb-4 mt-1 flex items-center gap-3">
+      <div className="mb-4 mt-1 flex flex-wrap items-center gap-3">
         <span className="eyebrow">Sortierung</span>
         <div className="seg">
           {(["game", "rarity"] as const).map((k) => (
-            <button key={k} data-on={sort === k} onClick={() => setSort(k)}>
+            <button key={k} data-on={sort === k} aria-pressed={sort === k} onClick={() => setSort(k)}>
               {k === "game" ? "Nach Spiel" : "Nach Seltenheit"}
             </button>
           ))}

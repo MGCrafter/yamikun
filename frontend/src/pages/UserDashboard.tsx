@@ -85,7 +85,9 @@ export default function UserDashboard() {
     }
   }
 
-  const FuseButtons = ({ kind, game, fusable }: { kind: "game" | "yami"; game?: string; fusable: Record<string, number> }) => {
+  // Bewusst keine Komponente: Hier drin wäre sie bei jedem Zeichnen neu, und die Tastatur
+  // verlöre nach jedem Klick den Fokus.
+  const fuseButtons = (kind: "game" | "yami", fusable: Record<string, number>, game?: string) => {
     const avail = data.fusable_rarities.filter((r) => (fusable[r] ?? 0) > 0);
     if (avail.length === 0) return <span className="text-[0.82rem] text-faint">Nichts zum Fusionieren.</span>;
     return (
@@ -130,12 +132,13 @@ export default function UserDashboard() {
           <img src="/assets/YamiKun.webp" alt="" className="h-8 w-8 rounded-full object-cover" />
           <span>Yamikun</span>
         </div>
-        <div className="ml-auto flex items-center gap-2.5">
+        <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2.5">
           {memberGuilds.length > 1 && (
             <select
               value={gid}
               onChange={(e) => navigate(`/u/${e.target.value}`)}
-              className="field cursor-pointer py-2 font-semibold"
+              aria-label="Server wechseln"
+              className="field cursor-pointer py-2 font-semibold sm:w-auto sm:max-w-xs"
             >
               {memberGuilds.map((g) => (
                 <option key={g.id} value={g.id}>{g.name}</option>
@@ -169,7 +172,7 @@ export default function UserDashboard() {
         <div className="min-w-[180px] flex-1">
           <div className="h-name">{data.username}</div>
           <div className="h-title">{data.guild.name}</div>
-          <div className="xp">
+          <div>
             <div className="xp-track">
               <div
                 className="xp-fill"
@@ -197,7 +200,7 @@ export default function UserDashboard() {
       <Panel
         title={(
           <span className="inline-flex items-center gap-2">
-            <Icon name="fusion" size={19} className="text-accent" />
+            <Icon name="fusion" size={19} className="flex-none text-accent" />
             Fusion — 5 Karten → 1 der nächsten Seltenheit (bis Legendary)
           </span>
         )}
@@ -205,14 +208,14 @@ export default function UserDashboard() {
         <div className="flex flex-col gap-4">
           {data.games.map((g) => (
             <div key={g.game}>
-              <div className="mb-2 font-mono text-[12px] tracking-wide text-muted">{g.game}</div>
-              <FuseButtons kind="game" game={g.game === "Ohne Spiel" ? "" : g.game} fusable={g.fusable} />
+              <div className="mb-2 font-mono text-[12px] tracking-wide text-muted [overflow-wrap:anywhere]">{g.game}</div>
+              {fuseButtons("game", g.fusable, g.game === "Ohne Spiel" ? "" : g.game)}
             </div>
           ))}
           {data.yami.cards.length > 0 && (
             <div>
               <div className="mb-2 font-mono text-[12px] tracking-wide text-muted">Yami-Karten</div>
-              <FuseButtons kind="yami" fusable={data.yami.fusable} />
+              {fuseButtons("yami", data.yami.fusable)}
             </div>
           )}
           {data.games.length === 0 && data.yami.cards.length === 0 && (
@@ -236,7 +239,7 @@ export default function UserDashboard() {
         <Panel
           title={(
             <span className="inline-flex items-center gap-2">
-              <Icon name="sparkle" size={19} className="text-accent" />
+              <Icon name="sparkle" size={19} className="flex-none text-accent" />
               Yami-Karten
             </span>
           )}

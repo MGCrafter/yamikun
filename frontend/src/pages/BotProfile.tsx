@@ -8,6 +8,7 @@ import { PageHeader, Panel, InfoBanner } from "../components/common";
 import { LoadState } from "../components/LoadState";
 import { Field } from "../components/ui/Field";
 import { useServerForm } from "../lib/useServerForm";
+import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { useValidation } from "../lib/useValidation";
 import { maxLen, DISCORD } from "../lib/validators";
 
@@ -24,13 +25,14 @@ const read = (d: BotProfileData | null) => ({ nick: d?.nick ?? "" });
 export default function BotProfile() {
   const { gid } = useParams();
   const { push } = useToast();
-  const { data, error, reload, patch } = useApiData<BotProfileData>(`/api/g/${gid}/botprofile`);
+  const { data, error, reload, fresh, patch } = useApiData<BotProfileData>(`/api/g/${gid}/botprofile`);
 
   const form = useServerForm(data, read);
   const { nick } = form.values;
   const [busy, setBusy] = useState(false);
   const [imgBusy, setImgBusy] = useState(false);
   const v = useValidation({ nick }, { nick: [maxLen(DISCORD.NICK)] });
+  useUnsavedWarning(form.dirty);
 
   if (!data) return <LoadState error={error} onRetry={reload} />;
   const avatar = data.avatar;
@@ -39,10 +41,11 @@ export default function BotProfile() {
     if (busy || !v.validateAll()) return;
     setBusy(true);
     try {
-      const r = await api.post(`/api/g/${gid}/botprofile/nick`, { nick });
-      form.saved(form.values);
+      const values = form.merged(await fresh());
+      const r = await api.post(`/api/g/${gid}/botprofile/nick`, values);
+      form.saved(values);
       patch({ nick: r.nick });
-      push("ok", nick.trim() ? "Server-Nickname gesetzt." : "Nickname zurückgesetzt.");
+      push("ok", values.nick.trim() ? "Server-Nickname gesetzt." : "Nickname zurückgesetzt.");
     } catch (err) {
       push("err", errText(err));
     } finally {
@@ -87,7 +90,7 @@ export default function BotProfile() {
         </InfoBanner>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Panel title="Server-Nickname">
           <p className="mb-4 text-sm text-muted">
             So heißt <b>{data.bot_name || "der Bot"}</b> auf diesem Server. Leer lassen = globaler Name.
@@ -103,7 +106,7 @@ export default function BotProfile() {
               onKeyDown={(e) => e.key === "Enter" && saveNick()}
             />
           </Field>
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => form.set({ nick: "" })}>
               Zurücksetzen
             </button>

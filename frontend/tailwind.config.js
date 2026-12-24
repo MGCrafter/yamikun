@@ -1,3 +1,7 @@
+// Für Klassen mit Deckkraft wie bg-danger/10: Aus einem nackten var(...) kann
+// Tailwind keine halbtransparente Farbe bauen und lässt solche Klassen stumm weg.
+const alpha = (color) => `color-mix(in srgb, ${color} calc(<alpha-value> * 100%), transparent)`;
+
 /** @type {import('tailwindcss').Config} */
 export default {
   darkMode: ["selector", '[data-theme="dark"]'],
@@ -7,41 +11,52 @@ export default {
       colors: {
         // Alle Farben hängen an CSS-Custom-Properties (siehe index.css) — so
         // greift der Dark/Light-Wechsel automatisch in jeder Utility-Klasse.
-        bg: "var(--bg)",
-        bg2: "var(--inset)",
-        "bg-glow": "var(--bg-glow)",
-        surface: "var(--surface)",
-        "surface-2": "var(--surface-2)",
-        "surface-3": "var(--surface-3)",
-        inset: "var(--inset)",
+        bg: alpha("var(--bg)"),
+        bg2: alpha("var(--inset)"),
+        "bg-glow": alpha("var(--bg-glow)"),
+        surface: alpha("var(--surface)"),
+        "surface-2": alpha("var(--surface-2)"),
+        "surface-3": alpha("var(--surface-3)"),
+        inset: alpha("var(--inset)"),
         // Aliase auf das alte Namensschema, damit bestehende Klassen weiterleben.
-        panel: "var(--surface)",
-        panel2: "var(--surface-2)",
-        line: "var(--border)",
-        line2: "var(--border-strong)",
-        txt: "var(--text)",
-        muted: "var(--muted)",
-        faint: "var(--faint)",
-        accent: "var(--accent)",
-        "accent-ink": "var(--accent-ink)",
+        panel: alpha("var(--surface)"),
+        panel2: alpha("var(--surface-2)"),
+        line: alpha("var(--border)"),
+        line2: alpha("var(--border-strong)"),
+        txt: alpha("var(--text)"),
+        muted: alpha("var(--muted)"),
+        faint: alpha("var(--faint)"),
+        border: alpha("var(--border)"),
+        "border-strong": alpha("var(--border-strong)"),
+        accent: alpha("var(--accent)"),
+        "accent-soft": alpha("var(--accent-soft)"),
+        // Akzentfläche, auf der Text in accent-ink steht.
+        "accent-fill": alpha("var(--accent-fill)"),
+        "accent-ink": alpha("var(--accent-ink)"),
+        success: alpha("var(--success)"),
+        warning: alpha("var(--warning)"),
         // Rarity-Palette.
-        common: "var(--r-common)",
-        uncommon: "var(--r-uncommon)",
-        rare: "var(--r-rare)",
-        epic: "var(--r-epic)",
-        legendary: "var(--r-legendary)",
-        mythic: "var(--r-mythic)",
-        danger: "var(--r-mythic)",
+        common: alpha("var(--r-common)"),
+        uncommon: alpha("var(--r-uncommon)"),
+        rare: alpha("var(--r-rare)"),
+        epic: alpha("var(--r-epic)"),
+        legendary: alpha("var(--r-legendary)"),
+        mythic: alpha("var(--r-mythic)"),
+        danger: alpha("var(--danger)"),
         // violet = epic-Akzent (lila). Numerische Stufen für Alt-Referenzen.
         violet: {
-          DEFAULT: "var(--r-epic)",
-          100: "color-mix(in oklab, var(--r-epic) 22%, var(--text))",
-          200: "color-mix(in oklab, var(--r-epic) 40%, var(--text))",
-          400: "color-mix(in oklab, var(--r-epic) 70%, var(--text))",
-          500: "color-mix(in oklab, var(--r-epic) 85%, transparent)",
-          600: "var(--r-epic)",
+          DEFAULT: alpha("var(--r-epic)"),
+          100: alpha("color-mix(in oklab, var(--r-epic) 22%, var(--text))"),
+          200: alpha("color-mix(in oklab, var(--r-epic) 40%, var(--text))"),
+          400: alpha("color-mix(in oklab, var(--r-epic) 70%, var(--text))"),
+          500: alpha("color-mix(in oklab, var(--r-epic) 85%, transparent)"),
+          600: alpha("var(--r-epic)"),
         },
       },
+      // Als Text braucht der Akzent in beiden Themes einen anderen Ton, um lesbar zu sein.
+      textColor: { accent: alpha("var(--accent-text)") },
+      // Rahmen ohne eigene Farbe wären sonst in beiden Themes hellgrau.
+      borderColor: { DEFAULT: "var(--border)" },
       fontFamily: {
         sans: ['"Hanken Grotesk"', "system-ui", "sans-serif"],
         display: ['"Space Grotesk"', '"Hanken Grotesk"', "sans-serif"],

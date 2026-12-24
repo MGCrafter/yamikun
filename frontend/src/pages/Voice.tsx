@@ -3,6 +3,7 @@ import { useParams } from "react-router-dom";
 import { api, ApiError, errText } from "../lib/api";
 import { useApiData } from "../lib/useApiData";
 import { knownId, useServerForm } from "../lib/useServerForm";
+import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { useToast } from "../components/ui/Toast";
 import { InfoBanner, PageHeader, Panel } from "../components/common";
 import { LoadState } from "../components/LoadState";
@@ -36,18 +37,22 @@ const read = (d: VoiceData | null) => ({
 export default function Voice() {
   const { gid } = useParams();
   const { push } = useToast();
-  const { data, error, reload, patch } = useApiData<VoiceData>(`/api/g/${gid}/voice`);
+  const { data, error, reload, fresh, patch } = useApiData<VoiceData>(`/api/g/${gid}/voice`);
   const form = useServerForm(data, read);
   const { enabled, lobbyId, categoryId, lobbyName, deleteLobby } = form.values;
   const [busy, setBusy] = useState(false);
 
+  useUnsavedWarning(form.dirty);
+
   if (!data) return <LoadState error={error} onRetry={reload} />;
 
   async function save() {
-    if (!data) return;
     setBusy(true);
-    const newName = lobbyName.trim() || DEFAULT_LOBBY;
     try {
+      const data = await fresh();
+      const values = form.merged(data);
+      const { enabled, lobbyId, categoryId, deleteLobby } = values;
+      const newName = values.lobbyName.trim() || DEFAULT_LOBBY;
       const r = await api.post(`/api/g/${gid}/voice`, {
         enabled,
         lobby_id: lobbyId || null,
@@ -56,7 +61,7 @@ export default function Voice() {
         ...(enabled && !lobbyId ? { create_lobby: true } : {}),
         delete_lobby: !enabled && deleteLobby,
       });
-      form.saved(form.values);
+      form.saved(values);
       if (enabled) {
         const lobby = data.voice_channels.find((c) => c.id === r.lobby_id) ??
           { id: r.lobby_id, name: newName, category_id: categoryId || null };
@@ -129,7 +134,7 @@ export default function Voice() {
             </span>
           </span>
           <label className="switch">
-            <input type="checkbox" checked={enabled} onChange={() => form.set({ enabled: !enabled })} />
+            <input type="checkbox" aria-label="Voice-System aktiviert" checked={enabled} onChange={() => form.set({ enabled: !enabled })} />
             <span className="track" />
             <span className="thumb" />
           </label>

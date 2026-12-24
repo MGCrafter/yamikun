@@ -223,6 +223,8 @@ async def test_panel_access_follows_current_discord_permissions(panel):
     assert (await get("/api/u/111/achievements")).status == 200
     me = await (await get("/api/me")).json()
     assert me["guilds"] == [] and [guild["id"] for guild in me["member_guilds"]] == ["111"]
+    # Daran erkennt ein offener Tab nach einer neuen Anmeldung, ob es noch dasselbe Konto ist.
+    assert me["user_id"] == "42"
 
     panel.guild.members.clear()
     panel.cog._member_cache.clear()

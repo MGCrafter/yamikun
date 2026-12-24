@@ -54,7 +54,7 @@ export default function Overview() {
       </div>
 
       <Panel title="Seltenheits-Verteilung">
-        <div className="dist-chips flex flex-wrap gap-2.5">
+        <div className="flex flex-wrap gap-2.5">
           {data.rarity_distribution.length === 0 && (
             <span className="text-sm text-faint">Noch keine Karten.</span>
           )}

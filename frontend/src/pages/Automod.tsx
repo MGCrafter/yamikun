@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { useApiData } from "../lib/useApiData";
 import { api, errText } from "../lib/api";
-import { useServerForm } from "../lib/useServerForm";
+import { sortedIds, toggled, useServerForm } from "../lib/useServerForm";
+import { useUnsavedWarning } from "../lib/useUnsavedWarning";
 import { useToast } from "../components/ui/Toast";
 import { PageHeader, Panel, InfoBanner } from "../components/common";
 import { LoadState } from "../components/LoadState";
@@ -27,8 +28,8 @@ type AutomodData = {
 const read = (d: AutomodData | null) => ({
   enabled: d?.enabled ?? false,
   deleteMassMentions: d?.delete_mass_mentions ?? true,
-  honeypotChannelIds: d?.honeypot_channel_ids ?? [],
-  exemptRoleIds: d?.exempt_role_ids ?? [],
+  honeypotChannelIds: sortedIds(d?.honeypot_channel_ids),
+  exemptRoleIds: sortedIds(d?.exempt_role_ids),
   honeypotBan: d?.honeypot_ban ?? true,
   deleteDays: Math.round((d?.honeypot_delete_seconds ?? 604800) / 86400),
 });
@@ -36,30 +37,30 @@ const read = (d: AutomodData | null) => ({
 export default function Automod() {
   const { gid } = useParams();
   const { push } = useToast();
-  const { data, error, reload, patch } = useApiData<AutomodData>(`/api/g/${gid}/automod`);
+  const { data, error, reload, fresh, patch } = useApiData<AutomodData>(`/api/g/${gid}/automod`);
 
   const form = useServerForm(data, read);
   const { enabled, deleteMassMentions, honeypotChannelIds, exemptRoleIds, honeypotBan, deleteDays } = form.values;
   const [busy, setBusy] = useState(false);
 
-  if (!data) return <LoadState error={error} onRetry={reload} />;
+  useUnsavedWarning(form.dirty);
 
-  const toggled = (list: string[], id: string) =>
-    list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+  if (!data) return <LoadState error={error} onRetry={reload} />;
 
   async function save() {
     setBusy(true);
     try {
+      const values = form.merged(await fresh());
       const next = {
-        enabled,
-        delete_mass_mentions: deleteMassMentions,
-        exempt_role_ids: exemptRoleIds,
-        honeypot_channel_ids: honeypotChannelIds,
-        honeypot_ban: honeypotBan,
-        honeypot_delete_seconds: deleteDays * 86400,
+        enabled: values.enabled,
+        delete_mass_mentions: values.deleteMassMentions,
+        exempt_role_ids: values.exemptRoleIds,
+        honeypot_channel_ids: values.honeypotChannelIds,
+        honeypot_ban: values.honeypotBan,
+        honeypot_delete_seconds: values.deleteDays * 86400,
       };
       await api.post(`/api/g/${gid}/automod`, next);
-      form.saved(form.values);
+      form.saved(values);
       patch(next);
       push("ok", "AutoMod gespeichert.");
       void reload();
@@ -90,7 +91,7 @@ export default function Automod() {
             <span className="block text-sm text-muted">Honeypot und Spam-Regeln greifen nur, wenn AutoMod aktiv ist.</span>
           </span>
           <label className="switch">
-            <input type="checkbox" checked={enabled} onChange={() => form.set({ enabled: !enabled })} />
+            <input type="checkbox" aria-label="AutoMod aktiviert" checked={enabled} onChange={() => form.set({ enabled: !enabled })} />
             <span className="track" />
             <span className="thumb" />
           </label>
@@ -101,7 +102,7 @@ export default function Automod() {
             <span className="block text-sm text-muted">Normale User können keine Massenpings spammen.</span>
           </span>
           <label className="switch">
-            <input type="checkbox" checked={deleteMassMentions} onChange={() => form.set({ deleteMassMentions: !deleteMassMentions })} />
+            <input type="checkbox" aria-label="@everyone/@here löschen" checked={deleteMassMentions} onChange={() => form.set({ deleteMassMentions: !deleteMassMentions })} />
             <span className="track" />
             <span className="thumb" />
           </label>
@@ -127,12 +128,12 @@ export default function Automod() {
                 >
                   <input
                     type="checkbox"
-                    className="accent-danger"
+                    className="flex-none accent-danger"
                     checked={checked}
                     onChange={() => form.set({ honeypotChannelIds: toggled(honeypotChannelIds, channel.id) })}
                   />
-                  <span className="flex-1 text-[14px] font-medium">#{channel.name}</span>
-                  {checked && <span className="rounded-full bg-danger/15 px-2 py-0.5 text-[11px] font-semibold text-danger">Honeypot</span>}
+                  <span className="min-w-0 flex-1 text-[14px] font-medium [overflow-wrap:anywhere]">#{channel.name}</span>
+                  {checked && <span className="flex-none rounded-full bg-danger/15 px-2 py-0.5 text-[11px] font-semibold text-danger">Honeypot</span>}
                 </label>
               );
             })}
@@ -146,7 +147,7 @@ export default function Automod() {
               <span className="block text-sm text-muted">Empfohlen für echte Honeypot-Channels.</span>
             </span>
             <label className="switch">
-              <input type="checkbox" checked={honeypotBan} onChange={() => form.set({ honeypotBan: !honeypotBan })} />
+              <input type="checkbox" aria-label="User bannen" checked={honeypotBan} onChange={() => form.set({ honeypotBan: !honeypotBan })} />
               <span className="track" />
               <span className="thumb" />
             </label>
@@ -174,9 +175,9 @@ export default function Automod() {
               const checked = exemptRoleIds.includes(role.id);
               return (
                 <label key={role.id} className="flex cursor-pointer items-center gap-3 rounded-md border border-border px-3 py-2.5 transition-colors hover:border-border-strong hover:bg-surface-2">
-                  <input type="checkbox" className="accent-accent" checked={checked} onChange={() => form.set({ exemptRoleIds: toggled(exemptRoleIds, role.id) })} />
-                  {role.color ? <span className="inline-block h-3 w-3 rounded-full" style={{ backgroundColor: role.color }} /> : <span className="inline-block h-3 w-3 rounded-full bg-muted/40" />}
-                  <span className="flex-1 text-[14px] font-medium">{role.name}</span>
+                  <input type="checkbox" className="flex-none accent-accent" checked={checked} onChange={() => form.set({ exemptRoleIds: toggled(exemptRoleIds, role.id) })} />
+                  {role.color ? <span className="inline-block h-3 w-3 flex-none rounded-full" style={{ backgroundColor: role.color }} /> : <span className="inline-block h-3 w-3 flex-none rounded-full bg-muted/40" />}
+                  <span className="min-w-0 flex-1 text-[14px] font-medium [overflow-wrap:anywhere]">{role.name}</span>
                 </label>
               );
             })}

@@ -5,6 +5,7 @@ export type Guild = { id: string; name: string };
 
 export type Me = {
   authenticated: boolean;
+  user_id?: string;
   username?: string;
   avatar?: string | null;
   can_edit_cards?: boolean;
@@ -62,9 +63,12 @@ export type EconomyRow = {
   xp: number;
   coins: number;
 };
-export type EconomyData = {
-  users: { id: string; name: string }[];
+/** Wer Coins bekommen kann. `users_more`: Es gibt mehr Treffer, als hier stehen. */
+export type CoinUsers = { users: { id: string; name: string }[]; users_more: boolean };
+export type EconomyData = CoinUsers & {
   leaderboard: EconomyRow[];
+  /** Die Rangliste ist abgeschnitten. */
+  more: boolean;
 };
 
 export type Collector = {
@@ -89,8 +93,10 @@ export class ApiError extends Error {
 }
 
 let csrfToken = "";
-export function setCsrf(token: string) {
-  csrfToken = token;
+let userId = "";
+export function setSession(me: Me) {
+  csrfToken = me.csrf ?? "";
+  userId = me.user_id ?? "";
 }
 
 async function send(path: string, init: RequestInit) {
@@ -110,24 +116,37 @@ async function send(path: string, init: RequestInit) {
   return res.json();
 }
 
+/**
+ * Schickt eine Änderung ab. Hat sich die Person inzwischen in einem anderen Tab neu
+ * angemeldet, passt nur das Token nicht mehr: Dann wird es geholt und einmal wiederholt,
+ * statt dass der eingegebene Text beim Neuladen verloren geht.
+ */
+async function change(path: string, body: BodyInit, headers: Record<string, string> = {}) {
+  const attempt = () =>
+    send(path, { method: "POST", headers: { ...headers, "X-CSRF-Token": csrfToken }, body });
+  try {
+    return await attempt();
+  } catch (error) {
+    if (!(error instanceof ApiError && error.code === "bad_csrf")) throw error;
+  }
+  const me: Me = await send("/api/me", {});
+  if (!me.authenticated) throw new ApiError(401, "unauthorized");
+  // Ein anderes Konto darf nicht abschicken, was für das bisherige gedacht war.
+  if ((me.user_id ?? "") !== userId) throw new ApiError(403, "other_account");
+  setSession(me);
+  return attempt();
+}
+
 export const api = {
   async get(path: string) {
     return send(path, {});
   },
   async post(path: string, body?: unknown) {
-    return send(path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
-      body: JSON.stringify(body ?? {}),
-    });
+    return change(path, JSON.stringify(body ?? {}), { "Content-Type": "application/json" });
   },
-  // Multipart-Upload (Datei). CSRF geht als Header mit.
+  // Multipart-Upload (Datei).
   async upload(path: string, form: FormData) {
-    return send(path, {
-      method: "POST",
-      headers: { "X-CSRF-Token": csrfToken },
-      body: form,
-    });
+    return change(path, form);
   },
 };
 
@@ -137,7 +156,7 @@ export const UPLOAD_ERRORS: Record<string, string> = {
   fields: "Bitte alle Felder ausfüllen.",
   noimg: "Bitte ein Bild auswählen.",
   name: "Ungültiger Name — mindestens ein Buchstabe oder eine Ziffer nötig.",
-  bad_csrf: "Sitzung abgelaufen — bitte Seite neu laden.",
+  bad_csrf: "Deine Sitzung passt nicht mehr. Melde dich in einem neuen Tab neu an und versuche es dann hier noch einmal.",
   card_editor_only: "Das Verwalten von Karten ist auf bestimmte Personen beschränkt.",
   not_enough: "Du brauchst 5 Karten dieser Seltenheit.",
   no_target: "Es gibt keine Karte der nächsthöheren Seltenheit in diesem Pool.",
@@ -189,7 +208,7 @@ export const UPLOAD_ERRORS: Record<string, string> = {
   channel_unknown: "Diesen Channel gibt es auf dem Server nicht (mehr).",
   bot_starting: "Yami verbindet sich gerade mit Discord. Versuche es gleich noch einmal.",
   required_role_unknown: "Die gewählte Voraussetzungs-Rolle existiert nicht (mehr).",
-  unauthorized: "Nicht angemeldet — bitte neu einloggen.",
+  unauthorized: "Nicht angemeldet. Melde dich in einem neuen Tab an, dann bleibt hier alles stehen.",
   bad_request: "Die Anfrage war ungültig. Lade die Seite neu und versuche es noch einmal.",
   bad_id: "Ungültige ID.",
   card_exists: "Diese Karte gibt es schon. Ein neues Bild setzt du bei der vorhandenen Karte über „Bild ersetzen“.",
@@ -215,6 +234,7 @@ export const UPLOAD_ERRORS: Record<string, string> = {
   delete_forbidden: "Yami kommt nicht mehr an die Nachricht. Gib dem Bot im Channel „Kanal anzeigen“ und „Nachrichtenverlauf anzeigen“ und versuche es noch einmal.",
   channel_hidden: "Diesen Channel kannst du selbst nicht sehen, deshalb nutzt Yami ihn auch nicht für dich.",
   discord_down: "Discord antwortet gerade nicht. Versuche es in ein paar Minuten noch einmal.",
+  other_account: "Du bist inzwischen mit einem anderen Konto angemeldet. Lade die Seite neu, um damit weiterzumachen.",
 };
 
 export function errText(e: unknown): string {
