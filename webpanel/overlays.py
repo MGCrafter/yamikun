@@ -245,6 +245,8 @@ class OverlayPanel:
             content = await request.clone(client_max_size=MAX_SOUND_BYTES + 1).read()
         except web.HTTPRequestEntityTooLarge:
             return response({"error": "sound_size"}, 413)
+        except web.RequestPayloadError:
+            return response({"error": "sound_format"}, 415)
         # aiohttp versions differ on whether the limit itself is still accepted.
         if len(content) > MAX_SOUND_BYTES:
             return response({"error": "sound_size"}, 413)

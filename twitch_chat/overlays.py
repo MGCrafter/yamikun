@@ -588,6 +588,7 @@ class OverlayStore:
         result["cursor"] = rows[0]["seq"] if rows else 0
         if after is not None:
             result["cursor"] = max(result["cursor"], after)
+            # No extra limit: append() already bounds the streams, and the source shows alerts one by one.
             items = []
             for item in rows:
                 if item["seq"] <= after:
@@ -599,8 +600,6 @@ class OverlayStore:
                     design = cfg["events"][item["kind"]]
                 if design.get("enabled") or (item["stream"] == "test" and design):
                     items.append(event)
-                    if len(items) == 10:
-                        break
             result["events"] = list(reversed(items))
         return result
 

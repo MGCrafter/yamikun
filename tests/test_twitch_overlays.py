@@ -164,6 +164,24 @@ async def test_alert_feed_wakes_on_events_and_filters_replays_and_tests(panel_cl
 
 
 @pytest.mark.asyncio
+async def test_a_burst_reaches_the_source_completely_but_old_alerts_do_not(panel_client):
+    panel, client = panel_client
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    alerts = await setup_source(client, "alerts")
+    store, now = panel.service.overlays, time.time()
+    with panel.store.conn:
+        panel.store.conn.execute("UPDATE twitch_overlay_widgets SET enabled_since=0")
+    for index in range(-1, 300):
+        store.append("100", "activity", "follow", f"follow-{index}", "", now - 91 if index < 0 else now,
+                     {"kind": "follow", "name": f"Fan{index}", "amount": 1}, ("alerts",))
+        if index == 24:
+            feed = await (await client.get("/api/overlay/feed", headers=alerts, params={"cursor": 0})).json()
+            assert [item["name"] for item in feed["events"]] == [f"Fan{fan}" for fan in range(25)]
+    feed = await (await client.get("/api/overlay/feed", headers=alerts, params={"cursor": 0})).json()
+    assert [item["name"] for item in feed["events"]] == [f"Fan{fan}" for fan in range(180, 300)]
+
+
+@pytest.mark.asyncio
 async def test_obs_test_uses_the_selected_draft_sound_without_changing_live_alerts(panel_client):
     panel, client = panel_client
     upload_path = "/api/twitch/overlays/alerts/sounds"
@@ -612,6 +630,15 @@ async def test_unused_uploads_make_room_for_a_new_sound(panel_client):
     # Removing one of them from the open alert is enough.
     assert isinstance(await upload(needed[1:]), str)
     assert draft not in panel.service.overlays.sound_names("100")
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_compressed_upload_is_a_client_error(panel_client):
+    _, client = panel_client
+    client.session.cookie_jar.update_cookies({SESSION: "100"})
+    response = await client.post("/api/twitch/overlays/alerts/sounds", data=b"not packed",
+                                 headers={**CSRF, "Content-Encoding": "gzip"})
+    assert response.status == 415
 
 
 @pytest.mark.asyncio
