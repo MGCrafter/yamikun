@@ -2515,6 +2515,18 @@ class Database:
         req = row["required_role_id"]
         return (int(row["role_id"]), int(req) if req is not None else None)
 
+    def reaction_role_keys(self, guild_id: int, message_id: int, emoji_id: int) -> list[str]:
+        """Gespeicherte Schlüssel eines Server-Emojis an einer Nachricht, neueste zuerst.
+
+        Der Name im Schlüssel kann veraltet sein, deshalb zählt nur die ID.
+        """
+        rows = self.conn.execute(
+            "SELECT emoji FROM reaction_roles WHERE guild_id = ? AND message_id = ? AND emoji LIKE ? "
+            "ORDER BY rowid DESC",
+            (guild_id, message_id, f"%:{emoji_id}"),
+        ).fetchall()
+        return [r["emoji"] for r in rows]
+
     def list_reaction_roles(
         self, guild_id: int
     ) -> list[tuple[int, int, str, int, Optional[int]]]:
