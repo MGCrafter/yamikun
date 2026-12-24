@@ -395,7 +395,12 @@ Twitch als normalen Text; sie zählen deshalb als Buchstaben.
    nur feste Wendungen wie `.at least` oder `.to be honest`,
 6. ein Name vor einer Endung, die im Chat auch oft das nächste Wort ist: `.live`,
    `.top`, `.pro`, `.link`, `.vip`, `.fun`, `.win`, `.ai`, `.bet` und ähnliche. Hier
-   entscheidet, was drum herum steht, siehe unten.
+   entscheidet, was drum herum steht, siehe unten,
+7. eine Adresse mit Lücke vor der Endung, wenn die Nachricht eindeutig wirbt:
+   `Best viewers on streamboo .com`, `streamboo .live ( remove the space )`. Eindeutig
+   ist der Hinweis auf das Leerzeichen, „visit“ oder ein Angebot zusammen mit einer
+   typischen Ware („cheap viewers“, „free skins“). `ich mag .com domains` und
+   `.net 8 ist schnell` sind kein Link.
 
 Bei 4 bis 6 fehlt oft nur ein Leerzeichen nach dem Punkt. Steht vor dem Punkt ein
 gewöhnliches deutsches oder englisches Wort, ein bekanntes Spiel oder eine Uhrzeit, ist

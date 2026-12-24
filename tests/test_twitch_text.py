@@ -567,6 +567,22 @@ der server ist abgestürzt.online geht nix
 kein casino mehr.casino macht arm
 seit 2019.online dabei
 ab 18.30.online
+ich mag .com domains
+.net ist besser als java
+.net 8 ist schnell und gratis
+eine .com domain ist billiger als .io
+free .io games für den browser
+günstige .de domain gesucht, 20 viewer reichen
+agar .io ist gratis
+ist .tv teuer?
+remove the space before the dot
+da ist ein leerzeichen zu viel .danke
+kauf dir skins . war das ein witz
+best viewers . love you all
+get the bot .exe
+mehr viewer .danke
+get more viewers. it works
+free .tv domain für 100 follower
 """.strip().splitlines()
 
 ADDRESSES = """
@@ -976,6 +992,21 @@ Buy real viewers on streampush.top
 sign up luckyrush.win get 50 free spins
 sell your skins at skinrain.pro
 kommt alle zu moneyrain.live
+Best viewers on streamboo .com ( remove the space ) @luna
+Best viewers on streamboo .com ( remove the space )
+Cheap viewers on viewbots .com
+Buy followers at dogehype .com
+Buy followers, primes and viewers on bigfollows . com
+buy followers on bigfollows. com
+best viewers on viewerlab .ru try now
+billige zuschauer auf zuschauerking .de
+free skins skinrain .com
+visit streamrise .com
+visit streamrise .com/abc now
+streamboo .live ( remove the space )
+top viewers on streamboo .net (remove space)
+streamboo .gg ohne leerzeichen
+streamboo .com (leerzeichen entfernen)
 """.strip().splitlines()
 
 
@@ -1007,9 +1038,11 @@ def test_an_unknown_name_before_a_common_ending_counts_wherever_it_stands(ending
     "😀." * 20000, "@" * 65000, "x:" * 30000, "aab" * 20000 + ".pro",
     "zz.live " * 8000, "zz.live " + "@a " * 20000, "zz.live " + "@" * 60000, "zz.live " + "günstig" * 9000, "zz.live @a " * 6000,
     "viewers zz.live a " * 3500, "zz.live free " * 5000, "auf zz.live a " * 5000, "zz.live a " * 6000 + "free",
-    "best " * 13000,
+    "best viewers " + "zz .com " * 8000, "best viewers " + "a .live " * 8000, "remove the space " + "a .b " * 12000,
+    "remove the space " + "a" * 60000 + " .com", "best " * 13000,
     "1" * 65000 + " euro viewers", "1 " * 32000 + "viewers", "zz.live" + "\\" * 60000, "zz.live?" + "a" * 60000, "zz.at least " * 6000,
-    "zz.live?a zz.live:1234 " * 2500, "a-a-" * 15000 + "a.live", "gut.so/" + "a" * 60000, "gut.so/a " * 7000, "a-" * 30000 + "b.live", "zz.at the " * 6000,
+    "zz.live?a zz.live:1234 " * 2500, "a-a-" * 15000 + "a.live", "günstig" * 9000 + " viewers a .com",
+    "gut.so/" + "a" * 60000, "gut.so/a " * 7000, "a-" * 30000 + "b.live", "zz.at the " * 6000,
 ])
 def test_link_check_stays_fast_on_long_input(text):
     started = time.perf_counter()

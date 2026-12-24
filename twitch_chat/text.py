@@ -312,6 +312,11 @@ PARAMETER = re.compile(r":(?:80|443|\d{4,5})(?![\w%])|\?[\w-]+=")
 # „gut gespielt.gg/wp“ und „1.Liga/2.Liga“ sind keine Pfade.
 SPOKEN_PATH = re.compile(r"[/\\](?:(?:\d{1,2}|dr|prof|st|mr|mrs|ms)\.)?([^\W\d_]++)(?![\w/\\-]|\.\w|[?&][\w-]+=)")
 
+# Werbung lässt vor der Endung oft eine Lücke: „streamboo .com ( remove the space )“. „.net“ ist auch eine Technik.
+SPACED = re.compile(r"(?<![\w@.-])([\w-]++)(?:\s\.([a-z]{2,24})|\s?\.\s(com|org|xyz|ru))(?![\w-])")
+SPACE_HINT = re.compile(r"\b(?:(?:remove|delete|without)\s(?:the\s)?spaces?|ohne\s(?:das\s|die\s)?leerzeichen|"
+                        r"leerzeichen\s(?:weg|raus|entfernen|löschen))\b")
+
 
 def ordinary(word: str) -> bool:
     return any(candidate in ORDINARY_WORDS or ORDINARY_FORM.fullmatch(candidate) for candidate in
@@ -349,9 +354,27 @@ def everyday(name: str, ending: str, alone: bool) -> bool:
     return len(parts) > 1 and all(len(part) == 1 or ordinary(part) for part in parts) and not BRAND.search(name)
 
 
+def spaced_address(text: str) -> bool:
+    """Eine Lücke vor der Endung zählt nur bei eindeutiger Werbung: „ich mag .com domains“ ist keine."""
+    hint = SPACE_HINT.search(text)
+    if not (hint or "visit " in text or OFFER.search(text) and GOODS.search(text)):
+        return False
+    for match in SPACED.finditer(text):
+        name, ending = match[1], match[2] or match[3]
+        if ordinary(name) or name in {"space", "spaces", "leerzeichen"}:
+            continue
+        if hint:
+            if ending in PATH_ENDINGS:
+                return True
+        elif ending in ADDRESS_ENDINGS and ending != "net" and not (
+                name in FAMILIAR or OFFER.fullmatch(name) or GOODS.fullmatch(name)):
+            return True
+    return False
+
+
 def has_link(text: str) -> bool:
     """Erwartet normalisierten Text. Die Regel steht für Streamer in docs/twitch-chat.md."""
-    if PROTOCOL.search(text):
+    if PROTOCOL.search(text) or spaced_address(text):
         return True
     inviting = bool(INVITING.search(text))
     # Ende des ersten ungeklärten Namens: Dahinter entscheidet sich, ob die Nachricht wirbt.
