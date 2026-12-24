@@ -275,14 +275,17 @@ verwendet das Kanalpräfix sowie den normalen Command-Cooldown.
 
 1. Im [Spotify Developer Dashboard](https://developer.spotify.com/dashboard)
    eine App mit Web API einrichten. Die App-Inhaberin oder der App-Inhaber
-   benötigt Spotify Premium. Im Personal-Tarif weitere Spotify-Konten, die
-   eine Wiedergabe teilen sollen, in **User Management** freigeben.
+   benötigt Spotify Premium. Im Personal-Tarif funktioniert die App nur für
+   dieses Konto und **höchstens fünf weitere**, die in **User Management** mit der
+   E-Mail-Adresse ihres Spotify-Kontos eingetragen sind. Alle anderen lehnt Spotify ab.
+   Mehr Konten erlaubt nur der Business-Tarif.
 2. Als Spotify-Redirect-URI exakt `https://yamikun.eu/twitch/callback/spotify`
    eintragen (bei eigener Domain `<WEB_BASE_URL>/twitch/callback/spotify`).
    `SPOTIFY_CLIENT_ID` und `SPOTIFY_CLIENT_SECRET` in der Serverumgebung setzen.
 3. Im [Yami-Twitch-Dashboard](https://yamikun.eu/twitch) als Streamer unter
-   **Spotify** auf **Spotify verbinden** klicken und die einmalige
-   Lesefreigabe für die Wiedergabe erteilen.
+   **Spotify** auf **Spotify verbinden** klicken und die
+   Lesefreigabe für die Wiedergabe erteilen. Sie gilt sechs Monate, danach muss
+   der Streamer Spotify dort erneut verbinden.
 
 Solange Yami im Kanal aktiv bleibt, funktioniert der Befehl auch außerhalb
 eines Livestreams. **Spotify trennen** löscht die Zugangsdaten bei Yami. Ein

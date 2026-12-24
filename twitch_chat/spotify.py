@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import time
@@ -11,6 +12,8 @@ from urllib.parse import urlencode
 import aiohttp
 from cryptography.fernet import InvalidToken
 
+logger = logging.getLogger("oaken-tower-bot")
+
 SCOPE = "user-read-playback-state"
 COMMAND = "spotify"
 DESCRIPTION = "Aktuellen Spotify-Song und laufende öffentliche Playlist verlinken"
@@ -18,7 +21,9 @@ ACCOUNTS = "https://accounts.spotify.com"
 API = "https://api.spotify.com/v1"
 UNAVAILABLE = "Spotify ist gerade nicht erreichbar. Bitte versuche es später erneut."
 RECONNECT = "Der Streamer muss Spotify im Yami-Dashboard erneut verbinden."
+NOT_ALLOWED = "Dieses Spotify-Konto ist für Yami noch nicht freigeschaltet. Der Betreiber muss es in der Spotify-App eintragen."
 NO_PLAYBACK = "Gerade läuft kein teilbarer Song und keine öffentliche Playlist auf Spotify."
+SLOW_PAUSE = 30.0
 TRACK_ID = re.compile(r"[a-zA-Z0-9]{22}")
 PLAYLIST_URI = re.compile(r"spotify:playlist:([a-zA-Z0-9]{22})")
 
@@ -40,7 +45,8 @@ class Spotify:
         self.client_id = os.environ.get("SPOTIFY_CLIENT_ID", "").strip()
         self.client_secret = os.environ.get("SPOTIFY_CLIENT_SECRET", "").strip()
         self.redirect_uri = base_url + "/twitch/callback/spotify"
-        self.retry_at = 0.0
+        self.retry_at: dict[str, float] = {}  # per endpoint, playlists as one
+        self.slow_until = 0.0
 
     @property
     def configured(self) -> bool:
@@ -57,7 +63,9 @@ class Spotify:
         })
 
     async def request(self, http, method: str, url: str, **kwargs) -> dict:
-        if time.monotonic() < self.retry_at:
+        # Quotas are per endpoint: exhausted playlist requests must not hide the song.
+        endpoint = API + "/playlists/" if url.startswith(API + "/playlists/") else url
+        if time.monotonic() < self.retry_at.get(endpoint, 0):
             raise SpotifyError(429)
         async with http.request(method, url, allow_redirects=False, **kwargs) as response:
             if response.status == 204:
@@ -65,7 +73,7 @@ class Spotify:
             if response.status == 429:
                 retry_after = response.headers.get("Retry-After", "")
                 delay = int(retry_after) if re.fullmatch(r"[0-9]{1,9}", retry_after) else 30
-                self.retry_at = time.monotonic() + max(1, delay)
+                self.retry_at[endpoint] = time.monotonic() + max(1, delay)
             if response.status != 200:
                 invalid_grant = False
                 if method == "POST" and response.status == 400:
@@ -83,7 +91,7 @@ class Spotify:
                                          auth=aiohttp.BasicAuth(self.client_id, self.client_secret),
                                          data=data, timeout=aiohttp.ClientTimeout(total=4))
         except SpotifyError as exc:
-            if exc.status == 401:
+            if exc.status in {401, 403}:
                 # This endpoint authenticates the app, not the listener.
                 raise SpotifyError(502) from None
             raise
@@ -101,6 +109,15 @@ class Spotify:
     async def exchange(self, http, code: str) -> str:
         token = await self.token(http, {"grant_type": "authorization_code", "code": code,
                                         "redirect_uri": self.redirect_uri})
+        # Spotify lets everyone authorize, but answers 403 for accounts missing in User Management.
+        try:
+            await self.request(http, "GET", API + "/me/player", timeout=aiohttp.ClientTimeout(total=4),
+                               headers={"Authorization": "Bearer " + token["access_token"]})
+        except SpotifyError as exc:
+            if exc.status == 403:
+                raise
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            pass
         return self.fernet.encrypt(json.dumps(token).encode()).decode()
 
     def update_credentials(self, uid: str, link_id: str, previous: str, credentials: str) -> bool:
@@ -125,6 +142,9 @@ class Spotify:
         except (InvalidToken, KeyError, ValueError, TypeError):
             self.update_credentials(uid, link_id, encrypted, "")
             return RECONNECT
+        # All channels share one reply queue. During an outage only the first request may wait.
+        if time.monotonic() < self.slow_until:
+            return UNAVAILABLE
         try:
             async with asyncio.timeout(4):
                 if expires > time.time() + 30:
@@ -141,8 +161,12 @@ class Spotify:
                 return await self.playback(http, token["access_token"])
         except SpotifyError as exc:
             if not exc.invalid_grant and exc.status != 401:
-                return UNAVAILABLE
-        except (aiohttp.ClientError, TimeoutError, ValueError):
+                logger.warning("Spotify: Wiedergabe nicht abrufbar (channel=%s, HTTP %s).", uid, exc.status)
+                return NOT_ALLOWED if exc.status == 403 else UNAVAILABLE
+        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+            if isinstance(exc, TimeoutError):
+                self.slow_until = time.monotonic() + SLOW_PAUSE
+            logger.warning("Spotify: Wiedergabe nicht abrufbar (channel=%s, %s).", uid, type(exc).__name__)
             return UNAVAILABLE
         self.update_credentials(uid, link_id, encrypted, "")
         return RECONNECT
