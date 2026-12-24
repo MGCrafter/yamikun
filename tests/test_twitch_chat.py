@@ -1460,9 +1460,12 @@ def test_event_table_migration_keeps_pending_messages(tmp_path):
             payload TEXT NOT NULL,created REAL NOT NULL,processed INTEGER NOT NULL DEFAULT 0,
             result TEXT,delivered INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0)""")
         db.conn.execute("INSERT INTO twitch_chat_events(id,channel_id,payload,created,processed,result) VALUES('old','100','{}',1000,1,?)", (json.dumps({"reply": "kept"}),))
+        db.conn.execute("INSERT INTO twitch_chat_events(id,channel_id,payload,created,processed,result) VALUES('mod','100',?,1000,1,?)",
+                        (json.dumps(event("www.example.com")), json.dumps({"moderate": {"reason": "Linkfilter", "duration": 60, "log_id": 1}})))
     store = Store(db.conn)
     assert store.next_delivery(False, 1001)["id"] == "old"
     assert Store(db.conn).next_delivery(False, 1001)["result"] == '{"reply": "kept"}'
+    assert [(row["id"], row["person"]) for row in store.pending_moderations(1001)] == [("mod", "10")]
     db.close()
 
 
@@ -1543,7 +1546,8 @@ def test_frequent_queries_do_not_read_finished_messages(store):
     for sql in checked:
         for step in store.conn.execute("EXPLAIN QUERY PLAN " + sql):
             if "twitch_chat_events" in step["detail"] or step["detail"].split()[1] == "e":
-                assert any(name in step["detail"] for name in ("twitch_chat_unprocessed", "twitch_chat_pending", "twitch_chat_problems", "sqlite_autoindex")), (sql, step["detail"])
+                assert any(name in step["detail"] for name in (
+                    "twitch_chat_unprocessed", "twitch_chat_pending", "twitch_chat_problems", "twitch_chat_moderations", "sqlite_autoindex")), (sql, step["detail"])
 
 
 def test_the_name_lookup_uses_an_index(store):

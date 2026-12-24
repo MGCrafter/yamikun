@@ -396,8 +396,23 @@ Commands oder Moderation in fremden Channels aus.
 Antworten werden konservativ auf etwa 20 Nachrichten pro 30 Sekunden begrenzt,
 AutoMod hat einen eigenen Zustellungs-Worker. Versandbereite Channels kommen
 abwechselnd zum Zug; Command-Antworten haben Vorrang vor automatischen Nachrichten.
-Temporäre API-Fehler werden begrenzt
-wiederholt; bei HTTP 429 berücksichtigt der Zustellungs-Worker Twitchs
+
+AutoMod bearbeitet Channels nebeneinander und innerhalb eines Channels bis zu fünf
+Personen gleichzeitig. Ein langsames Konto oder eine Person, die sehr viel schreibt,
+hält die übrigen nicht auf. Ein erfolgreicher Timeout entfernt bei Twitch alle
+Nachrichten der Person; ihre übrigen offenen Aktionen gelten damit als erledigt.
+Ist Twitchs Anmeldeserver langsam, betrifft das nur Konten, deren Token gerade
+abläuft; die stündliche Prüfung läuft getrennt davon.
+
+Lässt sich die Datenbank gerade nicht beschreiben (voll, gesperrt), wartet die
+Chat-Verarbeitung, meldet das im Log und versucht es nach spätestens fünf Sekunden
+erneut. Jede Nachricht wird danach genau einmal verarbeitet. Hat Twitch eine Aktion
+schon bestätigt, merkt sich der Bot das, bis es gespeichert ist, und wiederholt sie
+nicht. Eine Antwort, die beim Stoppen des Bots gerade unterwegs war, wird nach dem
+Neustart nicht noch einmal gesendet.
+
+Temporäre API-Fehler werden begrenzt wiederholt, bei AutoMod auch
+Verbindungsfehler; bei HTTP 429 berücksichtigt der Zustellungs-Worker Twitchs
 `Ratelimit-Reset` statt schon nach fünf Sekunden erneut zu senden.
 Wiederholungszeitpunkte und die globale Sendepause werden in SQLite gespeichert.
 Eine fehlerhafte Nachricht blockiert während ihrer Wartezeit keine anderen

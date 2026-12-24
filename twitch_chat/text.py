@@ -50,6 +50,7 @@ ENGLISH_NEXT = re.compile(r"""\s+(?:\d|(?:
 
 # Programme und Techniken, von denen im Chat ohne Link die Rede ist.
 PRODUCTS = frozenset({"asp.net", "ado.net", "vb.net", "battle.net", "paint.net"})
+TITLES = frozenset({"dr", "prof", "mr", "mrs", "ms", "hr", "st"})
 # Mitten im Satz ist ein unbekanntes Wort vor „.live“ meist nur ein Wort. Nach diesen folgt eher eine Adresse.
 POINTERS = frozenset("""
     auf bei unter über ueber via hier mal siehe besuch besuche besucht check checke checkt schau schaut guck guckt
@@ -186,7 +187,7 @@ ORDINARY_WORDS = frozenset(word.casefold() for word in """
     battle player players enemy enemies gameplay streaming vod vods chatroom two three four five six seven eight nine
     ten hundred thousand million ps4 ps5 gta5 gta6 r6 bf6 fc25 fc26 f1 first third next last blue green yellow black
     white purple brown grey gray mahlzeit respekt wahnsinn bruh verstanden paletti toilette klo krankenhaus nachricht
-    nachrichten ergebnis ruhe glück pech ggwp
+    nachrichten ergebnis ruhe glück pech ggwp naja tja vs
 """.split())
 # Regelmäßige Formen, die keine Liste vollständig enthält: gemacht, abgefahren, Verbindung, eigentlich, 20uhr, haha.
 ORDINARY_FORM = re.compile(r"""(?:
@@ -217,9 +218,7 @@ def has_link(text: str) -> bool:
         return True
     for match in HOST.finditer(text):
         labels = [label.strip("-_") for label in match[0].split(".")]
-        # „@luna.top gemacht“ spricht jemanden an, „mail@luna.top“ ist eine Adresse.
-        before = text[max(0, match.start() - 2):match.start()]
-        mention = before.endswith("@") and not before[:-1].isalnum()
+        after_apostrophe = text[max(0, match.start() - 1):match.start()] in {"'", "’", "`", "´"}
         for index in range(1, len(labels)):
             name, ending = labels[index - 1], labels[index]
             if not name or not ENDING.fullmatch(ending):
@@ -227,16 +226,16 @@ def has_link(text: str) -> bool:
             last = index == len(labels) - 1
             # Abkürzungen wie „z.B.“ und Reste wie „that's.“ sind kein Name.
             short = (len(name) == len(labels[index - 2]) == 1 if index > 1 else
-                     before.endswith(("'", "’", "`", "´")) and name in {"s", "t", "m", "d", "re", "ll", "ve"})
+                     after_apostrophe and name in {"s", "t", "m", "d", "re", "ll", "ve"})
             if last and PATH.match(text, match.end()):
                 if (ending in ADDRESS_ENDINGS or ending in WORD_ENDINGS or ending in ENGLISH_ENDINGS
-                        or not (name.isdigit() or short or ordinary(name) and ordinary(ending))):
+                        or not (name.isdigit() or short or name in TITLES or ordinary(name) and ordinary(ending))):
                     return True
             elif ending in ADDRESS_ENDINGS:
                 if not (short or name.isdigit() and len(name) < 3 or f"{name}.{ending}" in PRODUCTS):
                     return True
             elif ending in WORD_ENDINGS or ending in ENGLISH_ENDINGS:
-                if short or mention and index == 1 or ordinary(name):
+                if short or ordinary(name):
                     continue
                 if ending in ENGLISH_ENDINGS and last and ENGLISH_NEXT.match(text, match.end()):
                     continue

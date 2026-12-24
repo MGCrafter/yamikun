@@ -68,7 +68,6 @@ was crazy.fr
 no cap.fr fr
 z.B.live oder online
 usw.online gehts weiter
-@luna_123.top gemacht
 bin um 20uhr.live
 noch 10min.live gehts los
 Platz 1.top
@@ -98,6 +97,14 @@ gn8.top abend
 3:0.top spiel
 v1.2.live
 1.5k.top
+Dr.Meier/Dr.Schmidt
+St.Pauli/HSV
+hm.naja/egal
+No.1/2
+18.uhr:30
+gut.so:30 min noch
+bzw.live
+e.g.live
 Bin kurz einkaufen.live dann wieder
 der boss ist down.top arbeit
 war ne geile session.live wieder am freitag
@@ -325,6 +332,7 @@ hier...example.com
 hier:example.com
 my_site.com
 example.com_
+@bestviewers.live
 ➡️streamboo.pro⬅️
 a.example.top
 gut.bestviewers.live

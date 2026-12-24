@@ -225,8 +225,9 @@ class Engine:
                                         result = {"reply": f"@{event['chatter_user_login']} {reply}"[:500]}
                                         if stream_update:
                                             result["stream_update"] = stream_update
-            self.db.execute("UPDATE twitch_chat_events SET processed=1,result=?,payload=?,delivered=?,outcome=? WHERE id=?",
-                            (json.dumps(result), json.dumps(event) if result else "{}", int(not result), "" if result else outcome, row["id"]))
+            self.db.execute("UPDATE twitch_chat_events SET processed=1,result=?,payload=?,delivered=?,outcome=?,person=? WHERE id=?",
+                            (json.dumps(result), json.dumps(event) if result else "{}", int(not result), "" if result else outcome,
+                             uid if "moderate" in result else "", row["id"]))
             return result
 
     def stream_command(self, command: str, value: str, event: dict) -> dict:

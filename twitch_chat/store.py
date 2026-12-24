@@ -136,6 +136,14 @@ class Store:
                 conn.execute("ALTER TABLE twitch_chat_events ADD COLUMN next_attempt REAL NOT NULL DEFAULT 0")
             if "outcome" not in columns:
                 conn.execute("ALTER TABLE twitch_chat_events ADD COLUMN outcome TEXT NOT NULL DEFAULT ''")
+            if "person" not in columns:
+                conn.execute("ALTER TABLE twitch_chat_events ADD COLUMN person TEXT NOT NULL DEFAULT ''")
+            # Offene AutoMod-Aktionen einer älteren Version gingen sonst verloren.
+            conn.executemany("UPDATE twitch_chat_events SET person=? WHERE id=?", conn.execute("""SELECT json_extract(payload,'$.chatter_user_id'),id
+                FROM twitch_chat_events WHERE delivered=0 AND processed=1 AND person='' AND json_extract(result,'$.moderate') IS NOT NULL""").fetchall())
+            # Nur AutoMod-Aktionen tragen die betroffene Person. In einer Spam-Welle sind Tausende offen.
+            conn.execute("""CREATE INDEX IF NOT EXISTS twitch_chat_moderations ON twitch_chat_events(channel_id, person, created, next_attempt, id)
+                WHERE delivered=0 AND person<>''""")
             # Das Dashboard fragt alle paar Sekunden nach diesen Zählern, nicht nach den vielen unauffälligen Nachrichten.
             conn.execute("""CREATE INDEX IF NOT EXISTS twitch_chat_problems ON twitch_chat_events(channel_id, created)
                 WHERE outcome IN ('failed','expired','overloaded')""")
@@ -169,6 +177,8 @@ class Store:
             if role == "channel":
                 self.conn.execute("""INSERT INTO twitch_chat_channels(user_id,login,display_name) VALUES(?,?,?)
                     ON CONFLICT(user_id) DO UPDATE SET login=excluded.login,display_name=excluded.display_name""", (uid, login, name))
+                # Den Status aktiver Channels setzt der Abgleich; bei pausierten bliebe eine alte Meldung für immer stehen.
+                self.conn.execute("UPDATE twitch_chat_channels SET status='disabled',error='' WHERE user_id=? AND enabled=0", (uid,))
 
     def channel(self, uid: str) -> dict | None:
         row = self.conn.execute("SELECT * FROM twitch_chat_channels WHERE user_id=?", (uid,)).fetchone()
@@ -303,13 +313,44 @@ class Store:
             ORDER BY (e.id LIKE 'auto:%'),COALESCE(d.last_attempt,0),e.created,e.id LIMIT 1""",
             (action, now, int(moderation), now, action, now)).fetchone()
 
-    def dispatch_attempt(self, uid: str, moderation: bool, now: float):
+    def pending_moderations(self, now: float) -> list[sqlite3.Row]:
+        """Je Person die älteste offene Aktion; am längsten wartende Channels zuerst."""
+        return self.conn.execute("""SELECT waiting.* FROM (
+                SELECT id,channel_id,person,MIN(created) AS created FROM twitch_chat_events INDEXED BY twitch_chat_moderations
+                WHERE delivered=0 AND person<>'' AND next_attempt<=? GROUP BY channel_id,person) waiting
+            LEFT JOIN twitch_chat_dispatch d ON d.channel_id=waiting.channel_id AND d.action='moderation'
+            WHERE COALESCE(d.next_allowed,0)<=? ORDER BY COALESCE(d.last_attempt,0),waiting.created""", (now, now)).fetchall()
+
+    def finish_moderation(self, event_id: str, uid: str, person: str, applied: dict):
+        """Ein Timeout entfernt alle Nachrichten der Person; ihre übrigen offenen Aktionen sind damit erledigt."""
+        with self.conn:
+            self.conn.execute("UPDATE twitch_chat_modlog SET outcome='ok' WHERE id=?", (applied["log_id"],))
+            if not applied["duration"]:
+                return
+            covered = self.conn.execute("""SELECT json_extract(result,'$.moderate.log_id'),id FROM twitch_chat_events
+                WHERE channel_id=? AND person=? AND person<>'' AND delivered=0 AND id<>?
+                AND json_extract(result,'$.moderate.duration')<=?""", (uid, person, event_id, applied["duration"])).fetchall()
+            self.conn.executemany("UPDATE twitch_chat_modlog SET outcome='ok' WHERE id=?", [(log,) for log, _ in covered])
+            self.conn.executemany("UPDATE twitch_chat_events SET delivered=1,payload='{}',outcome='sent' WHERE id=?", [(eid,) for _, eid in covered])
+
+    def save_result(self, event_id: str, result: dict):
+        with self.conn:
+            self.conn.execute("UPDATE twitch_chat_events SET result=? WHERE id=?", (json.dumps(result), event_id))
+
+    def drop_interrupted_replies(self):
+        # Beim letzten Stopp gerade unterwegs: Ob Twitch die Antwort hat, ist offen. Wie bei einem
+        # Netzwerk-Timeout wird sie nicht noch einmal gesendet.
+        for row in self.conn.execute("SELECT id FROM twitch_chat_events WHERE delivered=0 AND outcome='sending'").fetchall():
+            self.finish(row[0], "failed")
+
+    def dispatch_attempt(self, uid: str, moderation: bool, now: float, event_id: str = ""):
         action = "moderation" if moderation else "send"
         with self.conn:
             self.conn.execute("""INSERT INTO twitch_chat_dispatch(channel_id,action,last_attempt) VALUES(?,?,?)
                 ON CONFLICT(channel_id,action) DO UPDATE SET last_attempt=excluded.last_attempt""", (uid, action, now))
             if not moderation:
                 self.defer_dispatch("*", action, now + 1.6)
+                self.conn.execute("UPDATE twitch_chat_events SET outcome='sending' WHERE id=? AND delivered=0", (event_id,))
 
     def defer_dispatch(self, uid: str, action: str, until: float):
         # Also used inside delivery's transaction; no nested commit.
@@ -318,22 +359,29 @@ class Store:
 
     def finish(self, event_id: str, outcome: str):
         with self.conn:
-            row = self.conn.execute("SELECT channel_id,result,delivered FROM twitch_chat_events WHERE id=?", (event_id,)).fetchone()
-            if not row or row["delivered"]:
-                return
-            result = json.loads(row["result"] or "{}")
-            self.conn.execute("UPDATE twitch_chat_events SET processed=1,delivered=1,payload='{}',outcome=? WHERE id=?", (outcome, event_id))
-            if result.get("moderate"):
-                self.conn.execute("UPDATE twitch_chat_modlog SET outcome=? WHERE id=?",
-                                  ("ok" if outcome == "sent" else outcome, result["moderate"]["log_id"]))
-            if outcome == "sent":
-                field = "last_moderated" if "moderate" in result else "last_sent"
-                self.conn.execute(f"""INSERT INTO twitch_chat_activity(channel_id,{field}) VALUES(?,?)
-                    ON CONFLICT(channel_id) DO UPDATE SET {field}=excluded.{field}""", (row["channel_id"], time.time()))
+            self.close_event(event_id, outcome)
+
+    def close_event(self, event_id: str, outcome: str):
+        # Called inside a transaction.
+        row = self.conn.execute("SELECT channel_id,result,delivered FROM twitch_chat_events WHERE id=?", (event_id,)).fetchone()
+        if not row or row["delivered"]:
+            return
+        result = json.loads(row["result"] or "{}")
+        self.conn.execute("UPDATE twitch_chat_events SET processed=1,delivered=1,payload='{}',outcome=? WHERE id=?", (outcome, event_id))
+        if result.get("moderate"):
+            self.conn.execute("UPDATE twitch_chat_modlog SET outcome=? WHERE id=?",
+                              ("ok" if outcome == "sent" else outcome, result["moderate"]["log_id"]))
+        if outcome == "sent":
+            field = "last_moderated" if "moderate" in result else "last_sent"
+            self.conn.execute(f"""INSERT INTO twitch_chat_activity(channel_id,{field}) VALUES(?,?)
+                ON CONFLICT(channel_id) DO UPDATE SET {field}=excluded.{field}""", (row["channel_id"], time.time()))
 
     def expire_deliveries(self, now: float):
-        for row in self.conn.execute("SELECT id FROM twitch_chat_events WHERE delivered=0 AND created<=?", (now - 120,)).fetchall():
-            self.finish(row[0], "expired")
+        expired = self.conn.execute("SELECT id FROM twitch_chat_events WHERE delivered=0 AND created<=?", (now - 120,)).fetchall()
+        # Nach einer Spam-Welle laufen Tausende gleichzeitig ab; einzeln gespeichert stünde der Bot so lange still.
+        with self.conn:
+            for row in expired:
+                self.close_event(row[0], "expired")
 
     def cleanup(self):
         now = time.time()
